@@ -192,7 +192,7 @@ func TestTwoAccountsSideBySide(t *testing.T) {
 	if _, err := a.PutCalendarObject(t.Context(), put, parse(t, strings.Join([]string{
 		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//test//EN", "BEGIN:VEVENT",
 		"UID:new-from-a@x", "DTSTAMP:20270115T080000Z", "DTSTART:20270116T080000Z", "DTEND:20270116T090000Z", "SUMMARY:Put by a",
-		"END:VEVENT", "END:VCALENDAR", ""}, "\r\n"))); err != nil {
+		"END:VEVENT", "END:VCALENDAR", ""}, "\r\n")), nil); err != nil {
 		t.Fatalf("PUT through a: %v", err)
 	}
 	var written []string

@@ -770,7 +770,7 @@ func TestGoWebdavClientWritesAndReadsBack(t *testing.T) {
 		return objs[0]
 	}
 
-	put, err := c.PutCalendarObject(ctx, p, event("Written by go-webdav"))
+	put, err := c.PutCalendarObject(ctx, p, event("Written by go-webdav"), nil)
 	if err != nil {
 		t.Fatalf("PutCalendarObject (create): %v", err)
 	}
@@ -781,14 +781,14 @@ func TestGoWebdavClientWritesAndReadsBack(t *testing.T) {
 	if got := summary(t, first.Data); got != "Written by go-webdav" {
 		t.Errorf("summary %q after the create", got)
 	}
-	if _, err := c.PutCalendarObject(ctx, p, event("Rewritten")); err != nil {
+	if _, err := c.PutCalendarObject(ctx, p, event("Rewritten"), nil); err != nil {
 		t.Fatalf("PutCalendarObject (replace): %v", err)
 	}
 	second := read()
 	if got := summary(t, second.Data); got != "Rewritten" || second.ETag == first.ETag {
 		t.Errorf("after the replace: summary %q, ETag %q (was %q)", got, second.ETag, first.ETag)
 	}
-	if err := c.RemoveAll(ctx, p); err != nil {
+	if err := c.RemoveAll(ctx, p, nil); err != nil {
 		t.Fatalf("RemoveAll: %v", err)
 	}
 	if _, err := c.GetCalendarObject(ctx, p); err == nil {
