@@ -61,7 +61,7 @@ cleanup() {
 	stop_pid "$SERVE_PID"
 	stop_pid "$FAKE_PID"
 	if [ "$rc" -ne 0 ]; then
-		for f in serve.log fake.err fake2.err mcp.err; do
+		for f in serve.log serve2.out serve2.log fake.err fake2.err mcp.err; do
 			if [ -s "$RUN/$f" ]; then
 				printf '\n=== last lines of %s ===\n' "$f" >&2
 				tail -n 25 "$RUN/$f" >&2
