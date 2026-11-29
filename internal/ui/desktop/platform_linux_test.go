@@ -369,3 +369,51 @@ func TestAutostartReadsBackWhatWasWritten(t *testing.T) {
 		}
 	}
 }
+
+// ownerChanged is the bus's NameOwnerChanged signal for the notification
+// server's name, from old to new.
+func ownerChanged(old, new string) *dbus.Signal {
+	return &dbus.Signal{Sender: "org.freedesktop.DBus", Name: "org.freedesktop.DBus.NameOwnerChanged", Body: []any{notifBus, old, new}}
+}
+
+func clickFrom(sender string, id uint32) *dbus.Signal {
+	return &dbus.Signal{Sender: sender, Name: notifBus + ".ActionInvoked", Body: []any{id, "default"}}
+}
+
+// A server restart's NameOwnerChanged signals can reach the listener after
+// a Notify already asked the bus for the new owner: they must not forget
+// the notification just sent to it.
+func TestLateOwnerChangeKeepsTheNewServersIds(t *testing.T) {
+	var clicked []string
+	n := &notifier{ids: map[uint32]pending{}}
+	n.setOwner(":1.4")
+	n.ids[42] = pending{account: "old", onClick: func(a string) { clicked = append(clicked, a) }}
+	n.setOwner(":1.7") // Notify's GetNameOwner sees the new server first
+	n.ids[41] = pending{account: "a2", onClick: func(a string) { clicked = append(clicked, a) }}
+	n.handle(ownerChanged(":1.4", "")) // late: the old server leaving
+	n.handle(ownerChanged("", ":1.7")) // late: the new server arriving
+	n.handle(clickFrom(":1.7", 42))
+	n.handle(clickFrom(":1.7", 41))
+	if !slices.Equal(clicked, []string{"a2"}) {
+		t.Fatalf("clicks = %v, want only a2", clicked)
+	}
+}
+
+// Signals in order, with no Notify in between, still move the owner on and
+// forget the old server's ids.
+func TestOwnerChangeInOrderForgetsTheOldIds(t *testing.T) {
+	var clicked []string
+	n := &notifier{ids: map[uint32]pending{}}
+	n.setOwner(":1.4")
+	n.ids[41] = pending{account: "old", onClick: func(a string) { clicked = append(clicked, a) }}
+	n.handle(ownerChanged(":1.4", ""))
+	n.handle(ownerChanged("", ":1.7"))
+	n.handle(clickFrom(":1.7", 41)) // the new server reuses id 41
+	n.handle(clickFrom(":1.4", 41)) // the old one is no longer the owner
+	if len(clicked) != 0 {
+		t.Fatalf("clicks = %v, want none: the old server's id outlived it", clicked)
+	}
+	if !n.isOwner(":1.7") {
+		t.Fatal("the owner did not move to the new server")
+	}
+}

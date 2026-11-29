@@ -98,10 +98,33 @@ func (n *notifier) setOwner(o string) {
 	n.owner = o
 	n.omu.Unlock()
 	if changed {
-		n.mu.Lock()
-		clear(n.ids)
-		n.mu.Unlock()
+		n.forget()
 	}
+}
+
+// moveOwner applies a NameOwnerChanged from old to o only when old is the
+// owner known now. godbus hands a call's reply to its caller and signals to
+// the listener on separate paths, so a restart's signals can arrive after a
+// Notify's GetNameOwner already saw the new owner: applied, such a stale one
+// would forget the ids just sent to the new server. The bus keeps one
+// connection's messages in order, so a newer change always names the
+// current owner as its old one.
+func (n *notifier) moveOwner(old, o string) {
+	n.omu.Lock()
+	changed := n.owner == old && old != o
+	if changed {
+		n.owner = o
+	}
+	n.omu.Unlock()
+	if changed {
+		n.forget()
+	}
+}
+
+func (n *notifier) forget() {
+	n.mu.Lock()
+	clear(n.ids)
+	n.mu.Unlock()
 }
 
 func (n *notifier) isOwner(sender string) bool {
@@ -189,8 +212,9 @@ func (n *notifier) handle(s *dbus.Signal) {
 			return
 		}
 		if name, _ := s.Body[0].(string); name == notifBus {
+			old, _ := s.Body[1].(string)
 			o, _ := s.Body[2].(string)
-			n.setOwner(o)
+			n.moveOwner(old, o)
 		}
 	case notifBus + ".ActionInvoked":
 		if !n.isOwner(s.Sender) || len(s.Body) < 2 {
