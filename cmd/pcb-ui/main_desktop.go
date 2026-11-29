@@ -160,7 +160,7 @@ func runApp(opts options, reports *ui.Reports) int {
 		once.Do(func() {
 			go func() {
 				_ = bridge.Stop()
-				fyne.Do(a.Quit)
+				quitLoop(a)
 			}()
 		})
 	}
@@ -184,7 +184,7 @@ func runApp(opts options, reports *ui.Reports) int {
 	stopWatch, err := watchSessionEnd(func() {
 		close(ended)
 		_ = bridge.Stop()
-		fyne.Do(a.Quit)
+		quitLoop(a)
 	})
 	if err != nil {
 		log.Warn("pcb-ui will not drain at logoff or shutdown", "err", err)
@@ -460,3 +460,11 @@ func wrapText(text string, width int) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+// quitLoop ends a's loop from any goroutine through its driver, as Fyne's
+// own SIGTERM handler does, and not through a.Quit. Fyne ends the loop by
+// itself at SIGTERM or SIGINT, and a fyne.Do after that runs inline on the
+// calling goroutine: a.Quit would then close the windows through GLFW after
+// its Terminate and panic. The driver's Quit makes no GLFW call and does
+// nothing once the loop has ended; the loop's exit destroys the windows.
+func quitLoop(a fyne.App) { fyne.Do(a.Driver().Quit) }
