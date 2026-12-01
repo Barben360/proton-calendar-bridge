@@ -50,14 +50,14 @@ func (s *server) expandProperty(w http.ResponseWriter, r *http.Request, t target
 	ms.send(w)
 }
 
-// expansions reads the DAV:property children of n, each name once (the
-// first), counting every one against budget: more than maxProps in the
-// whole request, a name that is not an XML name, or a name or namespace
-// over maxNameBytes, is errBadRequest. The namespace defaults to DAV:.
+// expansions reads the DAV:property children of n, a name given twice
+// once with the nested properties of both, counting every one against
+// budget: more than maxProps in the whole request, a name that is not an
+// XML name, or a name or namespace over maxNameBytes, is errBadRequest. The namespace defaults to DAV:.
 // Other children are extensions, ignored (RFC 4918 §17).
 func expansions(n *node, budget *int) ([]expansion, error) {
 	var out []expansion
-	seen := map[xml.Name]bool{}
+	seen := map[xml.Name]int{} // index in out
 	for _, k := range n.kids {
 		if k.name != dav("property") {
 			continue
@@ -78,10 +78,12 @@ func expansions(n *node, budget *int) ([]expansion, error) {
 			return nil, err
 		}
 		name := xml.Name{Space: space, Local: local}
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, expansion{name: name, nested: nested})
+		if i, ok := seen[name]; ok { // named again: one property, every nested one asked
+			out[i].nested = append(out[i].nested, nested...)
+			continue
 		}
+		seen[name] = len(out)
+		out = append(out, expansion{name: name, nested: nested})
 	}
 	return out, nil
 }

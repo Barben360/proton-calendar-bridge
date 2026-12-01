@@ -4,11 +4,13 @@ package caldav_test
 // behind TestFreeBusyQueryAgainstTheService.
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,17 +109,44 @@ func TestFreeBusyQueryFollowsTransparencyAndStatus(t *testing.T) {
 		return service.Object{UID: uid, Data: event(uid, lines...)}
 	}
 	h := handler(queryStub(
+		// What cannot be read comes first: it adds nothing and stops nothing.
+		obj("mars@x", "DTSTART;TZID=Mars/Olympus:20270115T160000", "DTEND;TZID=Mars/Olympus:20270115T170000"),
+		service.Object{UID: "junk@x", Data: []byte("not a calendar")},
 		obj("busy@x", "DTSTART:20270115T080000Z", "DTEND:20270115T090000Z"),
 		obj("overlap@x", "DTSTART:20270115T083000Z", "DTEND:20270115T100000Z", "STATUS:CONFIRMED"),
 		obj("tentative@x", "DTSTART:20270115T090000Z", "DTEND:20270115T110000Z", "STATUS:TENTATIVE"),
 		obj("cancelled@x", "DTSTART:20270115T120000Z", "DTEND:20270115T130000Z", "STATUS:CANCELLED"),
 		obj("free@x", "DTSTART:20270115T140000Z", "DTEND:20270115T150000Z", "TRANSP:TRANSPARENT"),
-		obj("mars@x", "DTSTART;TZID=Mars/Olympus:20270115T160000", "DTEND;TZID=Mars/Olympus:20270115T170000"),
-		service.Object{UID: "junk@x", Data: []byte("not a calendar")},
+		// Floating and all-day times are read in UTC.
+		obj("floating@x", "DTSTART:20270115T180000", "DTEND:20270115T190000"),
+		obj("allday@x", "DTSTART;VALUE=DATE:20270116", "DTEND;VALUE=DATE:20270117"),
 	), caldav.Options{Now: fbNow})
 	rec := do(h, "REPORT", calPath(workID), freeBusy(`start="20270115T000000Z" end="20270116T000000Z"`), "Depth", "1")
 	wantLines(t, vfreebusy(t, rec), "DTSTAMP:20261231T235900Z", "DTSTART:20270115T000000Z", "DTEND:20270116T000000Z",
-		"FREEBUSY:20270115T080000Z/20270115T100000Z", "FREEBUSY;FBTYPE=BUSY-TENTATIVE:20270115T090000Z/20270115T110000Z")
+		"FREEBUSY:20270115T080000Z/20270115T100000Z", "FREEBUSY;FBTYPE=BUSY-TENTATIVE:20270115T090000Z/20270115T110000Z",
+		"FREEBUSY:20270115T180000Z/20270115T190000Z")
+	rec = do(h, "REPORT", calPath(workID), freeBusy(`start="20270116T000000Z" end="20270117T000000Z"`), "Depth", "1")
+	wantLines(t, vfreebusy(t, rec), "DTSTAMP:20261231T235900Z", "DTSTART:20270116T000000Z", "DTEND:20270117T000000Z",
+		"FREEBUSY:20270116T000000Z/20270117T000000Z")
+}
+
+// Each answer is a new VFREEBUSY: its UID differs every time.
+func TestFreeBusyQueryUIDsAreNew(t *testing.T) {
+	t.Parallel()
+	h := handler(calendarStub(), caldav.Options{})
+	uid := func() string {
+		rec := do(h, "REPORT", calPath(workID), freeBusy(`start="20270101T000000Z"`))
+		for _, l := range strings.Split(rec.Body.String(), "\r\n") {
+			if strings.HasPrefix(l, "UID:") {
+				return l
+			}
+		}
+		t.Fatalf("no UID in:\n%s", rec.Body)
+		return ""
+	}
+	if a, b := uid(), uid(); a == b || len(a) < len("UID:")+16 {
+		t.Errorf("UIDs %q and %q, want two distinct random ones", a, b)
+	}
 }
 
 func TestFreeBusyQueryRefusesWhatItCannotAnswer(t *testing.T) {
@@ -191,6 +220,22 @@ func TestFreeBusyQueryReadFailures(t *testing.T) {
 	s.uidErr = errors.New(secretText)
 	rec := do(handler(s, caldav.Options{}), "REPORT", calPath(workID), freeBusy(`start="20270101T000000Z"`), "Depth", "1")
 	wantStatus(t, rec, http.StatusServiceUnavailable)
+	wantBody(t, rec, "")
+	// The listing fails: the read after the calendar's lookup.
+	s = calendarStub()
+	var mu sync.Mutex
+	reads := 0
+	s.before = func(context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if reads++; reads == 2 {
+			return errors.New(secretText)
+		}
+		return nil
+	}
+	rec = do(handler(s, caldav.Options{}), "REPORT", calPath(workID), freeBusy(`start="20270101T000000Z"`), "Depth", "1")
+	wantStatus(t, rec, http.StatusServiceUnavailable)
+	wantBody(t, rec, "")
 	rec = do(handler(calendarStub(), caldav.Options{}), "REPORT", calPath("never-listed"), freeBusy(`start="20270101T000000Z"`), "Depth", "1")
 	wantStatus(t, rec, http.StatusNotFound)
 }

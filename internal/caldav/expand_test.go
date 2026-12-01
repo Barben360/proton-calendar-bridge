@@ -103,6 +103,9 @@ func TestExpandPropertyAtDepth1(t *testing.T) {
 	if obj.prop(t, nsD, "getetag").Text != `"v1-jan@x"` || !obj.missing[n(nsD, "owner")] {
 		t.Errorf("an object: %+v", obj)
 	}
+	// On the home, Depth 1 lists the calendars.
+	ms = parseMS(t, do(h, "REPORT", home, body, "Depth", "1"))
+	wantHrefs(t, ms, home, calPath(workID), calPath(holID))
 	// Depth 0, the default, is the calendar alone.
 	if ms := parseMS(t, do(h, "REPORT", calPath(workID), body)); len(ms.responses) != 1 {
 		t.Errorf("no Depth: %d responses, want the calendar's", len(ms.responses))
@@ -159,6 +162,13 @@ func TestExpandPropertyRefusesWhatItCannotAnswer(t *testing.T) {
 	owners := expandedTo(t, ms.get(t, home).prop(t, nsD, "owner"), ms.raw)
 	if len(owners) != 1 || !owners[0].missing[n(nsD, "displayname")] || strings.Count(ms.raw, "<D:owner>") != 1 {
 		t.Errorf("64 properties:\n%s", ms.raw)
+	}
+	// Named twice, each time with nested properties: one owner, both asked of it.
+	ms = parseMS(t, do(h, "REPORT", home, expandProperty(`<D:property name="owner"><D:property name="principal-URL"/></D:property>`+
+		`<D:property name="owner"><D:property name="displayname"/></D:property>`)))
+	owners = expandedTo(t, ms.get(t, home).prop(t, nsD, "owner"), ms.raw)
+	if len(owners) != 1 || owners[0].prop(t, nsD, "principal-URL").hrefOf(t) != principal || !owners[0].missing[n(nsD, "displayname")] {
+		t.Errorf("owner named twice:\n%s", ms.raw)
 	}
 }
 
