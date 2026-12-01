@@ -65,11 +65,23 @@ func ncName(s string) bool {
 }
 
 // node is an element of a request body, namespaces resolved; text is its
-// character data (all of it, its children's excluded).
+// character data (all of it, its children's excluded); attrs its
+// unqualified attributes (CalDAV's are all unqualified).
 type node struct {
-	name xml.Name
-	kids []*node
-	text []byte
+	name  xml.Name
+	attrs []xml.Attr
+	kids  []*node
+	text  []byte
+}
+
+// attr returns the unqualified attribute local, ok false when absent.
+func (n *node) attr(local string) (string, bool) {
+	for _, a := range n.attrs {
+		if a.Name.Space == "" && a.Name.Local == local {
+			return a.Value, true
+		}
+	}
+	return "", false
 }
 
 // child returns the first child named name, nil if none.
@@ -115,6 +127,11 @@ func parseXML(body []byte) (*node, error) {
 				return nil, errTooManyAttrs
 			}
 			n := &node{name: tok.Name}
+			for _, a := range tok.Attr {
+				if a.Name.Space == "" {
+					n.attrs = append(n.attrs, a)
+				}
+			}
 			if len(stack) == 0 {
 				if root != nil {
 					return nil, errors.New("caldav: two root elements")
@@ -286,6 +303,13 @@ const (
 	errValidSyncToken  = `<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>` //nolint:gosec // G101: a WebDAV error body, not a credential
 	errSupportedReport = `<D:error xmlns:D="DAV:"><D:supported-report/></D:error>`
 	errFiniteDepth     = `<D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>`
+	// RFC 4791's preconditions of a calendar-query or a report's
+	// calendar-data (§7.8), and its postcondition, a 507.
+	errValidFilter           = `<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:valid-filter/></D:error>`
+	errSupportedCollation    = `<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-collation/></D:error>`
+	errValidCalendarData     = `<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:valid-calendar-data/></D:error>`
+	errSupportedCalendarData = `<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-calendar-data/></D:error>`
+	errMatchesWithinLimits   = `<D:error xmlns:D="DAV:"><D:number-of-matches-within-limits/></D:error>`
 )
 
 // forbidden answers 403 with a DAV:error body.

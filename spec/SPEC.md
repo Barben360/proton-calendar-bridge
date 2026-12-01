@@ -696,7 +696,8 @@ Decision 0012 (accepted 2026-11-11, supersedes 0006 for v1): the model is
 - JSCalendar (0006) returns with the first adapter that is not iCalendar-native, as a
   codec over this model. Cost if wrong: that layer is added later.
 - Recurrence: no expansion in M3 (no `calendar-query`, no free-busy); expansion in
-  `ical.Expand`, our own expander over Proton's set (E16).
+  `ical.Expand`, our own expander over Proton's set (E16), which `calendar-query`'s time
+  ranges and `expand` use since decision 0023.
 - Fuzz tests on every parser (`internal/ical`, `internal/caldav` request bodies)
   [verified: `FuzzReportBody`, `FuzzPropfindBody`]; golden files from real Proton,
   Thunderbird and Apple exports are not yet collected.
@@ -1214,13 +1215,16 @@ As built in M3 and M4 (`internal/caldav`, our own handler on `net/http` and
 writes (PUT, DELETE) since M4.
 
 - Surface: `/.well-known/caldav` 308 to the principal (behind auth); PROPFIND Depth 0
-  and 1 (infinity: 403 `propfind-finite-depth`); REPORT `sync-collection` and
-  `calendar-multiget`; GET, HEAD, PUT and DELETE on an object's name (below);
+  and 1 (infinity: 403 `propfind-finite-depth`); REPORT `sync-collection`,
+  `calendar-multiget` and `calendar-query` (decision 0023: RFC 4791's filters, time
+  ranges over recurrences, `expand`, `limit-recurrence-set` and partial retrieval, in
+  multiget too) [verified: `internal/caldav/query_test.go`, `internal/ical/query_test.go`,
+  `internal/ical/shape_test.go`]; GET, HEAD, PUT and DELETE on an object's name (below);
   OPTIONS on any path with `DAV: 1, 3, calendar-access` (never the scheduling
   classes). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
-  `calendar-query`, `free-busy-query` (403 `supported-report`), RFC 6638 scheduling
+  `free-busy-query` and `expand-property` (403 `supported-report`), RFC 6638 scheduling
   [verified: the contract tests listed in E08, "What the bridge does (M3)"], nor 507
-  paging [source: ruling M3-R23; no test asserts the absence].
+  paging: a report is answered whole or, past a limit, 507 [source: ruling M3-R23; no test asserts the absence of paging].
 - Thunderbird is the reference client: its requests and failure modes were read from
   its source [verified: E08 source]; the MUST/SHOULD/AVOID list of
   `spec/experiments/E08-thunderbird-caldav.md` is the contract and every item maps to
@@ -1365,7 +1369,10 @@ writes (PUT, DELETE) since M4.
 - Limits: PUT bodies 8 MiB, PROPFIND and REPORT bodies 1 MiB, a requested property name or namespace 256 bytes, XML names and attributes capped, multiget 1 000 hrefs,
   `calendar-data` in a PROPFIND Depth 1 or a sync-collection rendered for the first
   1 000 objects only (the others keep `getetag` and get `calendar-data` in a 404
-  propstat, M3-R35), a name or namespace over 256 bytes refused 400 before any work, no cap on concurrent connections (parked, `OPEN.md`), `ReadHeaderTimeout` 10 s, no error text, Proton text or other
+  propstat, M3-R35), a `calendar-query` with more matches than that cap with `calendar-data`, or
+  an `expand` past 1 000 instances of one object, 507 `number-of-matches-within-limits`
+  (decision 0023), as is a calendar-query or a multiget that reshapes calendar-data past 64 MiB
+  [verified: `TestCalendarQueryPastItsLimitsIs507`, `TestReshapedReportsPastTheResponseCapAre507`], a name or namespace over 256 bytes refused 400 before any work, no cap on concurrent connections (parked, `OPEN.md`), `ReadHeaderTimeout` 10 s, no error text, Proton text or other
   users' IDs in bodies (a write refusal's `pcb:reason` is a fixed text of ours)
   [verified: `TestPropfindAndReportBodiesOver1MiBAre413`,
   `TestPropertyNamesAndNamespacesOver256BytesAre400`, `TestPropertyListsOver64NamesAre400`, `TestCalendarDataInListingsIsCapped`,

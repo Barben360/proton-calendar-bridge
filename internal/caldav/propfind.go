@@ -195,6 +195,10 @@ const (
 		"<D:privilege><D:bind/></D:privilege><D:privilege><D:unbind/></D:privilege>"
 )
 
+// collations are the text-match collations calendar-query supports, the
+// two RFC 4791 §7.5 requires.
+const collations = "<C:supported-collation>i;ascii-casemap</C:supported-collation><C:supported-collation>i;octet</C:supported-collation>"
+
 func (sp space) calendarResource(c service.Collection) *resource {
 	principal := hrefXML(sp.principal())
 	res := &resource{href: sp.calendarHref(c.ID)}
@@ -211,7 +215,9 @@ func (sp space) calendarResource(c service.Collection) *resource {
 	res.add(caldav("supported-calendar-component-set"), `<C:comp name="VEVENT"/>`)
 	res.add(caldav("supported-calendar-data"), `<C:calendar-data content-type="text/calendar" version="2.0"/>`)
 	res.add(dav("supported-report-set"), "<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>"+
-		"<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>")
+		"<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>"+
+		"<D:supported-report><D:report><C:calendar-query/></D:report></D:supported-report>")
+	res.addHidden(caldav("supported-collation-set"), collations) // RFC 4791 §7.5.1: not in allprop
 	// No decision yet (ruling M4-R40): no set, so a request for it gets it
 	// in a 404 propstat, E08's "no decision" (Thunderbird persists a
 	// read-only flag and never clears it).
@@ -236,6 +242,11 @@ func (sp space) objectResource(calID, name, etag string, data []byte, haveData b
 	res.add(dav("resourcetype"), "")
 	res.add(dav("getetag"), text(etag))
 	res.add(dav("getcontenttype"), componentType)
+	// RFC 4791 §7: the reports an object answers, advertised there too;
+	// out of allprop, which would carry them on every object of a listing.
+	res.addHidden(dav("supported-report-set"), "<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>"+
+		"<D:supported-report><D:report><C:calendar-query/></D:report></D:supported-report>")
+	res.addHidden(caldav("supported-collation-set"), collations) // calendar-query applies to an object too
 	if haveData {
 		res.addHidden(caldav("calendar-data"), text(string(data)))
 	}
