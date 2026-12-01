@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-01
 - **Decided by**: author (implement `calendar-query` to the RFC rather than a shortcut that returns every object; keep the code as clean as the rest), the rest the agent's calls, checked by three independent reviews (RFC conformance, iCalendar logic, the CalDAV adapter)
-- **Status**: accepted; built 2026-12-01 (issue #109); amends SPEC §6 (surface, recurrence, limits) and E08's MUST 5 and AVOID rows
+- **Status**: accepted; built 2026-12-01 (issue #109); amends SPEC §6 (recurrence) and §9 (surface, limits) and E08's MUST 5 and AVOID rows
 
 Clients other than Thunderbird search a calendar instead of syncing all of it: Noctalia's CalDAV client fetches events with a `calendar-query` over a time range and asks the server to expand recurrences, and got 403 `supported-report`. pcb now answers `calendar-query` (RFC 4791 §7.8) on calendars and objects, honours the `calendar-data` a report asks for (§9.6) in `calendar-multiget` too, and answers `calendar-multiget` on an object (§7.9).
 
