@@ -25,3 +25,4 @@
 | [0021](0021-two-password-mode.md) | Two-password mode supported: the mailbox password asked after the 2FA code, never stored; unattended relogin reuses the sealed key passphrase; amends 0010 and SPEC §3, §5.2 (accepted, built) |
 | [0022](0022-crash-reports.md) | Crash and error reports kept on disk and sent to the author's Bugsink only after a yes (allow-listed fields, `pcb crash-reports`, pcb-ui dialog); amends SPEC §19 and 0015 (accepted, built) |
 | [0023](0023-calendar-query.md) | CalDAV `calendar-query` to RFC 4791 (filters, time ranges over recurrences, `expand`, partial retrieval), for clients other than Thunderbird; amends SPEC §6, §9 and E08 (accepted, built) |
+| [0024](0024-free-busy-and-expand-property.md) | CalDAV `free-busy-query` (one VFREEBUSY by RFC 4791 §7.10's table) and `expand-property` (RFC 3253 §3.8) on every resource, the last reports RFC 4791 requires; amends SPEC §9, E08 and 0023 (accepted, built) |

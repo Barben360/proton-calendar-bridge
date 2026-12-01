@@ -338,9 +338,9 @@ func TestPrivilegesFollowTheWriteGate(t *testing.T) {
 	})
 	ms := parseMS(t, r.do("PROPFIND", home, tbHomeSet, "Depth", "1"))
 	wantNames(t, "Work", privileges(t, ms.get(t, calPath(work)).prop(t, nsD, "current-user-privilege-set")),
-		n(nsD, "read"), n(nsD, "write"), n(nsD, "write-content"), n(nsD, "bind"), n(nsD, "unbind"))
+		n(nsD, "read"), n(nsC, "read-free-busy"), n(nsD, "write"), n(nsD, "write-content"), n(nsD, "bind"), n(nsD, "unbind"))
 	for _, c := range []string{hol, shared} {
-		wantNames(t, "a read-only calendar", privileges(t, ms.get(t, calPath(c)).prop(t, nsD, "current-user-privilege-set")), n(nsD, "read"))
+		wantNames(t, "a read-only calendar", privileges(t, ms.get(t, calPath(c)).prop(t, nsD, "current-user-privilege-set")), n(nsD, "read"), n(nsC, "read-free-busy"))
 		wantNeedPrivileges(t, "PUT", r.put(calPath(c)+"g@x.ics", thunderbird("g@x", "Gate"), "If-None-Match", "*"))
 	}
 	wantStatus(t, r.put(calPath(work)+"g@x.ics", thunderbird("g@x", "Gate"), "If-None-Match", "*"), http.StatusCreated)
@@ -845,7 +845,7 @@ func TestUndecidedWriteGateIs503(t *testing.T) {
 			}
 		}
 	}
-	wantNames(t, "the Write bit off: decided read only", privileges(t, ms.get(t, calPath(decided)).prop(t, nsD, "current-user-privilege-set")), n(nsD, "read"))
+	wantNames(t, "the Write bit off: decided read only", privileges(t, ms.get(t, calPath(decided)).prop(t, nsD, "current-user-privilege-set")), n(nsD, "read"), n(nsC, "read-free-busy"))
 	wantNeedPrivileges(t, "PUT, Write bit off", r.put(objPath(decided, "n@x"), thunderbird("n@x", "New"), "If-None-Match", "*"))
 	wantNeedPrivileges(t, "DELETE, Write bit off", r.do(http.MethodDelete, objPath(decided, "a@x"), ""))
 	wantNeedPrivileges(t, "PUT, holidays without keys", r.put(objPath(holidays, "n@x"), thunderbird("n@x", "New"), "If-None-Match", "*"))

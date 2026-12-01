@@ -103,6 +103,11 @@ func (res *resource) add(name xml.Name, inner string) {
 	res.props = append(res.props, liveProp{prop: prop{name: name, inner: inner}})
 }
 
+// addHref adds a property whose value is the href href.
+func (res *resource) addHref(name xml.Name, href string) {
+	res.props = append(res.props, liveProp{prop: prop{name: name, inner: hrefXML(href), hrefs: []string{href}}})
+}
+
 func (res *resource) addHidden(name xml.Name, inner string) {
 	res.props = append(res.props, liveProp{prop: prop{name: name, inner: inner}, hidden: true})
 }
@@ -162,37 +167,51 @@ func (res *resource) write(ms *multistatus, q propRequest) {
 func rootResource(sp, own space) *resource {
 	res := &resource{href: sp.root()}
 	res.add(dav("resourcetype"), "<D:collection/>")
-	res.add(dav("current-user-principal"), hrefXML(own.principal()))
+	res.addHref(dav("current-user-principal"), own.principal())
+	res.addHidden(dav("supported-report-set"), reportExpand)
 	return res
 }
 
 func (sp space) principalResource() *resource {
-	principal := hrefXML(sp.principal())
 	res := &resource{href: sp.principal()}
 	res.add(dav("resourcetype"), "<D:collection/><D:principal/>")
-	res.add(dav("current-user-principal"), principal)
-	res.add(dav("principal-URL"), principal)
-	res.add(caldav("calendar-home-set"), hrefXML(sp.home()))
+	res.addHref(dav("current-user-principal"), sp.principal())
+	res.addHref(dav("principal-URL"), sp.principal())
+	res.addHref(caldav("calendar-home-set"), sp.home())
+	res.addHidden(dav("supported-report-set"), reportExpand)
 	return res
 }
 
 func (sp space) homeResource() *resource {
-	principal := hrefXML(sp.principal())
 	res := &resource{href: sp.home()}
 	res.add(dav("resourcetype"), "<D:collection/>")
-	res.add(dav("current-user-principal"), principal)
-	res.add(dav("owner"), principal)
+	res.addHref(dav("current-user-principal"), sp.principal())
+	res.addHref(dav("owner"), sp.principal())
+	res.addHidden(dav("supported-report-set"), reportExpand)
 	return res
 }
 
 // The privileges a calendar advertises: read and write when the write gate
 // lets us write it (ruling M4-R1: Collection.ReadOnly), else read alone,
 // none before the gate was ever decided (M4-R40); a write to a calendar
-// decided read only is 403 need-privileges (write.go).
+// decided read only is 403 need-privileges (write.go). read lists
+// read-free-busy, which it aggregates (RFC 4791 §6.1.1; RFC 3744 §5.4
+// lists contained privileges too).
 const (
-	readPrivileges  = "<D:privilege><D:read/></D:privilege>"
+	readPrivileges  = "<D:privilege><D:read/></D:privilege><D:privilege><C:read-free-busy/></D:privilege>"
 	writePrivileges = readPrivileges + "<D:privilege><D:write/></D:privilege><D:privilege><D:write-content/></D:privilege>" +
 		"<D:privilege><D:bind/></D:privilege><D:privilege><D:unbind/></D:privilege>"
+)
+
+// The reports a resource answers (supported-report-set, RFC 3253 §3.1.5):
+// expand-property on every resource (RFC 4791 §7.1), the CalDAV ones on
+// calendars and objects (report).
+const (
+	reportSync     = "<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>"
+	reportMultiget = "<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>"
+	reportQuery    = "<D:supported-report><D:report><C:calendar-query/></D:report></D:supported-report>"
+	reportFreeBusy = "<D:supported-report><D:report><C:free-busy-query/></D:report></D:supported-report>"
+	reportExpand   = "<D:supported-report><D:report><D:expand-property/></D:report></D:supported-report>"
 )
 
 // collations are the text-match collations calendar-query supports, the
@@ -200,7 +219,6 @@ const (
 const collations = "<C:supported-collation>i;ascii-casemap</C:supported-collation><C:supported-collation>i;octet</C:supported-collation>"
 
 func (sp space) calendarResource(c service.Collection) *resource {
-	principal := hrefXML(sp.principal())
 	res := &resource{href: sp.calendarHref(c.ID)}
 	res.add(dav("resourcetype"), "<D:collection/><C:calendar/>")
 	if c.Name != "" {
@@ -214,9 +232,7 @@ func (sp space) calendarResource(c service.Collection) *resource {
 	}
 	res.add(caldav("supported-calendar-component-set"), `<C:comp name="VEVENT"/>`)
 	res.add(caldav("supported-calendar-data"), `<C:calendar-data content-type="text/calendar" version="2.0"/>`)
-	res.add(dav("supported-report-set"), "<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>"+
-		"<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>"+
-		"<D:supported-report><D:report><C:calendar-query/></D:report></D:supported-report>")
+	res.add(dav("supported-report-set"), reportSync+reportMultiget+reportQuery+reportFreeBusy+reportExpand)
 	res.addHidden(caldav("supported-collation-set"), collations) // RFC 4791 §7.5.1: not in allprop
 	// No decision yet (ruling M4-R40): no set, so a request for it gets it
 	// in a 404 propstat, E08's "no decision" (Thunderbird persists a
@@ -230,8 +246,8 @@ func (sp space) calendarResource(c service.Collection) *resource {
 	}
 	res.add(xml.Name{Space: nsCS, Local: "getctag"}, text(c.CTag))
 	res.addHidden(dav("sync-token"), text(c.SyncToken)) // RFC 6578 §4: not in allprop
-	res.add(dav("owner"), principal)
-	res.add(dav("current-user-principal"), principal)
+	res.addHref(dav("owner"), sp.principal())
+	res.addHref(dav("current-user-principal"), sp.principal())
 	return res
 }
 
@@ -244,8 +260,8 @@ func (sp space) objectResource(calID, name, etag string, data []byte, haveData b
 	res.add(dav("getcontenttype"), componentType)
 	// RFC 4791 §7: the reports an object answers, advertised there too;
 	// out of allprop, which would carry them on every object of a listing.
-	res.addHidden(dav("supported-report-set"), "<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>"+
-		"<D:supported-report><D:report><C:calendar-query/></D:report></D:supported-report>")
+	// free-busy-query is 403 on an object (§7.10).
+	res.addHidden(dav("supported-report-set"), reportMultiget+reportQuery+reportExpand)
 	res.addHidden(caldav("supported-collation-set"), collations) // calendar-query applies to an object too
 	if haveData {
 		res.addHidden(caldav("calendar-data"), text(string(data)))
@@ -276,11 +292,22 @@ func (s *server) propfind(w http.ResponseWriter, r *http.Request, t target) {
 		return
 	}
 	ms := newMultistatus()
+	if !s.each(w, r, t, depth == "1", q.wants(caldav("calendar-data")), func(res *resource) { res.write(ms, q) }) {
+		return
+	}
+	ms.send(w)
+}
+
+// each calls emit on the resource t names and, with members, on its
+// members as PROPFIND Depth 1 lists them; an object carries calendar-data
+// when withData (a listed one up to the data cap, withData). False when it
+// answered a failure itself.
+func (s *server) each(w http.ResponseWriter, r *http.Request, t target, members, withData bool, emit func(*resource)) bool {
 	switch t.kind {
 	case kindRoot:
-		rootResource(s.ns, s.own).write(ms, q)
+		emit(rootResource(s.ns, s.own))
 	case kindPrincipal:
-		s.ns.principalResource().write(ms, q)
+		emit(s.ns.principalResource())
 	case kindHome:
 		// Even at Depth 0 the home set asks the service: while it has synced
 		// no calendar yet, the answer is 503, so Thunderbird's detection
@@ -289,55 +316,55 @@ func (s *server) propfind(w http.ResponseWriter, r *http.Request, t target) {
 		colls, err := s.api.Collections(r.Context())
 		if err != nil {
 			s.fail(w, r, err)
-			return
+			return false
 		}
 		synced := slices.DeleteFunc(colls, func(c service.Collection) bool { return c.Pending })
 		if len(synced) == 0 {
 			unavailable(w)
-			return
+			return false
 		}
-		s.ns.homeResource().write(ms, q)
-		if depth == "1" {
+		emit(s.ns.homeResource())
+		if members {
 			for _, c := range synced {
-				s.ns.calendarResource(c).write(ms, q)
+				emit(s.ns.calendarResource(c))
 			}
 		}
 	case kindCalendar:
 		c, ok := s.collection(w, r, t.calseg)
 		if !ok {
-			return
+			return false
 		}
-		s.ns.calendarResource(c).write(ms, q)
-		if depth == "1" && !s.listObjects(w, r, ms, c, q) {
-			return
+		emit(s.ns.calendarResource(c))
+		if members && !s.listObjects(w, r, emit, c, withData) {
+			return false
 		}
 	case kindObject:
 		c, o, ok := s.object(w, r, t)
 		if !ok {
-			return
+			return false
 		}
-		s.ns.objectResource(c.ID, o.Name, o.ETag, o.Data, true).write(ms, q)
+		emit(s.ns.objectResource(c.ID, o.Name, o.ETag, o.Data, true))
 	case kindNone, kindWellKnown:
-		// answered before the PROPFIND handler (a redirect, a 404)
+		// answered before the PROPFIND and REPORT handlers (a redirect, a 404)
 	}
-	ms.send(w)
+	return true
 }
 
-// listObjects writes the calendar's objects into ms: from the listing (no
+// listObjects emits the calendar's objects: from the listing (no
 // decryption) unless calendar-data is asked for, then rendered up to the
 // cap (withData); an object gone since the listing is left out.
-func (s *server) listObjects(w http.ResponseWriter, r *http.Request, ms *multistatus, c service.Collection, q propRequest) bool {
+func (s *server) listObjects(w http.ResponseWriter, r *http.Request, emit func(*resource), c service.Collection, withData bool) bool {
 	infos, _, err := s.api.Objects(r.Context(), c.ID)
 	if err != nil {
 		s.fail(w, r, err)
 		return false
 	}
-	if !q.wants(caldav("calendar-data")) {
+	if !withData {
 		for _, o := range infos {
-			s.ns.objectResource(c.ID, o.Name, o.ETag, nil, false).write(ms, q)
+			emit(s.ns.objectResource(c.ID, o.Name, o.ETag, nil, false))
 		}
 		return true
 	}
-	_, ok := s.withData(w, r, ms, c.ID, infos, q)
+	_, ok := s.withData(w, r, emit, c.ID, infos)
 	return ok
 }

@@ -147,16 +147,15 @@ func shape(w http.ResponseWriter, data []byte, d service.DataRequest, loc *time.
 }
 
 // matching lists the objects of calendar calID that match f: rendered
-// (by chunks of the data cap) unless f matches every object, as every
-// object of pcb holds a VEVENT, and no calendar-data is asked for. A
-// match gone since the listing is left out.
+// (eachObject) unless f matches every object, as every object of pcb holds
+// a VEVENT, and no calendar-data is asked for.
 func (s *server) matching(w http.ResponseWriter, r *http.Request, calID string, f service.CompFilter, loc *time.Location, withData bool) ([]service.Object, bool) {
-	infos, _, err := s.api.Objects(r.Context(), calID)
-	if err != nil {
-		s.fail(w, r, err)
-		return nil, false
-	}
 	if !withData && matchesEveryObject(f) {
+		infos, _, err := s.api.Objects(r.Context(), calID)
+		if err != nil {
+			s.fail(w, r, err)
+			return nil, false
+		}
 		out := make([]service.Object, len(infos))
 		for i, o := range infos {
 			out[i] = service.Object{UID: o.UID, Name: o.Name, ETag: o.ETag}
@@ -164,10 +163,28 @@ func (s *server) matching(w http.ResponseWriter, r *http.Request, calID string, 
 		return out, true
 	}
 	var out []service.Object
+	ok := s.eachObject(w, r, calID, func(o service.Object) error {
+		if service.MatchObject(o.Data, f, loc) {
+			out = append(out, o)
+		}
+		return nil
+	})
+	return out, ok
+}
+
+// eachObject calls fn on every object of calendar calID, rendered by chunks
+// of the data cap; an object gone since the listing is left out. An error
+// of fn stops it and is answered (refuse); false when it answered.
+func (s *server) eachObject(w http.ResponseWriter, r *http.Request, calID string, fn func(service.Object) error) bool {
+	infos, _, err := s.api.Objects(r.Context(), calID)
+	if err != nil {
+		s.fail(w, r, err)
+		return false
+	}
 	for start := 0; start < len(infos); start += s.dataCap {
 		if err := r.Context().Err(); err != nil { // the client is gone
 			s.fail(w, r, err)
-			return nil, false
+			return false
 		}
 		chunk := infos[start:min(start+s.dataCap, len(infos))]
 		uids := make([]string, len(chunk))
@@ -177,15 +194,19 @@ func (s *server) matching(w http.ResponseWriter, r *http.Request, calID string, 
 		objs, err := s.api.ObjectsByUID(r.Context(), calID, uids)
 		if err != nil {
 			s.fail(w, r, err)
-			return nil, false
+			return false
 		}
 		for _, o := range objs {
-			if !o.Missing && service.MatchObject(o.Data, f, loc) {
-				out = append(out, o)
+			if o.Missing {
+				continue
+			}
+			if err := fn(o); err != nil {
+				refuse(w, err)
+				return false
 			}
 		}
 	}
-	return out, true
+	return true
 }
 
 // matchesEveryObject: f is VCALENDAR, at most asking for a VEVENT, which

@@ -583,37 +583,7 @@ func parseMS(t *testing.T, rec *httptest.ResponseRecorder) multistatus {
 			tok := k.Text
 			ms.token = &tok
 		case n(nsD, "response"):
-			r := response{props: map[xml.Name]el{}, missing: map[xml.Name]bool{}}
-			hrefs := 0
-			for _, p := range k.Kids {
-				switch p.XMLName {
-				case n(nsD, "href"):
-					r.href = p.Text
-					hrefs++
-				case n(nsD, "status"):
-					r.status = p.Text
-				case n(nsD, "propstat"):
-					r.propstats++
-					st, _ := p.kid(n(nsD, "status"))
-					prop, ok := p.kid(n(nsD, "prop"))
-					if !ok {
-						t.Fatalf("propstat without prop in %s", rec.Body)
-					}
-					for _, v := range prop.Kids {
-						switch st.Text {
-						case "HTTP/1.1 200 OK":
-							r.props[v.XMLName] = v
-						case "HTTP/1.1 404 Not Found":
-							r.missing[v.XMLName] = true
-						default:
-							t.Errorf("propstat status %q", st.Text)
-						}
-					}
-				}
-			}
-			if hrefs != 1 {
-				t.Fatalf("a response has %d hrefs:\n%s", hrefs, rec.Body)
-			}
+			r := readResponse(t, k, rec.Body.String())
 			u, err := url.Parse(r.href)
 			if err != nil {
 				t.Fatalf("href %q: %v", r.href, err)
@@ -628,6 +598,43 @@ func parseMS(t *testing.T, rec *httptest.ResponseRecorder) multistatus {
 		}
 	}
 	return ms
+}
+
+// readResponse decodes a DAV:response element of the multistatus body.
+func readResponse(t *testing.T, k el, body string) response {
+	t.Helper()
+	r := response{props: map[xml.Name]el{}, missing: map[xml.Name]bool{}}
+	hrefs := 0
+	for _, p := range k.Kids {
+		switch p.XMLName {
+		case n(nsD, "href"):
+			r.href = p.Text
+			hrefs++
+		case n(nsD, "status"):
+			r.status = p.Text
+		case n(nsD, "propstat"):
+			r.propstats++
+			st, _ := p.kid(n(nsD, "status"))
+			prop, ok := p.kid(n(nsD, "prop"))
+			if !ok {
+				t.Fatalf("propstat without prop in %s", body)
+			}
+			for _, v := range prop.Kids {
+				switch st.Text {
+				case "HTTP/1.1 200 OK":
+					r.props[v.XMLName] = v
+				case "HTTP/1.1 404 Not Found":
+					r.missing[v.XMLName] = true
+				default:
+					t.Errorf("propstat status %q", st.Text)
+				}
+			}
+		}
+	}
+	if hrefs != 1 {
+		t.Fatalf("a response has %d hrefs:\n%s", hrefs, body)
+	}
+	return r
 }
 
 func (ms multistatus) get(t *testing.T, path string) response {
@@ -906,7 +913,8 @@ func testMust05CalendarDepth0CarriesTheServerInfo(t *testing.T, b urlBase) {
 		}
 		reports = append(reports, rep.kidNames()...)
 	}
-	wantNames(t, "supported reports", reports, n(nsD, "sync-collection"), n(nsC, "calendar-multiget"), n(nsC, "calendar-query"))
+	wantNames(t, "supported reports", reports, n(nsD, "sync-collection"), n(nsC, "calendar-multiget"), n(nsC, "calendar-query"),
+		n(nsC, "free-busy-query"), n(nsD, "expand-property"))
 	comps := c.prop(t, nsC, "supported-calendar-component-set")
 	if len(comps.Kids) != 1 || comps.Kids[0].XMLName != n(nsC, "comp") || len(comps.Kids[0].Attrs) != 1 ||
 		comps.Kids[0].Attrs[0].Name.Local != "name" || comps.Kids[0].Attrs[0].Value != "VEVENT" {
@@ -941,9 +949,9 @@ func testShouldPrivilegesFollowReadOnly(t *testing.T, b urlBase) {
 	h := handler(newStub(), caldav.Options{})
 	ms := parseMS(t, do(h, "PROPFIND", b.home, tbHomeSet, "Depth", "1"))
 	wantNames(t, "privileges of a writable calendar", privileges(t, ms.get(t, b.calPath(workID)).prop(t, nsD, "current-user-privilege-set")),
-		n(nsD, "read"), n(nsD, "write"), n(nsD, "write-content"), n(nsD, "bind"), n(nsD, "unbind"))
+		n(nsD, "read"), n(nsC, "read-free-busy"), n(nsD, "write"), n(nsD, "write-content"), n(nsD, "bind"), n(nsD, "unbind"))
 	wantNames(t, "privileges of a read-only calendar", privileges(t, ms.get(t, b.calPath(holID)).prop(t, nsD, "current-user-privilege-set")),
-		n(nsD, "read"))
+		n(nsD, "read"), n(nsC, "read-free-busy"))
 }
 
 // --- MUST 6 / AVOID scheduling --------------------------------------------
@@ -1449,7 +1457,7 @@ func testUndecidedPrivilegesAreA404Propstat(t *testing.T, b urlBase) {
 		}
 	}
 	wantNames(t, "a decided calendar", privileges(t, hs.get(t, b.calPath(workID)).prop(t, nsD, "current-user-privilege-set")),
-		n(nsD, "read"), n(nsD, "write"), n(nsD, "write-content"), n(nsD, "bind"), n(nsD, "unbind"))
+		n(nsD, "read"), n(nsC, "read-free-busy"), n(nsD, "write"), n(nsD, "write-content"), n(nsD, "bind"), n(nsD, "unbind"))
 	all := parseMS(t, do(h, "PROPFIND", b.calPath(holID), "", "Depth", "0")).get(t, b.calPath(holID))
 	if _, ok := all.props[n(nsD, "current-user-privilege-set")]; ok || len(all.missing) != 0 {
 		t.Errorf("allprop of an undecided calendar: %+v", all)
@@ -2062,9 +2070,9 @@ func testAvoidErrorTextInBodies(t *testing.T, b urlBase) {
 	}
 }
 
-// Thunderbird never sends calendar-query or free-busy-query; any report but
-// ours is 403 supported-report (ruling M3-R23), as are ours where they do
-// not apply.
+// Any report but ours is 403 supported-report (ruling M3-R23), as are ours
+// where they do not apply: free-busy-query on an object is RFC 4791
+// §7.10's 403.
 func TestAvoidUnsupportedReportsAre403SupportedReport(t *testing.T) {
 	forBases(t, testAvoidUnsupportedReportsAre403SupportedReport)
 }
@@ -2074,8 +2082,9 @@ func testAvoidUnsupportedReportsAre403SupportedReport(t *testing.T, b urlBase) {
 	s := newStub()
 	h := handler(s, caldav.Options{})
 	for _, tc := range []struct{ path, body string }{
-		{b.calPath(workID), `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"/>`},
-		{b.calPath(workID), `<D:expand-property xmlns:D="DAV:"/>`},
+		{b.objPath(workID, plainUID), `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260101T000000Z" end="20260201T000000Z"/></C:free-busy-query>`},
+		{b.home, `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260101T000000Z" end="20260201T000000Z"/></C:free-busy-query>`},
+		{b.calPath(workID), `<D:version-tree xmlns:D="DAV:"/>`},
 		{b.calPath(workID), `<sync-collection xmlns="urn:other"/>`},
 		{b.home, tbSync("")},
 		{b.principal, tbMultiget(b.tbHref(workID, plainUID))},

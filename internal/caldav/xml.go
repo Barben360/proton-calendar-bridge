@@ -241,10 +241,13 @@ func text(s string) string {
 // hrefXML is a DAV:href holding href.
 func hrefXML(href string) string { return "<D:href>" + text(href) + "</D:href>" }
 
-// prop is a property value: its name and raw inner XML.
+// prop is a property value: its name and raw inner XML; hrefs, the
+// DAV:hrefs that are all of it, when the value is a set of hrefs (an
+// expand-property may replace them, RFC 3253 §3.8).
 type prop struct {
 	name  xml.Name
 	inner string
+	hrefs []string
 }
 
 // multistatus builds a 207 body: no whitespace anywhere between or inside

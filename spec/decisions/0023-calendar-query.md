@@ -24,5 +24,5 @@ Consequences and limits:
 - A `time-range` on a VTODO, VJOURNAL or VFREEBUSY is accepted; pcb never stores them, so it never applies.
 - A client that sends no Depth gets an empty answer from a calendar, as §7.8 says; Noctalia sends Depth 1.
 - Thunderbird does not send `calendar-query`; it picks `sync-collection` from `supported-report-set`, which still lists it, and its multiget body asks for whole objects, served byte for byte as before.
-- Not built, as before this decision: `free-busy-query` (§7.10) and `DAV:expand-property` (§7.1), both 403 `supported-report`.
+- Not built by this decision: `free-busy-query` (§7.10) and `DAV:expand-property` (§7.1), built since by decision 0024.
 - Cost if wrong: `internal/ical/query.go`, `shape.go` and `vtimezone.go`, `internal/service/query.go`, `internal/caldav/query.go` and the report changes; removing it means listing two reports again.

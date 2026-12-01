@@ -9,10 +9,11 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 )
 
-// report answers REPORT: sync-collection and calendar-multiget on a
-// calendar, calendar-query on a calendar or an object. Any other report,
-// or one of ours elsewhere, is 403 supported-report (ruling M3-R23); the
-// service is not asked.
+// report answers REPORT: sync-collection and free-busy-query on a
+// calendar, calendar-multiget and calendar-query on a calendar or an
+// object, expand-property on any resource. Any other report, or one of
+// ours elsewhere (free-busy-query on an object: RFC 4791 §7.10's 403), is
+// 403 supported-report (ruling M3-R23); the service is not asked.
 func (s *server) report(w http.ResponseWriter, r *http.Request, t target) {
 	body, ok := readBody(w, r, maxQueryBody)
 	if !ok {
@@ -30,6 +31,10 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, t target) {
 		s.multiget(w, r, t, root)
 	case (t.kind == kindCalendar || t.kind == kindObject) && root.name == caldav("calendar-query"):
 		s.calendarQuery(w, r, t, root)
+	case t.kind == kindCalendar && root.name == caldav("free-busy-query"):
+		s.freeBusyQuery(w, r, t, root)
+	case root.name == dav("expand-property"):
+		s.expandProperty(w, r, t, root)
 	default:
 		forbidden(w, errSupportedReport)
 	}
@@ -77,7 +82,7 @@ func (s *server) syncCollection(w http.ResponseWriter, r *http.Request, t target
 		deleted[i] = o.Name
 	}
 	if q.wants(caldav("calendar-data")) {
-		gone, ok := s.withData(w, r, ms, c.ID, cs.Changed, q)
+		gone, ok := s.withData(w, r, func(res *resource) { res.write(ms, q) }, c.ID, cs.Changed)
 		if !ok {
 			return
 		}

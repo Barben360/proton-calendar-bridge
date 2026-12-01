@@ -1219,12 +1219,15 @@ writes (PUT, DELETE) since M4.
   `calendar-multiget` and `calendar-query` (decision 0023: RFC 4791's filters, time
   ranges over recurrences, `expand`, `limit-recurrence-set` and partial retrieval, in
   multiget too) [verified: `internal/caldav/query_test.go`, `internal/ical/query_test.go`,
-  `internal/ical/shape_test.go`]; GET, HEAD, PUT and DELETE on an object's name (below);
+  `internal/ical/shape_test.go`]; `free-busy-query` on a calendar (decision 0024: one
+  VFREEBUSY by RFC 4791 §7.10's TRANSP and STATUS table, coalesced) and `expand-property`
+  on every resource (decision 0024: RFC 3253 §3.8, PROPFIND's properties, hrefs expanded)
+  [verified: `internal/caldav/freebusy_test.go`, `internal/caldav/expand_test.go`,
+  `internal/ical/freebusy_test.go`]; GET, HEAD, PUT and DELETE on an object's name (below);
   OPTIONS on any path with `DAV: 1, 3, calendar-access` (never the scheduling
   classes). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
-  `free-busy-query` and `expand-property` (403 `supported-report`), RFC 6638 scheduling
-  [verified: the contract tests listed in E08, "What the bridge does (M3)"], nor 507
-  paging: a report is answered whole or, past a limit, 507 [source: ruling M3-R23; no test asserts the absence of paging].
+  RFC 6638 scheduling [verified: the contract tests listed in E08, "What the bridge
+  does (M3)"], nor 507 paging: a report is answered whole or, past a limit, 507 [source: ruling M3-R23; no test asserts the absence of paging].
 - Thunderbird is the reference client: its requests and failure modes were read from
   its source [verified: E08 source]; the MUST/SHOULD/AVOID list of
   `spec/experiments/E08-thunderbird-caldav.md` is the contract and every item maps to
@@ -1292,7 +1295,8 @@ writes (PUT, DELETE) since M4.
   `TestGoWebdavClientWritesAndReadsBack`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when
-  its write gate is open (§5.3), read alone when the gate is closed. While the
+  its write gate is open (§5.3), read alone when the gate is closed; read always
+  with `C:read-free-busy`, which it aggregates (decision 0024). While the
   gate cannot be decided (keys not unlocked, no passphrase signature, no write
   key) it keeps the last decision this process made, and before any decision
   advertises **no** `current-user-privilege-set` (a 404 propstat):
@@ -1371,8 +1375,10 @@ writes (PUT, DELETE) since M4.
   1 000 objects only (the others keep `getetag` and get `calendar-data` in a 404
   propstat, M3-R35), a `calendar-query` with more matches than that cap with `calendar-data`, or
   an `expand` past 1 000 instances of one object, 507 `number-of-matches-within-limits`
-  (decision 0023), as is a calendar-query or a multiget that reshapes calendar-data past 64 MiB
-  [verified: `TestCalendarQueryPastItsLimitsIs507`, `TestReshapedReportsPastTheResponseCapAre507`], a name or namespace over 256 bytes refused 400 before any work, no cap on concurrent connections (parked, `OPEN.md`), `ReadHeaderTimeout` 10 s, no error text, Proton text or other
+  (decision 0023), as is a calendar-query or a multiget that reshapes calendar-data past 64 MiB,
+  and a free-busy-query past 1 000 instances of one event or 100 000 busy periods (decision 0024)
+  [verified: `TestCalendarQueryPastItsLimitsIs507`, `TestReshapedReportsPastTheResponseCapAre507`,
+  `TestFreeBusyQueryPastItsLimitsIs507`], an expand-property of more than 64 properties 400, a name or namespace over 256 bytes refused 400 before any work, no cap on concurrent connections (parked, `OPEN.md`), `ReadHeaderTimeout` 10 s, no error text, Proton text or other
   users' IDs in bodies (a write refusal's `pcb:reason` is a fixed text of ours)
   [verified: `TestPropfindAndReportBodiesOver1MiBAre413`,
   `TestPropertyNamesAndNamespacesOver256BytesAre400`, `TestPropertyListsOver64NamesAre400`, `TestCalendarDataInListingsIsCapped`,
