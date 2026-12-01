@@ -88,7 +88,8 @@ type Options struct {
 	// Logger gets a warning for each request the service could not answer
 	// (503); nil discards them.
 	Logger *slog.Logger
-	// Now is the clock of the refusal log's window (nil: time.Now).
+	// Now is the clock of the refusal log's window and of a free-busy
+	// answer's DTSTAMP (nil: time.Now).
 	Now func() time.Time
 }
 
@@ -101,7 +102,7 @@ func Handler(r service.Router, o Options) http.Handler {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &server{router: r, log: o.Logger, dataCap: maxCalendarData, respCap: maxResponseBytes, refusals: newRefusalLog(o.Now)}
+	return &server{router: r, log: o.Logger, dataCap: maxCalendarData, respCap: maxResponseBytes, now: o.Now, refusals: newRefusalLog(o.Now)}
 }
 
 // server is the handler; authenticate serves each request on a copy of it
@@ -114,6 +115,7 @@ type server struct {
 	log     *slog.Logger
 	dataCap int // maxCalendarData (tests lower it)
 	respCap int // maxResponseBytes (tests lower it)
+	now     func() time.Time
 	// refusals deduplicates the refused-write Warn.
 	refusals *refusalLog
 }
@@ -248,12 +250,12 @@ func (s *server) collection(w http.ResponseWriter, r *http.Request, seg string) 
 	return service.Collection{}, false
 }
 
-// withData writes the objects of infos into ms with the properties q asks;
-// calendar-data only for the first dataCap of them, rendered in one
-// ObjectsByUID (the others answer it in a 404 propstat). It returns the
-// names of the objects rendered as missing (deleted since infos was read);
-// false when it answered a service failure itself.
-func (s *server) withData(w http.ResponseWriter, r *http.Request, ms *multistatus, calID string, infos []service.ObjectInfo, q propRequest) ([]string, bool) {
+// withData emits the objects of infos; calendar-data only for the first
+// dataCap of them, rendered in one ObjectsByUID (the others answer it in a
+// 404 propstat). It returns the names of the objects rendered as missing
+// (deleted since infos was read); false when it answered a service failure
+// itself.
+func (s *server) withData(w http.ResponseWriter, r *http.Request, emit func(*resource), calID string, infos []service.ObjectInfo) ([]string, bool) {
 	n := min(len(infos), s.dataCap)
 	uids := make([]string, n)
 	for i, o := range infos[:n] {
@@ -271,11 +273,11 @@ func (s *server) withData(w http.ResponseWriter, r *http.Request, ms *multistatu
 				gone = append(gone, o.Name)
 				continue
 			}
-			s.ns.objectResource(calID, o.Name, o.ETag, o.Data, true).write(ms, q)
+			emit(s.ns.objectResource(calID, o.Name, o.ETag, o.Data, true))
 		}
 	}
 	for _, o := range infos[n:] {
-		s.ns.objectResource(calID, o.Name, o.ETag, nil, false).write(ms, q)
+		emit(s.ns.objectResource(calID, o.Name, o.ETag, nil, false))
 	}
 	return gone, true
 }

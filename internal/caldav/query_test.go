@@ -463,7 +463,7 @@ func TestObjectsAdvertiseTheirReports(t *testing.T) {
 		rep, _ := sr.kid(n(nsD, "report"))
 		reports = append(reports, rep.kidNames()...)
 	}
-	wantNames(t, "object reports", reports, n(nsC, "calendar-multiget"), n(nsC, "calendar-query"))
+	wantNames(t, "object reports", reports, n(nsC, "calendar-multiget"), n(nsC, "calendar-query"), n(nsD, "expand-property"))
 	all := parseMS(t, do(h, "PROPFIND", p, `<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`, "Depth", "0")).get(t, p)
 	if _, ok := all.props[n(nsD, "supported-report-set")]; ok {
 		t.Error("an object's supported-report-set is in allprop")

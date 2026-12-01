@@ -180,6 +180,13 @@ Thunderbird downloads whole calendars. Other clients, such as Noctalia's calenda
 - An event pcb cannot fully read (a repeat rule Proton does not offer, an unknown time zone) is always returned, so a search never hides it.
 - A search that matches more than 1 000 events with their content, or expands one event into more than 1 000 occurrences, is refused (507): narrow its dates.
 
+Clients can also ask for a calendar's busy time (`free-busy-query`): pcb answers with the busy periods between two dates, without titles or other details.
+
+- An event marked "free" (transparent) or cancelled is not busy; a tentative one is busy, marked tentative. An event you declined but still keep in the calendar counts as busy here (the CalDAV standard has no notion of who declined), unlike in pcb's agent tools.
+- All-day events and times without a time zone are read in UTC: the request carries no time zone.
+- An event pcb cannot fully read adds no busy time.
+- More than 1 000 occurrences of one event between the two dates, or more than 100 000 busy periods in all, is refused (507). A request without an end date over a repeating event with no end is refused this way: send both dates.
+
 ## The CalDAV listener
 
 The listener comes from `[caldav]` in `config.toml`, or from `pcb serve --listen`:
@@ -221,5 +228,6 @@ A failed TLS handshake (a port scan) is logged at debug level only.
 | a PROPFIND or REPORT body of at most 1 MiB | 413 |
 | a requested property name or namespace of at most 256 bytes | 400 |
 | a search (`calendar-query`) returning at most 1 000 events with their data, and at most 1 000 occurrences of one event when the client asks pcb to expand repeating events | 507 |
+| a busy-time request (`free-busy-query`): at most 1 000 occurrences of one event and 100 000 busy periods | 507 |
 
 If `clients.json` cannot be read, CalDAV answers 503 with `Retry-After: 30` (logged once) instead of refusing every password: repair or restore it.
