@@ -263,6 +263,10 @@ type stub struct {
 	// misnamed makes ObjectsByName answer each object under another name
 	// (a service that broke its contract).
 	misnamed bool
+	// vanished lists UIDs Objects lists but ObjectsByUID answers Missing
+	// (deleted between the two reads); uidErr fails ObjectsByUID alone.
+	vanished map[string]bool
+	uidErr   error
 }
 
 // write is a PutObject or DeleteObject call the stub received.
@@ -377,11 +381,14 @@ func (s *stub) ObjectsByUID(ctx context.Context, calID string, uids []string) ([
 	s.mu.Lock()
 	s.uidReqs = append(s.uidReqs, slices.Clone(uids))
 	s.mu.Unlock()
+	if s.uidErr != nil {
+		return nil, s.uidErr
+	}
 	out := make([]service.Object, len(uids))
 	for i, uid := range uids {
 		out[i] = service.Object{UID: uid, Name: s.served(calID, uid), Missing: true}
 		for _, o := range s.objs[calID] {
-			if o.UID == uid {
+			if o.UID == uid && !s.vanished[uid] {
 				out[i] = o
 				out[i].Name = s.served(calID, uid)
 			}
@@ -899,7 +906,7 @@ func testMust05CalendarDepth0CarriesTheServerInfo(t *testing.T, b urlBase) {
 		}
 		reports = append(reports, rep.kidNames()...)
 	}
-	wantNames(t, "supported reports", reports, n(nsD, "sync-collection"), n(nsC, "calendar-multiget"))
+	wantNames(t, "supported reports", reports, n(nsD, "sync-collection"), n(nsC, "calendar-multiget"), n(nsC, "calendar-query"))
 	comps := c.prop(t, nsC, "supported-calendar-component-set")
 	if len(comps.Kids) != 1 || comps.Kids[0].XMLName != n(nsC, "comp") || len(comps.Kids[0].Attrs) != 1 ||
 		comps.Kids[0].Attrs[0].Name.Local != "name" || comps.Kids[0].Attrs[0].Value != "VEVENT" {
@@ -1858,6 +1865,8 @@ func testAvoid4xxWhenTheServiceIsUnavailable(t *testing.T, b urlBase) {
 		{"REPORT", b.calPath(workID), tbSync(""), "1"},
 		{"REPORT", b.calPath(workID), tbSync("urn:pcb:sync:1:e1:7:gen1"), "1"},
 		{"REPORT", b.calPath(workID), tbMultiget(b.tbHref(workID, plainUID)), "1"},
+		{"REPORT", b.calPath(workID), noctalia("20270115T000000Z", "20270116T000000Z"), "1"},
+		{"REPORT", b.objPath(workID, plainUID), noctalia("20270115T000000Z", "20270116T000000Z"), "0"},
 		{"GET", b.objPath(workID, plainUID), "", ""},
 		{"PUT", b.objPath(workID, plainUID), "x", ""},
 		{"PUT", b.objPath(holID, "newyear@x"), "x", ""},
@@ -2065,12 +2074,12 @@ func testAvoidUnsupportedReportsAre403SupportedReport(t *testing.T, b urlBase) {
 	s := newStub()
 	h := handler(s, caldav.Options{})
 	for _, tc := range []struct{ path, body string }{
-		{b.calPath(workID), `<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>`},
 		{b.calPath(workID), `<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"/>`},
 		{b.calPath(workID), `<D:expand-property xmlns:D="DAV:"/>`},
 		{b.calPath(workID), `<sync-collection xmlns="urn:other"/>`},
 		{b.home, tbSync("")},
 		{b.principal, tbMultiget(b.tbHref(workID, plainUID))},
+		{b.home, `<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>`},
 		{b.objPath(workID, plainUID), tbSync("")},
 	} {
 		rec := do(h, "REPORT", tc.path, tc.body, "Depth", "1")

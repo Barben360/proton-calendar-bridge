@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/caldav"
@@ -14,7 +16,8 @@ import (
 
 // fuzzBody serves body with method on the Work calendar and checks what any
 // answer must be: a known status; a 207 that is well-formed XML; any other
-// body empty or one of the DAV:error preconditions.
+// body empty or one of the DAV:error preconditions (a 507: the
+// postcondition of a calendar-query).
 func fuzzBody(t *testing.T, method, depth string, body []byte) {
 	s := newStub()
 	s.deltas["tok-1"] = service.ChangeSet{Changed: []service.ObjectInfo{{UID: plainUID, ETag: `"v1-plain"`}}, Deleted: dels("gone@x"), Token: "tok-2"}
@@ -36,21 +39,43 @@ func fuzzBody(t *testing.T, method, depth string, body []byte) {
 			t.Fatalf("%d with body %q", rec.Code, rec.Body)
 		}
 	case http.StatusForbidden:
-		switch rec.Body.String() {
-		case validSyncTokenBody, supportedReportBody, finiteDepthBody:
+		switch b := rec.Body.String(); {
+		case b == validSyncTokenBody, b == supportedReportBody, b == finiteDepthBody, slices.Contains(queryPreconditions, b):
+		case strings.HasPrefix(b, supportedFilterPrefix) && strings.HasSuffix(b, `"/></C:supported-filter></D:error>`):
 		default:
 			t.Fatalf("403 with body %q", rec.Body)
+		}
+	case http.StatusInsufficientStorage:
+		if rec.Body.String() != `<D:error xmlns:D="DAV:"><D:number-of-matches-within-limits/></D:error>` {
+			t.Fatalf("507 with body %q", rec.Body)
 		}
 	default:
 		t.Fatalf("status %d for %q", rec.Code, body)
 	}
 }
 
+// The preconditions of a calendar-query (RFC 4791 §7.8).
+var queryPreconditions = []string{
+	`<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:valid-filter/></D:error>`,
+	`<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-collation/></D:error>`,
+	`<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:valid-calendar-data/></D:error>`,
+	`<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-calendar-data/></D:error>`,
+}
+
+const supportedFilterPrefix = `<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-filter><C:prop-filter name="`
+
 func FuzzReportBody(f *testing.F) {
 	for _, seed := range []string{
 		tbSync(""), tbSync("tok-1"), tbSync("urn:pcb:sync:1:x:1:y"),
 		tbMultiget(tbHref(workID, plainUID), tbHref(workID, oddUID), "/x", "%zz", "http://h/"+calPath(workID)+"~.ics"),
 		`<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav"/>`,
+		noctalia("20270115T000000Z", "20270116T000000Z"),
+		query(`<D:getetag/><C:calendar-data><C:comp name="VCALENDAR"><C:allprop/><C:comp name="VEVENT"><C:prop name="SUMMARY" novalue="yes"/>`+
+			`</C:comp></C:comp><C:limit-recurrence-set start="20270101T000000Z" end="20270201T000000Z"/></C:calendar-data>`,
+			`<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:prop-filter name="ATTENDEE"><C:text-match collation="i;octet" `+
+				`negate-condition="yes">x</C:text-match><C:param-filter name="PARTSTAT"><C:is-not-defined/></C:param-filter></C:prop-filter>`+
+				`<C:comp-filter name="VALARM"><C:time-range end="20270201T000000Z"/></C:comp-filter></C:comp-filter></C:comp-filter>`,
+			"<C:timezone>BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:Europe/Paris\nEND:VTIMEZONE\nEND:VCALENDAR\n</C:timezone>"),
 		`<!DOCTYPE x [<!ENTITY e "x">]><sync-collection xmlns="DAV:"><sync-token>&e;</sync-token></sync-collection>`,
 		`<sync-collection xmlns="DAV:"><sync-token/><sync-level>infinite</sync-level><prop><getetag/><x:y xmlns:x="u"/></prop></sync-collection>`,
 		"", "<", "<a><b><c></c></b></a>",

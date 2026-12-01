@@ -15,6 +15,14 @@ func HandlerWithDataCap(r service.Router, o Options, n int) http.Handler {
 	return s
 }
 
+// HandlerWithResponseCap is Handler answering 507 past n bytes of a
+// calendar-query or multiget body (maxResponseBytes in production).
+func HandlerWithResponseCap(r service.Router, o Options, n int) http.Handler {
+	s := Handler(r, o).(*server)
+	s.respCap = n
+	return s
+}
+
 // WriteBudget is how long a PUT or DELETE keeps its connection usable.
 const WriteBudget = writeBudget
 

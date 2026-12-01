@@ -172,6 +172,14 @@ Thunderbird remembers a calendar it once saw as read-only and never clears that 
 - **503, Thunderbird tries again later:** Proton is unavailable, rate limiting, or asking for a human verification (`pcb serve` logs it: open the Proton web app from the same network and complete it), or a change cannot be confirmed by reading it back. pcb's cache then holds whatever Proton holds, which Thunderbird sees at its next sync.
 - **412, Thunderbird offers its conflict dialog:** someone changed the same event elsewhere in the meantime.
 
+## Other CalDAV clients
+
+Thunderbird downloads whole calendars. Other clients, such as Noctalia's calendar, search instead: "the events between these two dates", with repeating events expanded into their occurrences by pcb. pcb answers these searches (`calendar-query`) as the CalDAV standard defines them: date ranges, text in a property, a property or parameter that is present or absent.
+
+- All-day events and times without a time zone are read in the time zone the client sends with its search; a client that sends none gets them read in UTC, so an all-day event can show up in a search that ends shortly after midnight in your own zone.
+- An event pcb cannot fully read (a repeat rule Proton does not offer, an unknown time zone) is always returned, so a search never hides it.
+- A search that matches more than 1 000 events with their content, or expands one event into more than 1 000 occurrences, is refused (507): narrow its dates.
+
 ## The CalDAV listener
 
 The listener comes from `[caldav]` in `config.toml`, or from `pcb serve --listen`:
@@ -212,5 +220,6 @@ A failed TLS handshake (a port scan) is logged at debug level only.
 | a PUT body of at most 8 MiB | 413 |
 | a PROPFIND or REPORT body of at most 1 MiB | 413 |
 | a requested property name or namespace of at most 256 bytes | 400 |
+| a search (`calendar-query`) returning at most 1 000 events with their data, and at most 1 000 occurrences of one event when the client asks pcb to expand repeating events | 507 |
 
 If `clients.json` cannot be read, CalDAV answers 503 with `Retry-After: 30` (logged once) instead of refusing every password: repair or restore it.

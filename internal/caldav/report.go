@@ -4,13 +4,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 )
 
 // report answers REPORT: sync-collection and calendar-multiget on a
-// calendar. Any other report, or one of ours elsewhere, is 403
-// supported-report (ruling M3-R23); the service is not asked.
+// calendar, calendar-query on a calendar or an object. Any other report,
+// or one of ours elsewhere, is 403 supported-report (ruling M3-R23); the
+// service is not asked.
 func (s *server) report(w http.ResponseWriter, r *http.Request, t target) {
 	body, ok := readBody(w, r, maxQueryBody)
 	if !ok {
@@ -24,8 +26,10 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, t target) {
 	switch {
 	case t.kind == kindCalendar && root.name == dav("sync-collection"):
 		s.syncCollection(w, r, t, root)
-	case t.kind == kindCalendar && root.name == caldav("calendar-multiget"):
+	case (t.kind == kindCalendar || t.kind == kindObject) && root.name == caldav("calendar-multiget"):
 		s.multiget(w, r, t, root)
+	case (t.kind == kindCalendar || t.kind == kindObject) && root.name == caldav("calendar-query"):
+		s.calendarQuery(w, r, t, root)
 	default:
 		forbidden(w, errSupportedReport)
 	}
@@ -94,6 +98,9 @@ func (s *server) syncCollection(w http.ResponseWriter, r *http.Request, t target
 // order; an href that names no object of this calendar (missing, another
 // calendar's, a name that does not decode) is a response-level 404, never
 // an empty propstat (E08 §3.4). At most maxHrefs hrefs, else 413.
+// On an object, the one href must name that object (§7.9), else 400.
+// calendar-data is returned as asked (§9.6, dataRequest), floating and
+// all-day times read in UTC; past maxResponseBytes, 507.
 func (s *server) multiget(w http.ResponseWriter, r *http.Request, t target, root *node) {
 	var hrefs []string
 	for _, k := range root.kids {
@@ -108,10 +115,18 @@ func (s *server) multiget(w http.ResponseWriter, r *http.Request, t target, root
 	case len(hrefs) > maxHrefs:
 		empty(w, http.StatusRequestEntityTooLarge)
 		return
+	case t.kind == kindObject && !namesObject(hrefs, t):
+		empty(w, http.StatusBadRequest)
+		return
 	}
 	q, err := propSelection(root)
 	if err != nil {
 		empty(w, http.StatusBadRequest)
+		return
+	}
+	data, err := dataRequest(root)
+	if err != nil {
+		refuse(w, err)
 		return
 	}
 	c, ok := s.collection(w, r, t.calseg)
@@ -158,7 +173,30 @@ func (s *server) multiget(w http.ResponseWriter, r *http.Request, t target, root
 			ms.notFound(s.ns.objectHref(c.ID, nameOf[i]))
 			continue
 		}
-		s.ns.objectResource(c.ID, o.Name, o.ETag, o.Data, true).write(ms, q)
+		shaped := o.Data
+		if q.wants(caldav("calendar-data")) {
+			if shaped, ok = shape(w, o.Data, data, time.UTC); !ok {
+				return
+			}
+		}
+		s.ns.objectResource(c.ID, o.Name, o.ETag, shaped, true).write(ms, q)
+		if ms.b.Len() > s.respCap {
+			refuse(w, errTooManyMatches)
+			return
+		}
 	}
 	ms.send(w)
+}
+
+// namesObject: hrefs is one href naming the object t is.
+func namesObject(hrefs []string, t target) bool {
+	if len(hrefs) != 1 {
+		return false
+	}
+	u, err := url.Parse(hrefs[0])
+	if err != nil {
+		return false
+	}
+	_, ht := resolve(u.Path)
+	return ht.kind == kindObject && ht.calseg == t.calseg && ht.name == t.name
 }

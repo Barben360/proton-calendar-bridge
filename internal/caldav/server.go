@@ -101,7 +101,7 @@ func Handler(r service.Router, o Options) http.Handler {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &server{router: r, log: o.Logger, dataCap: maxCalendarData, refusals: newRefusalLog(o.Now)}
+	return &server{router: r, log: o.Logger, dataCap: maxCalendarData, respCap: maxResponseBytes, refusals: newRefusalLog(o.Now)}
 }
 
 // server is the handler; authenticate serves each request on a copy of it
@@ -113,6 +113,7 @@ type server struct {
 	own     space       // the account's own namespace
 	log     *slog.Logger
 	dataCap int // maxCalendarData (tests lower it)
+	respCap int // maxResponseBytes (tests lower it)
 	// refusals deduplicates the refused-write Warn.
 	refusals *refusalLog
 }
