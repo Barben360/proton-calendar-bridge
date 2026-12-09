@@ -116,7 +116,7 @@ type accountPane struct {
 	agentCopy          *widget.Button
 	agentHint          *widget.Label
 	invites            *fyne.Container // Proton's own invitation setting, read only
-	invState           *fyne.Container // holds the badge of the setting's state
+	invState           *fyne.Container // holds the setting's state, in plain text
 	invHint            *widget.Label
 	conn               *fyne.Container
 	url, user, fp      *textLine
@@ -285,9 +285,9 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	p.w.tips.follow()
 }
 
-// invitationTexts are the badge and the sentence of Proton's setting: on,
+// invitationTexts are the state and the sentence of Proton's setting: on,
 // off, or unknown (nil).
-func invitationTexts(on *bool) (badgeText, hint string) {
+func invitationTexts(on *bool) (state, hint string) {
 	switch {
 	case on == nil:
 		return "Unknown", "Proton's own setting, read at the next sync."
@@ -301,7 +301,7 @@ func invitationTexts(on *bool) (badgeText, hint string) {
 // showInvitations draws Proton's setting, shown for a signed-in account.
 func (p *accountPane) showInvitations(av ui.AccountView) {
 	b, hint := invitationTexts(av.ProtonAddsInvitations)
-	p.invState.Objects = []fyne.CanvasObject{badge(b)}
+	p.invState.Objects = []fyne.CanvasObject{newTextLine(b, theme.ColorNameForeground, theme.SizeNameText, fyne.TextStyle{})}
 	p.invState.Refresh()
 	p.invHint.SetText(hint)
 	if av.SignedIn {
