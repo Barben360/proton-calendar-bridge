@@ -31,6 +31,79 @@ func okMail() map[string]labtest.Reply {
 		"GET /core/v4/events/latest": labtest.R(200, `{"Code":1000,"EventID":"ev1"}`),
 		"GET /core/v4/events/ev1":    labtest.R(200, `{"Code":1000,"EventID":"ev2","Messages":[{"ID":"m1"}]}`),
 		"GET /settings/calendar":     labtest.R(200, `{"Code":1000,"CalendarUserSettings":{"AutoImportInvite":1}}`),
+		"GET /core/v4/auth/scopes":   labtest.R(200, `{"Code":1000,"Scopes":["self","user","mail","calendar"]}`),
+	}
+}
+
+// The saved list is the login answer's, from before two-factor (issue
+// #133): the probe also reads the session's scopes as Proton holds them
+// now, through the session's own token, and reports both lists.
+func TestMailAccessReadsTheSessionScopes(t *testing.T) {
+	t.Parallel()
+	f := labtest.NewFront(t, &labtest.Front{Replies: okMail()})
+	s := resumed(t, f)
+	s.Scopes = []string{"self", "user", "twofactor"}
+	rec := &record.Recorder{Dir: t.TempDir()}
+	f.Mu.Lock()
+	loginsBefore := f.AuthCalls
+	f.Mu.Unlock()
+
+	res, err := probe.MailAccess(t.Context(), s, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.HasMailScope || strings.Join(res.Scopes, ",") != "self,user,twofactor" {
+		t.Errorf("login scopes %v, mail %v; want the saved list, without mail", res.Scopes, res.HasMailScope)
+	}
+	if strings.Join(res.SessionScopes, ",") != "self,user,mail,calendar" || !res.HasMailScopeSession {
+		t.Errorf("session scopes %v, mail %v; want Proton's answer, with mail", res.SessionScopes, res.HasMailScopeSession)
+	}
+	if res.AuthScopes.Path != "/core/v4/auth/scopes" || res.AuthScopes.Status != 200 || res.AuthScopes.Code != 1000 {
+		t.Errorf("AuthScopes = %+v", res.AuthScopes)
+	}
+	f.Mu.Lock()
+	var auth string
+	for _, seen := range f.Log {
+		if seen.Path == "/core/v4/auth/scopes" {
+			auth = seen.Authorization
+		}
+	}
+	logins := f.AuthCalls - loginsBefore
+	f.Mu.Unlock()
+	if auth == "" || logins != 0 {
+		t.Errorf("scopes request authorization %q, %d logins; want the saved session's token and no login", auth, logins)
+	}
+	files, _ := filepath.Glob(filepath.Join(rec.Dir, "*auth-scopes*.json"))
+	if len(files) != 1 {
+		t.Fatalf("recorded scopes files %v, want one", files)
+	}
+	if b, err := os.ReadFile(files[0]); err != nil || !strings.Contains(string(b), `"calendar"`) || !strings.Contains(string(b), `"status": 200`) && !strings.Contains(string(b), `"status":200`) {
+		t.Errorf("recorded scopes: %s, %v", b, err)
+	}
+}
+
+// A refused scopes request is a measurement: its status and code are
+// reported, no list, and the probe still measures the rest.
+func TestMailAccessScopesRefused(t *testing.T) {
+	t.Parallel()
+	r := okMail()
+	r["GET /core/v4/auth/scopes"] = labtest.R(403, `{"Code":9101,"Error":"insufficient scope"}`)
+	f := labtest.NewFront(t, &labtest.Front{Replies: r})
+	s := resumed(t, f)
+	s.Scopes = []string{"full", "mail"}
+
+	res, err := probe.MailAccess(t.Context(), s, nil)
+	if err != nil {
+		t.Fatalf("a refusal is a measurement, got error %v", err)
+	}
+	if res.AuthScopes.Status != 403 || res.AuthScopes.Code != 9101 || !res.AuthScopes.Failed() {
+		t.Errorf("AuthScopes = %+v", res.AuthScopes)
+	}
+	if res.SessionScopes != nil || res.HasMailScopeSession {
+		t.Errorf("session scopes %v, mail %v from a refused request", res.SessionScopes, res.HasMailScopeSession)
+	}
+	if !res.HasMailScope || res.Messages.Code != 1000 || !res.AttachmentInfo || res.AutoImportInvite == nil {
+		t.Errorf("the rest was not measured: %+v", res)
 	}
 }
 
@@ -55,8 +128,8 @@ func TestMailAccessReportsFieldsNotValues(t *testing.T) {
 		t.Errorf("accesses = %+v %+v %+v", res.Messages, res.CoreEvents, res.Settings)
 	}
 	files, _ := filepath.Glob(filepath.Join(rec.Dir, "*.json"))
-	if len(files) != 4 {
-		t.Errorf("recorded %d files, want 4", len(files))
+	if len(files) != 5 {
+		t.Errorf("recorded %d files, want 5", len(files))
 	}
 	for _, name := range files {
 		b, _ := os.ReadFile(name)

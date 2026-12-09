@@ -16,7 +16,7 @@ import (
 func mailAccessCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "mail-access",
-		Short: "E20: may the saved session read mail, and what do a message row, a core event and the calendar settings carry?",
+		Short: "E20: may the saved session read mail (its scopes at login and now), and what do a message row, a core event and the calendar settings carry?",
 		Args:  cli.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := stateDirGiven(cmd); err != nil {
@@ -49,6 +49,8 @@ func mailAccessCmd() *cobra.Command {
 			}
 			text := strings.Join([]string{
 				fmt.Sprintf("scopes %v, mail scope %v", res.Scopes, res.HasMailScope),
+				"session scopes: " + acc(res.AuthScopes),
+				fmt.Sprintf("session scopes %v, mail scope %v", res.SessionScopes, res.HasMailScopeSession),
 				"messages: " + acc(res.Messages),
 				fmt.Sprintf("message fields: %s", strings.Join(res.MessageFields, ",")),
 				fmt.Sprintf("AttachmentInfo %v, Sender.IsProton %v", res.AttachmentInfo, res.SenderIsProton),
