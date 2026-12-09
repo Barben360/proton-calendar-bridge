@@ -1083,3 +1083,31 @@ func TestFreeBusyCancelledInvitationFree(t *testing.T) {
 		}
 	}
 }
+
+// An exception that changes the account's answer shows its own in the list;
+// the other occurrences show the series'.
+func TestOccurrencesInvitationAnswerPerException(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, nil)
+	r.signIn(t)
+	me := r.loadState(t).Address
+	org := "ORGANIZER;CN=Them:mailto:them@example.org"
+	att := func(partstat string) string { return "ATTENDEE;PARTSTAT=" + partstat + ";CN=X:mailto:" + me }
+	rid := base + 86400
+	r.f.AddEvent(r.cal, protontest.Event{UID: "s@x", Start: base, End: base + 3600, RRule: "FREQ=DAILY;COUNT=3",
+		Card: card("s@x", "s@x", base, "RRULE:FREQ=DAILY;COUNT=3", org, att("NEEDS-ACTION"))})
+	r.f.AddEvent(r.cal, protontest.Event{UID: "s@x", Start: rid, End: rid + 3600, RecurrenceID: ptr(rid),
+		Card: card("s@x", "s@x", rid, "RECURRENCE-ID:"+stamp(rid), org, att("ACCEPTED"))})
+	r.sync(t, false)
+	var got []string
+	for _, o := range occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + 5*day), Invitations: service.InvitationsAll}).Items {
+		got = append(got, o.Invitation.Answer)
+	}
+	if want := "[needs-action accepted needs-action]"; fmt.Sprint(got) != want {
+		t.Errorf("answers %v, want %v", got, want)
+	}
+	un := occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + 5*day), Invitations: service.InvitationsUnanswered})
+	if len(un.Items) != 2 {
+		t.Errorf("unanswered holds %d occurrences, want the 2 the exception left", len(un.Items))
+	}
+}

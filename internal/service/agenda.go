@@ -141,8 +141,8 @@ func invitationOf(src, data EventData, own func(string) bool) *InvitationInfo {
 		if a.Email == "" || !own(a.Email) {
 			continue
 		}
-		switch v := strings.ToLower(a.Status); v {
-		case AnswerAccepted, AnswerTentative, AnswerDeclined:
+		// The first ATTENDEE line of the account's decides.
+		if v := strings.ToLower(a.Status); v == AnswerAccepted || v == AnswerTentative || v == AnswerDeclined {
 			answer = v
 		}
 		break
@@ -198,13 +198,24 @@ type EventDetail struct {
 	// on the series (or the single event).
 	Invitation *InvitationInfo
 	Data       EventData
-	own        func(string) bool
+	// Own tells the account's addresses; Busy and InvitationFor judge
+	// with it (nil: none is the account's).
+	Own func(string) bool
 }
 
 // Busy reports whether one component of the event (Data or one of its
 // overrides) blocks the account's time, as AgendaOccurrence.Busy does.
 func (d EventDetail) Busy(c EventData) bool {
-	return c.Transp != "TRANSPARENT" && c.Status != "CANCELLED" && (d.own == nil || !declinedByAccount(c, d.Data, d.own))
+	return c.Transp != "TRANSPARENT" && c.Status != "CANCELLED" && (d.Own == nil || !declinedByAccount(c, d.Data, d.Own))
+}
+
+// InvitationFor is c's (Data or one of its overrides) invitation, judged as
+// AgendaOccurrence's: an override may carry its own answer.
+func (d EventDetail) InvitationFor(c EventData) *InvitationInfo {
+	if d.Own == nil {
+		return nil
+	}
+	return invitationOf(c, d.Data, d.Own)
 }
 
 // UpdateResult is an update's outcome: the new ETag, or with a dry run the
@@ -837,7 +848,7 @@ func (l *Local) Event(ctx context.Context, ref EventRef) (EventDetail, error) {
 		return EventDetail{}, unreadable(err)
 	}
 	own := l.ownAddresses()
-	d := EventDetail{Ref: ref, ETag: obj.ETag, ReadOnly: true, Data: data, own: own,
+	d := EventDetail{Ref: ref, ETag: obj.ETag, ReadOnly: true, Data: data, Own: own,
 		ExternalOrganizer: data.Organizer != nil && !own(data.Organizer.Email),
 		Invitation:        invitationOf(data, data, own)}
 	err = l.withCache(func(db *cache.Cache) error {

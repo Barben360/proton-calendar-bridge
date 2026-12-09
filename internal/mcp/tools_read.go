@@ -694,7 +694,7 @@ type eventText struct {
 	URL                  string       `json:"url,omitempty"`
 	Organizer            *personView  `json:"organizer,omitempty"`
 	Attendees            []personView `json:"attendees,omitempty"`
-	// Invitation: on the event (the series), not its overrides.
+	// Invitation: on the event and on each override (which may carry its own answer).
 	Invitation *invitationView `json:"invitation,omitempty" jsonschema:"set when the event is someone else's invitation"`
 }
 
@@ -748,7 +748,9 @@ func addEventGet(ss *session) {
 		}
 		out.Event.Untrusted.Invitation = invitationOf(d.Invitation)
 		for _, ov := range d.Data.Overrides {
-			out.Overrides = append(out.Overrides, component(ov, d.Busy(ov)))
+			c := component(ov, d.Busy(ov))
+			c.Untrusted.Invitation = invitationOf(d.InvitationFor(ov))
+			out.Overrides = append(out.Overrides, c)
 		}
 		return out, fmt.Sprintf("one event, %d overridden occurrences", len(out.Overrides)), nil
 	})

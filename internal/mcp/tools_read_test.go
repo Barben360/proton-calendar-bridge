@@ -434,20 +434,42 @@ func TestEventsListInvitationView(t *testing.T) {
 	mustFail(t, cs, "events_list", with(monday(), "invitations", "mine"), "refused")
 }
 
-// A cancelled invitation is free in event_get (free_busy is the service's,
-// tested there).
-func TestCancelledInvitationIsFreeInEventGet(t *testing.T) {
+// event_get judges busy as the service does: an event the account declined
+// is free (its own address, in any case), another attendee's decline says
+// nothing, an override keeps its own answer; cancelled is free too.
+func TestEventGetHonoursTheAccountsDecline(t *testing.T) {
 	hub := newHub()
 	a := hub.agendas["a1"]
+	own := func(e string) bool { return strings.EqualFold(e, "me@example.com") }
+	person := func(email, partstat string) service.EventPerson {
+		return service.EventPerson{Email: email, Status: partstat}
+	}
 	d := a.events["cal-a|standup@x"]
-	d.Data.Status = "CANCELLED"
-	d.Invitation = &service.InvitationInfo{Organizer: "them@example.org", Answer: service.AnswerNeedsAction}
+	d.Own = own
+	d.Data.Organizer = &service.EventPerson{Email: "them@example.org"}
+	d.Data.Attendees = []service.EventPerson{person("Me@Example.com", "DECLINED")}
+	d.Data.Overrides = []service.EventData{
+		{Attendees: []service.EventPerson{person("me@example.com", "ACCEPTED")}},
+		{Status: "CANCELLED"},
+	}
+	d.Invitation = d.InvitationFor(d.Data)
 	a.events["cal-a|standup@x"] = d
-	a.occ[0].Busy = false // the service's view of the same event
 	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
 	listed := mustCall(t, cs, "events_list", with(monday(), "accounts", []string{"a1"}))
 	got := mustCall(t, cs, "event_get", map[string]any{"event_id": field(listed, "events.0.event_id")})
-	if field(got, "event.busy") != false || field(listed, "events.0.busy") != false {
-		t.Errorf("busy: event_get %v, list %v; want false", field(got, "event.busy"), field(listed, "events.0.busy"))
+	if field(got, "event.busy") != false || field(got, "overrides.0.busy") != true || field(got, "overrides.1.busy") != false {
+		t.Errorf("busy: series %v, accepted override %v, cancelled override %v; want false, true, false",
+			field(got, "event.busy"), field(got, "overrides.0.busy"), field(got, "overrides.1.busy"))
+	}
+	if field(got, "event.untrusted.invitation.answer") != "declined" || field(got, "overrides.0.untrusted.invitation.answer") != "accepted" {
+		t.Errorf("answers: series %v, override %v; want declined, accepted",
+			field(got, "event.untrusted.invitation.answer"), field(got, "overrides.0.untrusted.invitation.answer"))
+	}
+	// Someone else's decline is not the account's.
+	d.Data.Attendees = []service.EventPerson{person("x@example.org", "DECLINED"), person("me@example.com", "NEEDS-ACTION")}
+	a.events["cal-a|standup@x"] = d
+	got = mustCall(t, cs, "event_get", map[string]any{"event_id": field(listed, "events.0.event_id")})
+	if field(got, "event.busy") != true {
+		t.Errorf("busy %v after another attendee declined; want true", field(got, "event.busy"))
 	}
 }
