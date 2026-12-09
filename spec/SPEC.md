@@ -432,7 +432,10 @@ decided privileges, none before any decision) [verified: `TestGateVerdicts`,
 
 Session-key reuse on write [call] (research G, rulings M4-R14 to M4-R20,
 M4-R30, M4-R35 to M4-R37). An update reuses a row's session keys and sends no
-key packet (Proton keeps a row's key packets on update, research B.5). The
+key packet (Proton keeps a row's key packets on update, research B.5
+[broken: live 2026-12-09, see `spec/experiments/E20-invitations-live.md`
+15.2.5: not on an invitation, where the account's answer replaces a Proton
+organizer's `AddressKeyPacket` with a `SharedKeyPacket`, finding F3]). The
 threat: the server substitutes a key packet, a key it chose wrapped to our
 calendar key, and reads our update. Defences:
 - **Primary, key-packet pinning (M4-R17, durable since M4-R30):** the cache's
