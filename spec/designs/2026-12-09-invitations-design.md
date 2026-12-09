@@ -275,22 +275,22 @@ INVITATIONS
 
 ## 9. Epic and issues
 
-One epic, with these sub-issues, in this order:
+Epic https://github.com/Barben360/proton-calendar-bridge/issues/115, with these sub-issues, in this order:
 
-| # | Title | Depends on |
-|---|---|---|
-| 0 | 🧪 Settle what Proton does with invitations by itself (E20, live) | — |
-| 1a | ✨ Serve invitations as invitations: calendar-user-address-set, the account's answer, cancelled events, only alarms editable, MCP view | 0 |
-| 1b | ✨ Show Proton's "add invitations to the calendar" setting in pcb-ui and the CLI | — |
-| 2a | ✨ Send email through Proton (`internal/proton/mail`), exactly once | 0 |
-| 2b | ✨ Answer invitations from CalDAV clients (the answers switch, calendar-auto-schedule, §6.3) | 1a, 2a |
-| 2c | ✨ The answers switch, activity and alerts in pcb-ui and the CLI | 2b |
-| 2d | ✨ MCP `invitations_list` and `invitation_respond`, capabilities `respond` and `unconfirmed-respond` | 2b |
-| 2e | ✨ Apply external attendees' replies to meetings the account organises (only if E20 says Proton does not) | 0, 2b |
-| 2f | 🧪 Live check of answering (Thunderbird, Gmail as organizer, a Proton organizer) and decision 0025 | 2b–2e |
-| 3a | 📝 Design inviting from calendar apps and CalDAV scheduling (RFC 6638) | 2f |
-| 3b | ✨ Invite Proton and external attendees from CalDAV clients (the invites switch) | 3a |
-| 3c | ✨ CalDAV scheduling (RFC 6638) and Apple Calendar as a tested client | 3a |
+| # | Issue | Title | Depends on |
+|---|---|---|---|
+| 0 | https://github.com/Barben360/proton-calendar-bridge/issues/116 | 🧪 Settle what Proton does with invitations by itself (E20, live) | — |
+| 1a | https://github.com/Barben360/proton-calendar-bridge/issues/117 | ✨ Serve invitations as invitations: calendar-user-address-set, the account's answer, cancelled events, only alarms editable, MCP view | 0 |
+| 1b | https://github.com/Barben360/proton-calendar-bridge/issues/118 | ✨ Show Proton's "add invitations to the calendar" setting in pcb-ui and the CLI | — |
+| 2a | https://github.com/Barben360/proton-calendar-bridge/issues/119 | ✨ Send email through Proton (`internal/proton/mail`), exactly once | 0 |
+| 2b | https://github.com/Barben360/proton-calendar-bridge/issues/120 | ✨ Answer invitations from CalDAV clients (the answers switch, calendar-auto-schedule, §6.3) | 1a, 2a |
+| 2c | https://github.com/Barben360/proton-calendar-bridge/issues/121 | ✨ The answers switch, activity and alerts in pcb-ui and the CLI | 2b |
+| 2d | https://github.com/Barben360/proton-calendar-bridge/issues/122 | ✨ MCP `invitations_list` and `invitation_respond`, capabilities `respond` and `unconfirmed-respond` | 2b |
+| 2e | https://github.com/Barben360/proton-calendar-bridge/issues/123 | ✨ Apply external attendees' replies to meetings the account organises (only if E20 says Proton does not) | 0, 2b |
+| 2f | https://github.com/Barben360/proton-calendar-bridge/issues/124 | 🧪 Live check of answering (Thunderbird, Gmail as organizer, a Proton organizer) and decision 0025 | 2b–2e |
+| 3a | https://github.com/Barben360/proton-calendar-bridge/issues/125 | 📝 Design inviting from calendar apps and CalDAV scheduling (RFC 6638) | 2f |
+| 3b | https://github.com/Barben360/proton-calendar-bridge/issues/126 | ✨ Invite Proton and external attendees from CalDAV clients (the invites switch) | 3a |
+| 3c | https://github.com/Barben360/proton-calendar-bridge/issues/127 | ✨ CalDAV scheduling (RFC 6638) and Apple Calendar as a tested client | 3a |
 
 ## 10. Left to the builder
 
