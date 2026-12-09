@@ -2925,6 +2925,50 @@ func TestOrganizerWithoutAttendeesStaysEditable(t *testing.T) {
 	}
 }
 
+// An agent's edit (UpdateEvent, the MCP event_update) of an invitation
+// follows the CalDAV rule: alarms alone are written through PUT
+// …/personal; a title, alarms on one occurrence of a series (a new
+// exception) and a delete are refused pcb:invitation.
+func TestAgentEditOfAnInvitation(t *testing.T) {
+	t.Parallel()
+	const me = "pcbfake@proton.local"
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddEvent(cal, protontest.Event{UID: "w@x", Start: base, End: base + 3600, Color: green, Author: "boss@external.test",
+			RRule: "FREQ=WEEKLY;COUNT=4", Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+			Card: card("w@x", "Weekly", base, "RRULE:FREQ=WEEKLY;COUNT=4", "ORGANIZER;CN=Boss:mailto:boss@external.test",
+				"ATTENDEE;CN=Me;PARTSTAT=ACCEPTED;X-PM-TOKEN=tokme:mailto:"+me)})
+	}).start(t)
+	// An agent's refusal is exit 10 (MustAct, writeError), the code kept.
+	agentRefused := func(t *testing.T, err error) {
+		t.Helper()
+		_ = wantExit(t, err, exitcode.MustAct)
+		var wr *service.WriteRefusal
+		if !errors.As(err, &wr) || wr.Code != service.RefuseInvitation {
+			t.Fatalf("error %v, want a refusal %s", err, service.RefuseInvitation)
+		}
+	}
+	ref := service.EventRef{CalendarID: r.cal, UID: "w@x"}
+	obj := r.object(t, "w@x")
+	_, err := r.svc.UpdateEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, service.EventFields{Summary: ptr("Mine now")}, false)
+	agentRefused(t, err)
+	occ := ref
+	occ.RecurrenceID = &service.EventTime{At: at(base + 7*day)}
+	_, err = r.svc.UpdateEvent(t.Context(), occ, obj.ETag, service.ScopeOccurrence, service.EventFields{Alarms: &[]int{5}}, false)
+	agentRefused(t, err)
+	err = r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries)
+	agentRefused(t, err)
+	if n := len(r.f.SyncCalls()) + len(r.f.PersonalCalls()); n != 0 {
+		t.Fatalf("%d calls sent for refused edits", n)
+	}
+	if _, err := r.svc.UpdateEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, service.EventFields{Alarms: &[]int{10}}, false); err != nil {
+		t.Fatalf("alarms alone: %v", err)
+	}
+	if p := r.f.PersonalCalls(); len(p) != 1 || len(r.f.SyncCalls()) != 0 {
+		t.Errorf("%d personal calls and %d sync calls, want one personal call", len(p), len(r.f.SyncCalls()))
+	}
+	contains(t, "the invitation", r.object(t, "w@x").Data, "TRIGGER:-PT10M\r\n")
+}
+
 // An invitation's recurrence is only compared, never written: one outside
 // Proton's write subset (a YEARLY BYDAY rule, Outlook's "second Monday of
 // March") takes an alarm edit, through PUT …/personal. The account's own
