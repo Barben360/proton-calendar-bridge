@@ -445,8 +445,10 @@ calendar key, and reads our update. Defences:
   passes, full listings, writes; rows already cached are pinned when the
   file is upgraded to schema 2). A pin is never replaced. A PUT's pre-write
   refresh compares each refreshed row with its pin (base64-decoded bytes)
-  and refuses a difference with 403 `pcb:untrusted-key`, logged with the
-  calendar, row and field only, without storing the refreshed rows. Pins
+  and refuses a difference with 403 `pcb:untrusted-key` when the write sends
+  parts, logged with the calendar, row and field only: refused before
+  storing when the cached plan sends parts; refused after storing when only
+  the fresh plan does (below). Pins
   outlive their rows and calendars and die only with a new cache epoch
   (M4-R35), so hiding a row once and returning it with new packets does not
   reset its pin. A row pcb creates is pinned with the packets pcb sent: by the
@@ -457,11 +459,18 @@ calendar key, and reads our update. Defences:
   nothing to the row's session key, so a substituted packet learns nothing
   from it, and an invitation answered in Proton's web app changes its packets
   (above). The PUT is planned first on the cached rows; a plan that sends
-  parts is refused as before, without storing the refresh; one of alarms
-  alone stores the refreshed rows and is planned again on them, the pin
-  unchanged (issue #134) [verified: `TestChangedKeyPacketRefusesTheWrite`,
+  parts is refused before storing; otherwise the refreshed rows are stored
+  and it is planned again on them, and a plan that then sends parts is
+  refused after storing; one of alarms alone is sent, the pin unchanged
+  (issue #134). The account's own event takes no such exemption: its alarms
+  are an update with parts. Planning may seal parts to the fresh session
+  key in memory before the refusal; they are discarded, never sent
+  [verified: `TestChangedKeyPacketRefusesTheWrite`,
   `TestCalDAVAlarmOnAnUpgradedProtonInvitation`,
   `TestAgentAlarmOnAnUpgradedProtonInvitation`,
+  `TestChangedPinRefusesTheFreshPlanOfParts`,
+  `TestChangedPinRefusesAnAlarmEditOfAnOwnEvent`,
+  `TestAlarmEditFirstToSeeTheUpgrade`,
   `TestHiddenRowKeepsItsPin`, `TestEachKeyPacketIsPinned`,
   `TestCreatePinsTheSentPackets`, `TestPinRowsNeverReplacesAPin`,
   `TestPinsOutliveTheirRow`, `TestPinsDieWithTheEpochOnly`,
@@ -1088,10 +1097,14 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
      client.
   4. Refresh the UID's rows from Proton (`ListByUID`; rows of another UID
      in the answer are ignored and logged by ID, M4-R45). A PUT compares their
-     key packets with the pins (403 `pcb:untrusted-key` when its plan sends
-     parts, §5.3; a plan of an invitation's alarms alone is exempt); then the rows
-     are stored (`ApplyWrite`: the change counter moves, the feed cursor does
-     not).
+     key packets with the pins. With no changed packet the rows are stored
+     (`ApplyWrite`: the change counter moves, the feed cursor does not) and
+     steps 5 and 6 run on them. With a changed packet, steps 5 and 6 run
+     first on the cached rows: a plan that sends parts is 403
+     `pcb:untrusted-key` (§5.3), nothing stored; otherwise the rows are
+     stored and steps 5 and 6 run again on them, a plan that then sends
+     parts being 403 `pcb:untrusted-key` too; a plan of an invitation's
+     alarms alone goes on.
   5. Conflicts and the precondition, on that fresh state: the UID served at
      another name, or the name serving another live UID → 409 (UIDs by their
      unescaped value, §5.3; a row whose column holds an escaped form of the

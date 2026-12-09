@@ -632,7 +632,8 @@ func packetDiff(want, got cache.Pin) string {
 
 // changedPackets returns the ID of a refreshed row whose key packets differ
 // from its pin, the packets the cache first stored for it (ruling M4-R30:
-// Proton never changes a row's key packets, research B.5, so a later sync
+// Proton never changes a row's key packets, research B.5, except Proton's
+// upgrade of an answered Proton invitation, issue #134; so a later sync
 // pass storing other ones does not move the pin), and which packet; "" when
 // none does. A row never stored has no pin: it is pinned when stored.
 func changedPackets(pins map[string]cache.Pin, fresh []events.Row) (id, field string) {
@@ -882,14 +883,17 @@ func (l *Local) serveLog() *slog.Logger {
 // send.
 //
 // A refreshed row whose key packets differ from its pin (changedPackets)
-// refuses a plan that sends parts (403 untrusted-key), nothing stored: the
-// sync passes store what Proton serves, the pin stays what was first seen.
-// A plan of alarms alone (Personal: PUT …/personal, an invitation's) is
-// exempt: it sends no part and encrypts nothing to the row's session key,
-// so a substituted packet learns nothing from it; Proton itself changes an
-// invitation's packets when the account answers it in Proton's web app
-// (E20, issue #134). The rows are then stored and the plan made again on
-// them, as for any write.
+// refuses a plan that sends parts (403 untrusted-key): refused before
+// storing when the cached plan sends parts; refused after storing when
+// only the fresh plan does (the sync passes store what Proton serves
+// anyway, the pin stays what was first seen). A plan of alarms alone
+// (Personal: PUT …/personal, an invitation's) is exempt: it sends no part
+// and encrypts nothing to the row's session key, so a substituted packet
+// learns nothing from it; Proton itself changes an invitation's packets
+// when the account answers it in Proton's web app (E20, issue #134). The
+// rows are then stored and the plan made again on them, as for any write.
+// Planning may now seal parts to a row's fresh session key, in memory,
+// before the refusal: those parts are discarded, never sent.
 func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
 	fresh, err := l.listRows(pre, w, in.UID)
 	if err != nil {
