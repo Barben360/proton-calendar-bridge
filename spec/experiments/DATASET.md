@@ -69,6 +69,10 @@ live --proton-cal -- pcb-lab seed apply --bin @RUN@/bin/proton-cal --config-dir 
 
 Things the offline tests cannot show and the first live run may reveal: proton-cal limits `--count` to 49 (all series stay below), requires a series start that matches its RRULE (the file's starts do), and may refuse moving an all-day occurrence or an unbounded RRULE; a refusal shows as a failed command naming its id (`s346.e`, ...), to fix in the file.
 
+## The invitations counterparties
+
+E20 (`E20-invitations-live.md`, HUMAN-CHECKS step 15) adds two counterparties to the test account's data, both unnamed here: "the Proton organizer", a second free Proton account made only to send and receive invitations, and "the external organizer", a mailbox of the author's on another provider (Gmail). Their addresses are in the local `~/.config/pcb-live/invitations.env` (template `scripts/invitations.env.example`). pcb never logs into either. Every event E20 creates is titled `pcb-e20 ...` and deleted at the end of the sitting; none is part of the seeded data set (`pcb-seed`) and the wipe below does not touch them.
+
 ## Reseed
 
 Edit `testdata/seed/dataset.yaml` (or its `seed:`), wipe, rerun `seed apply`. Without wiping, a changed generator would leave old events beside new ones: ids are positional (`s042` is whatever the 42nd generated event is), so only add *new* explicit entries or wipe first.

@@ -221,3 +221,49 @@ func TestWaitForEditsIgnoresEOFAndEndsOnALine(t *testing.T) {
 		t.Errorf("a line on stdin did not end the wait (%s)", d)
 	}
 }
+
+func TestProbeInvitationAlarmNeedsYesAndMakesNoRequest(t *testing.T) {
+	f := labtest.NewFront(t, &labtest.Front{})
+	dir := labEnv(t, f, "web-calendar@5.0.1")
+	before := f.Requests
+	code, env := run(t, "probe", "invitation-alarm", "--state-dir", dir, "--calendar", "c1", "--event", "e1", "--minutes", "15")
+	if code != exitcode.Usage || env["ok"] != false {
+		t.Fatalf("code %d, envelope %v; want Usage", code, env)
+	}
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.Requests != before {
+		t.Errorf("%d request(s) made without --yes", f.Requests-before)
+	}
+}
+
+func TestProbeMailAccessAndRowsNeedStateDir(t *testing.T) {
+	for _, args := range [][]string{
+		{"probe", "mail-access"},
+		{"probe", "invitation-rows", "--calendar", "c1", "--since", "2026-01-01T00:00:00Z"},
+		{"probe", "invitation-alarm", "--calendar", "c1", "--event", "e1", "--minutes", "5", "--yes"},
+	} {
+		if code, _ := run(t, args...); code != exitcode.Usage {
+			t.Errorf("%v without --state-dir: code %d, want Usage", args, code)
+		}
+	}
+}
+
+func TestProbeMailAccessJSON(t *testing.T) {
+	f := labtest.NewFront(t, &labtest.Front{Replies: map[string]labtest.Reply{
+		"GET /mail/v4/messages":      labtest.R(403, `{"Code":9101,"Error":"scope"}`),
+		"GET /core/v4/events/latest": labtest.R(200, `{"Code":1000,"EventID":"ev1"}`),
+		"GET /core/v4/events/ev1":    labtest.R(200, `{"Code":1000}`),
+		"GET /settings/calendar":     labtest.R(200, `{"Code":1000,"CalendarUserSettings":{"AutoImportInvite":0}}`),
+	}})
+	dir := labEnv(t, f, "web-calendar@5.0.1")
+	rec := t.TempDir()
+	code, env := run(t, "probe", "mail-access", "--state-dir", dir, "--record-dir", rec)
+	if code != exitcode.OK || env["ok"] != true {
+		t.Fatalf("code %d, envelope %v", code, env)
+	}
+	data := env["data"].(map[string]any)
+	if data["messages"].(map[string]any)["code"] != float64(9101) || data["auto_import_invite"] != float64(0) {
+		t.Errorf("data = %v", data)
+	}
+}
