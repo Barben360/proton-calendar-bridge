@@ -413,8 +413,9 @@ func checkGroup(g Group, own func(string) bool) ([]*row, bool, error) {
 // §6.1): a row with an AddressKeyPacket, read from the row as received
 // (that field alone, whatever the others hold) whether it opens or not, or
 // a row that opens and is an invitation by invitedBy (an ORGANIZER that
-// is not one of own's addresses, and an ATTENDEE). A row that is not a JSON object, which the cache never holds,
-// an empty group (the executor answers 404 first) and no own are faults.
+// is not one of own's addresses, and an ATTENDEE). A row that is not a
+// JSON object, which the cache never holds, an empty group (the executor
+// answers 404 first) and no own are faults.
 func PlanDelete(current Group, own func(string) bool) (WritePlan, error) {
 	switch {
 	case len(current.Rows) == 0:

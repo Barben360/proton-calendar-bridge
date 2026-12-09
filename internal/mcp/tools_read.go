@@ -380,7 +380,7 @@ type listIn struct {
 	Limit     int      `json:"limit,omitempty" jsonschema:"occurrences per page, 1 to 500; 0 or left out: the default, 100"`
 	Cursor    string   `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other arguments"`
 	// Invitations is listIn's own: events_search does not take it.
-	Invitations string `json:"invitations,omitempty" jsonschema:"all: only invitations (events organized by someone else); unanswered: only those you have not answered; left out: every event"`
+	Invitations string `json:"invitations,omitempty" jsonschema:"all: only invitations (events organised by someone else, with attendees); unanswered: only those you have not answered; left out: every event"`
 }
 
 type searchIn struct {

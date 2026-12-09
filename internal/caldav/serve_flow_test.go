@@ -146,7 +146,7 @@ func TestPrincipalAddressSetIsServedBeforeAnyCalendarRead(t *testing.T) {
 	}
 }
 
-// SPEC §3 (waiting for a login): the principal still answers 207 while
+// SPEC §8.1 (waiting for a login): the principal still answers 207 while
 // Serve waits for a login. A PROPFIND naming calendar-user-address-set
 // calls Addresses, which answers ErrWaitingForLogin: the property is a 404
 // in its propstat, never a failed request.

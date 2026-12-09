@@ -98,8 +98,8 @@ func NewEvent(uid string, f Fields, now time.Time) ([]byte, error) {
 // Every VEVENT changed gets DTSTAMP now and its SEQUENCE bumped, but for
 // an edit of its alarms alone (alarmsOnly): alarms are no revision of the
 // event (RFC 5545 §3.8.7.4) and an invitation, whose SEQUENCE is the
-// organizer's, takes nothing but them. The input is not modified. Errors are *Refusal, except a stored object that does
-// not parse.
+// organizer's, takes nothing but them. The input is not modified. Errors
+// are *Refusal, except a stored object that does not parse.
 func ApplyEdit(vcal []byte, scope Scope, recurrenceID *Time, f Fields, now time.Time) ([]byte, error) {
 	if r := checkGivenTimes(f); r != nil {
 		return nil, r

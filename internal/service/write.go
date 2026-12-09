@@ -764,8 +764,9 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	// Lenient: an invitation's recurrence is only compared, never written,
 	// so Proton's write subset does not bind it (invitations design §6.1).
 	// A body that cannot be an invitation (invitedBy: its ORGANIZER absent
-	// or the account's, or no ATTENDEE) is refused here, before any call, as ParseWrite would;
-	// the planner refuses any other that it would write.
+	// or the account's, or no ATTENDEE) is refused here, before any call,
+	// as ParseWrite would; the planner refuses any other that it would
+	// write.
 	in, err := ical.ParseLenient(body)
 	if err != nil {
 		return PutResult{}, planError(asRefusal(err))
