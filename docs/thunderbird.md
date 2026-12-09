@@ -147,7 +147,7 @@ Thunderbird shows what Proton stored, which can differ from what it sent. The fu
 
 Writes are refused (HTTP 403) when pcb cannot store them faithfully or safely:
 
-- **Calendars you may not write:** holidays and subscribed calendars, calendars shared with you view-only or as free/busy, calendars whose key signature does not check out. `pcb calendar list` shows them `read_only`. A calendar shared with you with edit rights is written like your own, except the events another member wrote: those you can delete but not edit (pcb cannot verify their author).
+- **Calendars you may not write:** holidays and subscribed calendars, calendars shared with you view-only or as free/busy, calendars whose key signature does not check out. `pcb calendar list` shows them `read_only`. A calendar shared with you with edit rights is written like your own, except the events another member wrote: those you can delete but not edit (pcb cannot verify their author). An event another member organised with attendees is an invitation (see Invitations below): only your reminders on it change, and deleting it is refused.
 - **Attendees:** adding or removing attendees, or an attendee on a new event. Sending invitations is not supported, and **pcb never notifies attendees** in v1: moving an occurrence of a meeting keeps its attendees but sends them nothing.
 - **Invitations:** any change to an event someone else organises but its reminders (see Invitations below), and deleting it (`pcb:invitation`).
 - **Recurrence rules Proton cannot hold:** hourly or finer, a count above 49, an end after 2037-12-31, `RDATE`, `EXRULE`, "this and all future occurrences" sent as one change, and the other forms in the recurrence section of the [property mapping](../spec/mapping.md).
@@ -160,11 +160,12 @@ Writes are refused (HTTP 403) when pcb cannot store them faithfully or safely:
 
 ### Invitations
 
-An invitation is an event someone else organises: its organizer is not one of your account's addresses (an alias of yours counts as yours), whether Proton added it to your calendar or you already answered it in the Proton web app. As in Proton's apps, **only your reminders on it change**:
+An invitation is an event someone else organises with attendees: its organizer is not one of your account's addresses (an alias of yours counts as yours) and it has at least one attendee, whether Proton added it to your calendar or you already answered it in the Proton web app. An event with someone else's organizer but no attendee, such as a ticket or booking `.ics` you imported (organizer `noreply@…`), is not an invitation: you edit and delete it as your own. On an invitation, as in Proton's apps, **only your reminders on it change**:
 
 - Add, change or remove a reminder in Thunderbird: pcb writes it to Proton on its own (Proton's per-user reminder setting), never touching the organizer's event. This works whatever form the organizer's calendar app gave the event (a duration, a tentative status, a recurrence pcb could not write itself, such as "the second Monday of March every year").
+- On a recurring invitation, a reminder goes on the whole series. A reminder set on one occurrence only is refused (403 `pcb:invitation`): Thunderbird sends it as a new exception, a change to the organizer's event. An occurrence the organizer already changed on its own keeps its own reminder, which you can change.
 - Thunderbird's own lines (its stamps and `X-MOZ-*` properties) and your participation status are ignored, and the save is answered as done (204). Answer an invitation in the Proton web app for now.
-- Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline or remove it in the Proton web app.
+- Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline it in the Proton web app.
 - Thunderbird's acknowledgement of a reminder (`X-MOZ-LASTACK`) is not kept on an invitation (storing it would mean writing the organizer's event), so a reminder you dismissed in Thunderbird may show again after the next sync.
 
 ### When Thunderbird disables a calendar
