@@ -107,6 +107,15 @@ func (x accountAPI) Health(ctx context.Context) (Health, error) {
 	return x.a.local.Health(ctx)
 }
 
+func (x accountAPI) Addresses(ctx context.Context) ([]string, error) {
+	leave, err := x.a.enter()
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	return x.a.local.Addresses(ctx)
+}
+
 func (x accountAPI) Events(ctx context.Context, req EventsRequest) ([]Event, error) {
 	leave, err := x.a.enter()
 	if err != nil {

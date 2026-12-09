@@ -2,6 +2,7 @@ package protontest
 
 import (
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	gpa "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
@@ -48,6 +50,7 @@ type calendars struct {
 	onList   func(calID string, page int) // OnListPage, nil: none
 	noTotal  bool                         // ListWithoutTotal
 	syncs    []syncRecord                 // every sync request, in order (SyncCalls)
+	personal []PersonalCall               // every personal request, in order (PersonalCalls)
 }
 
 // user returns username's state, creating it. Caller holds mu.
@@ -344,6 +347,44 @@ func (f *Fake) AddAddress(username, email string) (addrID string) {
 		f.t.Fatalf("protontest: add address: %v", err)
 	}
 	return addr
+}
+
+// SetAddressOrder reorders username's addresses: the ones named by email come
+// first, in that order (Order 1, 2, ...), then the others in their old order.
+// The account is changed, so the backend is not reused after this test.
+func (f *Fake) SetAddressOrder(username string, emails ...string) {
+	f.t.Helper()
+	f.pool.spoil()
+	tok := f.Login(f.t, username)
+	m := gpa.New(gpa.WithHostURL(f.backend.GetHostURL()), gpa.WithAppVersion(appVersion), gpa.WithRetryCount(0))
+	defer m.Close()
+	c := m.NewClient(tok.UID, tok.AccessToken, tok.RefreshToken)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	addrs, err := c.GetAddresses(ctx)
+	if err != nil {
+		f.t.Fatalf("protontest: list addresses: %v", err)
+	}
+	slices.SortStableFunc(addrs, func(a, b gpa.Address) int { return cmp.Compare(a.Order, b.Order) })
+	var ids []string
+	for _, e := range emails {
+		i := slices.IndexFunc(addrs, func(a gpa.Address) bool { return a.Email == e })
+		if i < 0 {
+			f.t.Fatalf("protontest: %q has no address %s", username, e)
+		}
+		ids = append(ids, addrs[i].ID)
+		addrs = slices.Delete(addrs, i, i+1)
+	}
+	for _, a := range addrs {
+		ids = append(ids, a.ID)
+	}
+	f.mu.Lock()
+	id := f.users[username]
+	f.mu.Unlock()
+	if err := f.backend.SetAddressOrder(id, ids); err != nil {
+		f.t.Fatalf("protontest: set address order: %v", err)
+	}
 }
 
 func (f *Fake) serveCalendar(w http.ResponseWriter, r *http.Request) {

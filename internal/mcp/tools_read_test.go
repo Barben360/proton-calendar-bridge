@@ -397,3 +397,95 @@ func TestEventGetAgreesWithTheListOnTheOrganizer(t *testing.T) {
 		}
 	}
 }
+
+// An invitation shows its organizer and the account's answer under
+// untrusted (the organizer is a third party's address), in the list and in
+// event_get; the filter reaches the agenda; an event that is none shows
+// neither.
+func TestEventsListInvitationView(t *testing.T) {
+	hub := newHub()
+	a := hub.agendas["a1"]
+	a.occ[0].Invitation = &service.InvitationInfo{Organizer: "them@example.org", Answer: service.AnswerNeedsAction}
+	d := a.events["cal-a|standup@x"]
+	d.Invitation = a.occ[0].Invitation
+	a.events["cal-a|standup@x"] = d
+	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
+	out := mustCall(t, cs, "events_list", with(monday(), "accounts", []string{"a1"}, "invitations", "unanswered"))
+	if got := lastRequest(t, hub).Invitations; got != "unanswered" {
+		t.Errorf("the agenda was asked invitations %q, want unanswered", got)
+	}
+	ev := obj(list(out["events"])[0])
+	if field(ev, "untrusted.invitation.organizer") != "them@example.org" || field(ev, "untrusted.invitation.answer") != "needs-action" {
+		t.Errorf("the list shows %v under untrusted.invitation", obj(ev["untrusted"]))
+	}
+	if _, top := ev["invitation"]; top {
+		t.Error("the organizer address sits outside untrusted")
+	}
+	got := mustCall(t, cs, "event_get", map[string]any{"event_id": ev["event_id"]})
+	if field(got, "event.untrusted.invitation.organizer") != "them@example.org" || field(got, "event.untrusted.invitation.answer") != "needs-action" {
+		t.Errorf("event_get shows %v", obj(obj(got["event"])["untrusted"]))
+	}
+	// Not an invitation: no invitation key.
+	a.occ[0].Invitation = nil
+	out = mustCall(t, cs, "events_list", with(monday(), "accounts", []string{"a1"}))
+	if _, ok := obj(obj(list(out["events"])[0])["untrusted"])["invitation"]; ok {
+		t.Error("an event that is not an invitation shows one")
+	}
+	mustFail(t, cs, "events_list", with(monday(), "invitations", "mine"), "refused")
+}
+
+// event_get judges busy as the service does: an event the account declined
+// is free (its own address, in any case), another attendee's decline says
+// nothing, an override keeps its own answer; cancelled is free too.
+func TestEventGetHonoursTheAccountsDecline(t *testing.T) {
+	hub := newHub()
+	a := hub.agendas["a1"]
+	own := func(e string) bool { return strings.EqualFold(e, "me@example.com") }
+	person := func(email, partstat string) service.EventPerson {
+		return service.EventPerson{Email: email, Status: partstat}
+	}
+	d := a.events["cal-a|standup@x"]
+	d.Own = own
+	d.Data.Organizer = &service.EventPerson{Email: "them@example.org"}
+	d.Data.Attendees = []service.EventPerson{person("Me@Example.com", "DECLINED")}
+	d.Data.Overrides = []service.EventData{
+		{Attendees: []service.EventPerson{person("me@example.com", "ACCEPTED")}},
+		{Status: "CANCELLED"},
+	}
+	d.Invitation = d.InvitationFor(d.Data)
+	a.events["cal-a|standup@x"] = d
+	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
+	listed := mustCall(t, cs, "events_list", with(monday(), "accounts", []string{"a1"}))
+	got := mustCall(t, cs, "event_get", map[string]any{"event_id": field(listed, "events.0.event_id")})
+	if field(got, "event.busy") != false || field(got, "overrides.0.busy") != true || field(got, "overrides.1.busy") != false {
+		t.Errorf("busy: series %v, accepted override %v, cancelled override %v; want false, true, false",
+			field(got, "event.busy"), field(got, "overrides.0.busy"), field(got, "overrides.1.busy"))
+	}
+	if field(got, "event.untrusted.invitation.answer") != "declined" || field(got, "overrides.0.untrusted.invitation.answer") != "accepted" {
+		t.Errorf("answers: series %v, override %v; want declined, accepted",
+			field(got, "event.untrusted.invitation.answer"), field(got, "overrides.0.untrusted.invitation.answer"))
+	}
+	// Someone else's decline is not the account's.
+	d.Data.Attendees = []service.EventPerson{person("x@example.org", "DECLINED"), person("me@example.com", "NEEDS-ACTION")}
+	a.events["cal-a|standup@x"] = d
+	got = mustCall(t, cs, "event_get", map[string]any{"event_id": field(listed, "events.0.event_id")})
+	if field(got, "event.busy") != true {
+		t.Errorf("busy %v after another attendee declined; want true", field(got, "event.busy"))
+	}
+	// Someone else's ORGANIZER without any ATTENDEE (an .ics imported from
+	// a ticketing site) is no invitation, on the series nor an override.
+	d.Data.Attendees = nil
+	d.Data.Overrides = []service.EventData{{Summary: "moved"}}
+	d.Invitation = d.InvitationFor(d.Data)
+	a.events["cal-a|standup@x"] = d
+	got = mustCall(t, cs, "event_get", map[string]any{"event_id": field(listed, "events.0.event_id")})
+	if inv, ok := obj(obj(got["event"])["untrusted"])["invitation"]; ok {
+		t.Errorf("an organizer without attendees shows invitation %v", inv)
+	}
+	if field(got, "overrides.0.untrusted") == nil {
+		t.Fatalf("event_get shows no override: %v", got["overrides"])
+	}
+	if inv := field(got, "overrides.0.untrusted.invitation"); inv != nil {
+		t.Errorf("its override shows invitation %v", inv)
+	}
+}

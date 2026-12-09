@@ -140,22 +140,33 @@ Thunderbird shows what Proton stored, which can differ from what it sent. The fu
 | a colour | ignored (Proton's colour stays) |
 | `DURATION` | becomes an end time |
 | "monthly on the 2nd Tuesday", "every weekday" | written in Proton's equivalent form |
-| unknown properties (Thunderbird's `X-MOZ-*` and others) | kept, encrypted |
+| unknown properties (Thunderbird's `X-MOZ-*` and others) | kept, encrypted (not on an invitation: see Invitations below) |
 | changes to an existing attendee's `ROLE`, `CN`, `PARTSTAT` or `RSVP` | ignored, and still answered as saved (204): Proton keeps the attendee's stored line, so a participation status you change in Thunderbird shows its old value again at the next read. Change it in the Proton web app. |
 
 ### Writes pcb refuses
 
 Writes are refused (HTTP 403) when pcb cannot store them faithfully or safely:
 
-- **Calendars you may not write:** holidays and subscribed calendars, calendars shared with you view-only or as free/busy, calendars whose key signature does not check out. `pcb calendar list` shows them `read_only`. A calendar shared with you with edit rights is written like your own, except the events another member wrote: those you can delete but not edit (pcb cannot verify their author).
-- **Attendees:** adding or removing attendees, or an attendee on a new event. Invitations are not supported, and **pcb never notifies attendees** in v1: moving an occurrence of a meeting keeps its attendees but sends them nothing.
+- **Calendars you may not write:** holidays and subscribed calendars, calendars shared with you view-only or as free/busy, calendars whose key signature does not check out. `pcb calendar list` shows them `read_only`. A calendar shared with you with edit rights is written like your own, except the events another member wrote: those you can delete but not edit (pcb cannot verify their author). An event another member organised with attendees is an invitation (see Invitations below): only your reminders on it change, and deleting it is refused.
+- **Attendees:** adding or removing attendees, or an attendee on a new event. Sending invitations is not supported, and **pcb never notifies attendees** in v1: moving an occurrence of a meeting keeps its attendees but sends them nothing.
+- **Invitations:** any change to an event someone else organises but its reminders (see Invitations below), and deleting it (`pcb:invitation`).
 - **Recurrence rules Proton cannot hold:** hourly or finer, a count above 49, an end after 2037-12-31, `RDATE`, `EXRULE`, "this and all future occurrences" sent as one change, and the other forms in the recurrence section of the [property mapping](../spec/mapping.md).
 - **A series whose start is not one of its own occurrences** (Proton would drop that start, Thunderbird show it): refused when a write creates one or changes the start or rule of an existing one; other edits pass. Put the start on one of the rule's days in that same edit, or delete the series and create it again.
 - **Times:** floating times (no time zone), and time zones Go's database does not know.
-- **Events pcb cannot rewrite safely:** one it cannot decrypt or verify, one written by another person, someone else's invitation, one whose key material changed since pcb first saw it.
+- **Events pcb cannot rewrite safely:** one it cannot decrypt or verify, one written by another person, one whose key material changed since pcb first saw it.
 - **Per-user data pcb cannot rewrite yet** (`pcb:personal-part`, typically alarms stored by older Proton clients): edits are refused, edit it in the Proton web app; deleting it works.
 
 `pcb serve` logs each refused write at warning level: `refused a CalDAV write`, with its code, calendar, href and reason, never the event's content. So a change Thunderbird keeps retrying silently shows up there. The same code and href is logged at most once per 10 minutes; the next line after that carries `repeated=N`, the refusals left out.
+
+### Invitations
+
+An invitation is an event someone else organises with attendees: its organizer is not one of your account's addresses (an alias of yours counts as yours) and it has at least one attendee, whether Proton added it to your calendar or you already answered it in the Proton web app. An event with someone else's organizer but no attendee, such as a ticket or booking `.ics` you imported (organizer `noreply@…`), is not an invitation: you edit and delete it as your own. On an invitation, as in Proton's apps, **only your reminders on it change**:
+
+- Add, change or remove a reminder in Thunderbird: pcb writes it to Proton on its own (Proton's per-user reminder setting), never touching the organizer's event. This works whatever form the organizer's calendar app gave the event (a duration, a tentative status, a recurrence pcb could not write itself, such as "the second Monday of March every year").
+- On a recurring invitation, a reminder goes on the whole series. A reminder set on one occurrence only is refused (403 `pcb:invitation`): Thunderbird sends it as a new exception, a change to the organizer's event. An occurrence the organizer already changed on its own keeps its own reminder, which you can change.
+- Thunderbird's own lines (its stamps and `X-MOZ-*` properties) and your participation status are ignored, and the save is answered as done (204). Answer an invitation in the Proton web app for now.
+- Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline it in the Proton web app.
+- Thunderbird's acknowledgement of a reminder (`X-MOZ-LASTACK`) is not kept on an invitation (storing it would mean writing the organizer's event), so a reminder you dismissed in Thunderbird may show again after the next sync.
 
 ### When Thunderbird disables a calendar
 

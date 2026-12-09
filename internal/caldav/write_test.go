@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -1054,5 +1055,73 @@ func TestRefusedWritesAreLogged(t *testing.T) {
 		if strings.Contains(logs.String(), bad) {
 			t.Errorf("the log carries %q:\n%s", bad, logs)
 		}
+	}
+}
+
+// Design §6.1 end to end: Thunderbird adds a reminder to an invitation (an
+// event someone else organises, answered in Proton's web app: no
+// AddressKeyPacket) and PUTs it back as it does (testdata: its PRODID, its
+// stamps moved, its X-MOZ-* lines, the attendee's parameters, the
+// reminder). It answers 204; the alarm reaches Proton through PUT
+// …/personal alone, never the sync call; the next GET serves it under a
+// new ETag. Saved again with only its own lines moved, nothing is sent.
+func TestCalDAVInvitationAlarmPut(t *testing.T) {
+	t.Parallel()
+	const uid = "tb-invite-7f3a@example.org"
+	body, err := os.ReadFile("testdata/thunderbird-invitation-alarm.ics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cal string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600, Author: "boss@example.org",
+			Notifications: []protontest.Notification{},
+			Card: card(uid, "Board review", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+				"ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;X-PM-TOKEN=tokme:mailto:pcbfake@proton.local",
+				"DESCRIPTION:Quarterly numbers", "SEQUENCE:0")})
+	})
+	href := objPath(cal, uid)
+	served := r.body(t, href)
+	if strings.Contains(served, "BEGIN:VALARM") || !strings.Contains(served, "ORGANIZER;CN=Boss:mailto:boss@example.org") {
+		t.Fatalf("precondition: the invitation is served with a reminder or without its organizer:\n%s", served)
+	}
+	before := r.etag(t, href)
+
+	rec := r.put(href, string(body), "If-Match", before)
+	wantStatus(t, rec, http.StatusNoContent)
+	wantNoBody(t, "the alarm write", rec)
+	calls := r.f.PersonalCalls()
+	if len(calls) != 1 || string(calls[0].Body["Notifications"]) != `[{"Type":1,"Trigger":"-PT15M"}]` {
+		t.Fatalf("personal calls %+v, want one with the reminder", calls)
+	}
+	if n := len(r.f.SyncCalls()); n != 0 {
+		t.Errorf("%d sync calls, want none: an invitation's parts are never sent", n)
+	}
+	after := r.etag(t, href)
+	if after == before || after == "" {
+		t.Errorf("ETag %q after the write, was %q", after, before)
+	}
+	got := r.body(t, href)
+	for _, want := range []string{"TRIGGER:-PT15M\r\n", "SUMMARY:Board review\r\n", "DTSTAMP:20270115T080000Z\r\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the GET after the write lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "X-MOZ-") || strings.Contains(got, "LAST-MODIFIED") {
+		t.Errorf("Thunderbird's lines were stored:\n%s", got)
+	}
+
+	r.next(t) // a pass from Proton serves the same object
+	if e := r.etag(t, href); e != after {
+		t.Errorf("after a pass: ETag %q, want %q", e, after)
+	}
+	again := strings.ReplaceAll(strings.ReplaceAll(string(body), "X-MOZ-GENERATION:1", "X-MOZ-GENERATION:2"), "20270116T171502Z", "20270116T171900Z")
+	wantStatus(t, r.put(href, again, "If-Match", after), http.StatusNoContent)
+	if n := len(r.f.PersonalCalls()); n != 1 {
+		t.Errorf("Thunderbird's lines alone made %d personal calls in all, want the first one only", n)
+	}
+	if n := r.sent(); n != 1 {
+		t.Errorf("%d requests reached Proton's write routes, want 1", n)
 	}
 }

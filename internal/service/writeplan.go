@@ -9,6 +9,7 @@ package service
 // one Sync call and reads the result back.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -43,8 +44,11 @@ const (
 	// RefuseUnverified: a part of ours is unsigned or its signature does not
 	// verify, whatever its kind (rulings M4-R18, M4-R19).
 	RefuseUnverified = "pcb:unverified"
-	// RefuseInvitation: a row carries an AddressKeyPacket, someone else's
-	// invitation (constraints, research B.3).
+	// RefuseInvitation: the event is someone else's invitation (design
+	// §6.1, invitedBy: its ORGANIZER is set and is not one of the
+	// account's addresses and it has an ATTENDEE, or a row carries an
+	// AddressKeyPacket, research B.3), and
+	// the change is more than its alarms; or the request deletes it.
 	RefuseInvitation = "pcb:invitation"
 	// RefuseUntrustedKey: a row's session key is not proven ours
 	// (cards.ErrUntrustedSessionKey, rulings M4-R14, M4-R19), or a row's
@@ -174,12 +178,16 @@ func texts(parts []cards.Part) [][]byte {
 // (part-day and full-day, the rendered set of a row whose Notifications are
 // null), the keys that seal (Signer, the primary key of our member's address
 // alone in its ring; CalendarPrimary, the primary calendar key alone in its
-// ring, the recipient of a create's key packets) and the write time (ruling
-// M4-R8's DTSTAMP).
+// ring, the recipient of a create's key packets), the write time (ruling
+// M4-R8's DTSTAMP) and the account's addresses (Own, which tells an
+// invitation, design §6.1).
 type Defaults struct {
 	PartDay, FullDay        []ical.Notification
 	Signer, CalendarPrimary *crypto.KeyRing
 	Now                     time.Time
+	// Own reports whether an email is one of the account's addresses
+	// (Local.ownAddresses); required.
+	Own func(email string) bool
 }
 
 func (d Defaults) notifications(allDay bool) []ical.Notification {
@@ -194,10 +202,25 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // deletes. Ops is empty when the body changes nothing: nothing is sent.
 // Created says the event is new (CalDAV 201). Notes are what the plan
 // accepted and normalised, for a debug log: fixed strings, no content.
+//
+// Personal is an invitation's alarm changes (design §6.1), one PUT
+// …/personal per row whose alarms change, in the rows' order (master
+// first); when it is set, Ops is empty: an invitation's parts are never
+// sent.
 type WritePlan struct {
-	Ops     []events.Op
-	Created bool
-	Notes   []string
+	Ops      []events.Op
+	Created  bool
+	Notes    []string
+	Personal []PersonalWrite
+}
+
+// PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
+// in the calendar the write is for. Color is the row's, re-sent unchanged
+// (rowColor: null when the row has none).
+type PersonalWrite struct {
+	EventID       string
+	Notifications events.NotificationList
+	Color         events.Optional[string]
 }
 
 // Notes of a plan besides ParseWrite's.
@@ -226,9 +249,10 @@ type rowMeta struct {
 	AddressKeyPacket, IsOrganizer, Attendees json.RawMessage
 }
 
-// invitation reports whether a row's raw AddressKeyPacket wraps its key to
-// one of our addresses: anything but absent, null or "" counts.
-func invitation(raw json.RawMessage) bool {
+// addressKeyPacket reports whether a row's raw AddressKeyPacket wraps its
+// key to one of our addresses (an auto-added invitation, research B.3):
+// anything but absent, null or "" counts.
+func addressKeyPacket(raw json.RawMessage) bool {
 	switch strings.TrimSpace(string(raw)) {
 	case "", "null", `""`:
 		return false
@@ -236,65 +260,148 @@ func invitation(raw json.RawMessage) bool {
 	return true
 }
 
+// invitedBy is the invitation rule (design §6.1), the one definition the
+// writes (invitationRow, claimsInvitation) and the agents' view
+// (invitationOf) share: an event is someone else's invitation when its
+// ORGANIZER is set, is not one of own's addresses, and the event has at
+// least one ATTENDEE. organizer is the ORGANIZER's value ("" when absent;
+// the mailto: scheme, its case and blanks do not count), attendees whether
+// the event has an ATTENDEE. An ORGANIZER alone is not an invitation: an
+// .ics imported from a ticketing or booking site names a noreply@ organizer
+// and stays the account's own event. It returns the organizer's address
+// when the event is an invitation. A row carrying an AddressKeyPacket is
+// one too, whatever this says (invitationRow; the view has no row).
+func invitedBy(organizer string, attendees bool, own func(string) bool) (string, bool) {
+	email := strings.TrimSpace(organizer)
+	if len(email) >= 7 && strings.EqualFold(email[:7], "mailto:") {
+		email = strings.TrimSpace(email[7:])
+	}
+	if email == "" || !attendees || own(email) {
+		return "", false
+	}
+	return email, true
+}
+
+// invitationComp is invitedBy on c, a VEVENT: its ORGANIZER, and its
+// ATTENDEE lines or, when it has none, those of fallback (an exception of
+// a body judged with its master's; nil: none).
+func invitationComp(c ical.Component, fallback *ical.Component, own func(string) bool) bool {
+	organizer, _ := c.Get("ORGANIZER")
+	_, attendees := c.Get("ATTENDEE")
+	if !attendees && fallback != nil {
+		_, attendees = fallback.Get("ATTENDEE")
+	}
+	_, ok := invitedBy(organizer.Value, attendees, own)
+	return ok
+}
+
+// invitationRow reports whether a row, its raw AddressKeyPacket given, is
+// someone else's invitation: it carries an AddressKeyPacket, or it opens
+// and its parts make it one by invitedBy (design §6.1: an invitation
+// answered in Proton's web app has no AddressKeyPacket left). A row that
+// does not open is told by its AddressKeyPacket alone.
+func invitationRow(gr *GroupRow, packet json.RawMessage, own func(string) bool) bool {
+	if addressKeyPacket(packet) {
+		return true
+	}
+	if gr.Placeholder || len(gr.Event.Parts) == 0 {
+		return false
+	}
+	merged, err := ical.MergeEvent(texts(gr.Event.Parts))
+	return err == nil && invitationComp(merged, nil, own)
+}
+
+// invitationNoise are what a client changes on every save of an invitation
+// without meaning a change (design §6.1): Thunderbird stamps DTSTAMP and
+// LAST-MODIFIED and bumps or adds its X-MOZ-* lines (X-MOZ-GENERATION,
+// X-MOZ-LASTACK, X-MOZ-SNOOZE-TIME…). They are ignored on an invitation
+// and never stored. The attendees' parameters are ignored too, the
+// account's own PARTSTAT included while phase 2's switch does not exist
+// (design §6.2): ical.Patch knows an ATTENDEE by its address alone.
+var invitationNoise = struct {
+	names  map[string]bool
+	prefix string
+}{names: map[string]bool{"DTSTAMP": true, "LAST-MODIFIED": true}, prefix: "X-MOZ-"}
+
+// isInvitationNoise reports whether property name (any case) is noise on
+// an invitation.
+func isInvitationNoise(name string) bool {
+	name = strings.ToUpper(name)
+	return invitationNoise.names[name] || strings.HasPrefix(name, invitationNoise.prefix)
+}
+
+// reasonInvitation is the refusal of any change of an invitation but its
+// alarms.
+const reasonInvitation = "only the alarms of an invitation can change"
+
 // checkGroup applies the group rules before any planning (rulings M4-R18,
-// M4-R19, constraints): a row that is a placeholder, someone else's
-// invitation, of another UID, with a part that did not decrypt, a part not
+// M4-R19, constraints): a row that is a placeholder, of another UID, with a
+// part that did not decrypt, two parts of one kind, or two exception rows
+// for one occurrence is refused. It reports whether the group is someone
+// else's invitation (invitationRow, any row). An invitation's parts are
+// never sent (only its alarms are, PUT …/personal), so the checks of what
+// a write re-signs do not apply to it; for any other event, a part not
 // authored by us or a part of ours that is not verified (unsigned parts of
-// every kind included, unlike the render's unverifiedParts), a personal
-// part (write-I3: never re-sent, live check L.4 #10), two parts of one
-// kind, or two exception rows for one occurrence is refused.
-func checkGroup(g Group) ([]*row, error) {
+// every kind included, unlike the render's unverifiedParts), and a
+// personal part (write-I3: never re-sent, live check L.4 #10) are refused.
+func checkGroup(g Group, own func(string) bool) ([]*row, bool, error) {
 	out := make([]*row, len(g.Rows))
-	seen := map[int64]bool{}
+	metas := make([]rowMeta, len(g.Rows))
+	inv := false
 	for i := range g.Rows {
 		gr := &g.Rows[i]
 		if gr.Placeholder {
-			return nil, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
+			return nil, false, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
 		}
-		var meta rowMeta
-		if err := json.Unmarshal(gr.Raw, &meta); err != nil { // Open read it: a Group built otherwise
-			return nil, errors.New("planning a write: a row is not an event row")
+		if err := json.Unmarshal(gr.Raw, &metas[i]); err != nil { // Open read it: a Group built otherwise
+			return nil, false, errors.New("planning a write: a row is not an event row")
 		}
+		inv = inv || invitationRow(gr, metas[i].AddressKeyPacket, own)
+	}
+	seen := map[int64]bool{}
+	for i := range g.Rows {
+		gr, meta := &g.Rows[i], metas[i]
 		switch {
-		case invitation(meta.AddressKeyPacket):
-			return nil, refused(RefuseInvitation, "the event is an invitation from someone else")
 		case meta.UID != g.UID:
 			// The key proof binds to the row's UID (ical.ProvesKey): it
 			// must be the event's (Task 4 re-review 3).
-			return nil, refused(RefuseUntrustedKey, "a row of the event has another UID")
+			return nil, false, refused(RefuseUntrustedKey, "a row of the event has another UID")
 		case gr.Event.SkippedParts > 0:
-			return nil, refused(RefuseUndecryptable, "a part of the event does not decrypt")
+			return nil, false, refused(RefuseUndecryptable, "a part of the event does not decrypt")
 		}
 		r := &row{GroupRow: gr, parts: map[ical.PartKind][]byte{}, meta: meta}
 		for _, p := range gr.Event.Parts {
 			switch {
+			case inv && p.Kind == cards.Personal:
+				continue // neither compared nor sent: PUT …/personal replaces the alarms
+			case inv:
 			case !p.Own:
-				return nil, refused(RefuseNotOurs, "a part of the event is authored by an address that is not ours")
+				return nil, false, refused(RefuseNotOurs, "a part of the event is authored by an address that is not ours")
 			case !p.Signed || !p.Verified:
-				return nil, refused(RefuseUnverified, "a part of the event is unsigned or its signature does not verify")
+				return nil, false, refused(RefuseUnverified, "a part of the event is unsigned or its signature does not verify")
 			case p.Kind == cards.Personal:
-				return nil, refused(RefusePersonalPart, "this event has per-user data pcb cannot rewrite yet")
+				return nil, false, refused(RefusePersonalPart, "this event has per-user data pcb cannot rewrite yet")
 			}
 			k := ical.PartKind(p.Kind)
 			if _, dup := r.parts[k]; dup {
-				return nil, refused(RefuseUnsupportedChange, "a row of the event holds two parts of one kind")
+				return nil, false, refused(RefuseUnsupportedChange, "a row of the event holds two parts of one kind")
 			}
 			r.parts[k] = p.Text
 		}
 		stored, err := ical.MergeEvent(texts(gr.Event.Parts))
 		if err != nil { // OpenGroup merged them: a Group built otherwise
-			return nil, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
+			return nil, false, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
 		}
 		r.stored = stored
 		if rid := gr.RecurrenceID; rid != nil {
 			if seen[*rid] {
-				return nil, refused(RefuseUnsupportedChange, "two rows of the event are exceptions for one occurrence")
+				return nil, false, refused(RefuseUnsupportedChange, "two rows of the event are exceptions for one occurrence")
 			}
 			seen[*rid] = true
 		}
 		out[i] = r
 	}
-	return out, nil
+	return out, inv, nil
 }
 
 // PlanDelete plans the DELETE of the whole object: every row of the group,
@@ -302,22 +409,28 @@ func checkGroup(g Group) ([]*row, error) {
 // research E.2). A delete re-signs and re-encrypts nothing, so the trust
 // checks of a PUT (placeholder, undecryptable, unverified, not ours) do not
 // apply: one can delete an event one cannot read (ruling M4-R27). Someone
-// else's invitation (a row with an AddressKeyPacket) is still refused, read
-// from the row as received (that field alone, whatever the others hold),
-// whether it opens or not. A row that is not a JSON object, which the cache
-// never holds, and an empty group (the executor answers 404 first) are
-// faults.
-func PlanDelete(current Group) (WritePlan, error) {
-	if len(current.Rows) == 0 {
+// else's invitation is still refused, whatever its key packets (design
+// §6.1): a row with an AddressKeyPacket, read from the row as received
+// (that field alone, whatever the others hold) whether it opens or not, or
+// a row that opens and is an invitation by invitedBy (an ORGANIZER that
+// is not one of own's addresses, and an ATTENDEE). A row that is not a
+// JSON object, which the cache never holds, an empty group (the executor
+// answers 404 first) and no own are faults.
+func PlanDelete(current Group, own func(string) bool) (WritePlan, error) {
+	switch {
+	case len(current.Rows) == 0:
 		return WritePlan{}, errors.New("planning a delete: the event has no rows")
+	case own == nil:
+		return WritePlan{}, errors.New("planning a delete: the account's addresses are unknown")
 	}
 	p := WritePlan{Ops: make([]events.Op, len(current.Rows))}
-	for i, r := range current.Rows {
+	for i := range current.Rows {
+		r := &current.Rows[i]
 		var meta struct{ AddressKeyPacket json.RawMessage }
 		switch {
 		case json.Unmarshal(r.Raw, &meta) != nil:
 			return WritePlan{}, errors.New("planning a delete: a row is not an event row")
-		case invitation(meta.AddressKeyPacket):
+		case invitationRow(r, meta.AddressKeyPacket, own):
 			return WritePlan{}, refused(RefuseInvitation, "the event is an invitation from someone else")
 		}
 		p.Ops[i] = events.Op{Delete: &events.Delete{ID: r.ID}}
@@ -327,7 +440,11 @@ func PlanDelete(current Group) (WritePlan, error) {
 
 // Plan plans a PUT of in over current, the rows of in's UID (none for a
 // create), with the calendar's defaults d. The group checks come first
-// (checkGroup). Then the body is mirrored (constraints, research E.2):
+// (checkGroup). Someone else's invitation (design §6.1) is planned apart:
+// only its alarms change, through PUT …/personal (planner.invitation), and
+// a body from ParseLenient need not be in Proton's recurrence write subset.
+// Any other plan writes the body: in.Unwritable, if set, refuses it.
+// Otherwise the body is mirrored (constraints, research E.2):
 //   - no row: the master and its exceptions are created (a body without a
 //     master cannot be created);
 //   - a master row (the one the render serves when duplicates exist; the
@@ -366,23 +483,20 @@ func Plan(current Group, in ical.Incoming, d Defaults) (WritePlan, error) {
 	if d.Now.IsZero() {
 		return WritePlan{}, errors.New("planning a write: no write time")
 	}
-	rows, err := checkGroup(current)
+	if d.Own == nil {
+		return WritePlan{}, errors.New("planning a write: the account's addresses are unknown")
+	}
+	rows, inv, err := checkGroup(current, d.Own)
 	if err != nil {
 		return WritePlan{}, err
 	}
 	pl := planner{d: d, notes: slices.Clone(in.Notes)}
-	var master *row
-	exceptions := map[int64]*row{}
-	for _, r := range rows {
-		if r.RecurrenceID != nil {
-			exceptions[*r.RecurrenceID] = r
-			continue
-		}
-		// The render's master (render): rows come in order, a later one
-		// wins a tie.
-		if master == nil || r.LastEdit >= master.LastEdit {
-			master = r
-		}
+	master, exceptions := splitRows(rows)
+	if inv {
+		return pl.invitation(master, exceptions, in)
+	}
+	if in.Unwritable != nil { // ParseLenient's: this plan writes the body
+		return WritePlan{}, asRefusal(in.Unwritable)
 	}
 	var out WritePlan
 	minSeq := 0
@@ -456,6 +570,141 @@ func Plan(current Group, in ical.Incoming, d Defaults) (WritePlan, error) {
 	}
 	out.Notes = pl.notes
 	return out, nil
+}
+
+// splitRows is the group's master, the one the render serves (rows come in
+// order, a later one wins a tie; the others are left alone), and its
+// exception rows by recurrence ID.
+func splitRows(rows []*row) (master *row, exceptions map[int64]*row) {
+	exceptions = map[int64]*row{}
+	for _, r := range rows {
+		if r.RecurrenceID != nil {
+			exceptions[*r.RecurrenceID] = r
+			continue
+		}
+		if master == nil || r.LastEdit >= master.LastEdit {
+			master = r
+		}
+	}
+	return master, exceptions
+}
+
+// invitation plans a PUT of in over someone else's invitation (design
+// §6.1): the body must hold the same rows (the master when the group has
+// one, the same exceptions), each equal to its row but for its VALARMs,
+// invitationNoise and the attendees' parameters (sameButAlarms); anything
+// else is refused (RefuseInvitation). Each row whose alarms change gets a
+// PersonalWrite with its new list, as an update computes it (the body's
+// device alarms, then the row's email ones; never null), and the row's
+// colour (rowColor); the plan has no Ops. A body that changes nothing
+// plans nothing.
+func (pl *planner) invitation(master *row, exceptions map[int64]*row, in ical.Incoming) (WritePlan, error) {
+	other := refused(RefuseInvitation, reasonInvitation)
+	if (master == nil) != (in.Master == nil) || len(exceptions) != len(in.Exceptions) {
+		return WritePlan{}, other
+	}
+	type pair struct {
+		r  *row
+		we ical.WriteEvent
+	}
+	var pairs []pair
+	if master != nil {
+		pairs = append(pairs, pair{master, *in.Master})
+	}
+	for _, rid := range sortedKeys(in.Exceptions) {
+		r := exceptions[rid]
+		if r == nil {
+			return WritePlan{}, other
+		}
+		pairs = append(pairs, pair{r, in.Exceptions[rid]})
+	}
+	var out WritePlan
+	for _, p := range pairs {
+		same, err := sameButAlarms(p.r, p.we.Comp)
+		if err != nil {
+			return WritePlan{}, err
+		}
+		if !same {
+			return WritePlan{}, other
+		}
+		list, kept, err := pl.notificationList(p.r, pl.alarms(p.we))
+		if err != nil {
+			return WritePlan{}, err
+		}
+		if !kept {
+			out.Personal = append(out.Personal, PersonalWrite{EventID: p.r.ID, Notifications: list, Color: rowColor(p.r)})
+		}
+	}
+	out.Notes = pl.notes
+	return out, nil
+}
+
+// sameButAlarms reports whether c, a client's VEVENT as ParseLenient
+// normalised it, means r's stored event but for its VALARMs, its
+// invitationNoise and the attendees' parameters. The stored event holds the
+// organizer's own iCalendar (Google's, Outlook's…), shapes pcb never
+// writes, so it goes through the same normalisation first (ical.Normalised:
+// DURATION made DTEND, STATUS:TENTATIVE dropped, an ordinal MONTHLY BYDAY
+// with BYSETPOS); it is compared as stored when even that refuses it. Then:
+//   - the times and the recurrence (DTSTART, DTEND or DURATION, RRULE,
+//     EXDATE, RECURRENCE-ID) by meaning (ical.IsSharedSignedChange: instants
+//     and zones, RRULE parts in any order, INTERVAL=1 as absent, EXDATE as a
+//     set);
+//   - every other line through ical.Patch over r's parts, both sides
+//     without those lines and with r's own noise lines, compared byte for
+//     byte: Patch never writes a nested component (the VALARMs) and knows
+//     an ATTENDEE by its address, and what it normalises in the stored
+//     parts counts on neither side.
+func sameButAlarms(r *row, c ical.Component) (bool, error) {
+	stored, ok := ical.Normalised(r.stored)
+	if !ok {
+		stored = r.stored
+	}
+	if ical.IsSharedSignedChange(stored, c) {
+		return false, nil
+	}
+	var noise []ical.Item
+	for _, p := range r.stored.Props() {
+		if isInvitationNoise(p.Name) {
+			noise = append(noise, ical.Item{Prop: p})
+		}
+	}
+	// rest is x without the lines compared by meaning, the noise and its
+	// nested components, then r's noise lines.
+	rest := func(x ical.Component) ical.Component {
+		out := ical.Component{Name: x.Name}
+		for _, it := range x.Items {
+			if it.Comp != nil || comparedByMeaning[strings.ToUpper(it.Prop.Name)] || isInvitationNoise(it.Prop.Name) {
+				continue
+			}
+			out.Items = append(out.Items, it)
+		}
+		out.Items = append(out.Items, noise...)
+		return out
+	}
+	want, _, err := ical.Patch(r.parts, rest(stored))
+	if err != nil {
+		return false, asRefusal(err)
+	}
+	got, _, err := ical.Patch(r.parts, rest(c))
+	if err != nil {
+		return false, asRefusal(err)
+	}
+	if len(got) != len(want) {
+		return false, nil
+	}
+	for k, b := range want {
+		if g, ok := got[k]; !ok || !bytes.Equal(g, b) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// comparedByMeaning are the properties sameButAlarms compares with
+// ical.IsSharedSignedChange rather than line by line.
+var comparedByMeaning = map[string]bool{
+	"DTSTART": true, "DTEND": true, "DURATION": true, "RRULE": true, "EXDATE": true, "RECURRENCE-ID": true,
 }
 
 func appendOp(ops []events.Op, op *events.Op) []events.Op {
@@ -834,6 +1083,24 @@ func (pl *planner) updatedNotifications(r *row, we ical.WriteEvent) (events.Opti
 // list, against r's set: of the row itself on an update, of the master for
 // a new exception.
 func (pl *planner) notificationsAfter(r *row, list []ical.Notification) (events.Optional[events.NotificationList], bool, error) {
+	out, keep, kept, err := pl.notificationsAgainst(r, list)
+	if kept || err != nil {
+		return keep, kept, err
+	}
+	return events.Value(out), false, nil
+}
+
+// notificationList is notificationsAfter for a write that sends a list
+// alone (PUT …/personal): the new list, or kept when r's value stays.
+func (pl *planner) notificationList(r *row, list []ical.Notification) (events.NotificationList, bool, error) {
+	out, _, kept, err := pl.notificationsAgainst(r, list)
+	return out, kept, err
+}
+
+// notificationsAgainst is notificationsAfter's work: kept, with r's own
+// value (keep), when list means the device part of r's set; else the new
+// list.
+func (pl *planner) notificationsAgainst(r *row, list []ical.Notification) (events.NotificationList, events.Optional[events.NotificationList], bool, error) {
 	raw := strings.TrimSpace(string(r.Event.Notifications))
 	var effective []ical.Notification
 	var keep events.Optional[events.NotificationList]
@@ -848,19 +1115,19 @@ func (pl *planner) notificationsAfter(r *row, list []ical.Notification) (events.
 	default:
 		// OpenGroup read it with ical.Alarms: a list of {Type, Trigger}.
 		if err := json.Unmarshal(r.Event.Notifications, &effective); err != nil {
-			return events.Optional[events.NotificationList]{}, false, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
+			return nil, events.Optional[events.NotificationList]{}, false, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
 		}
 		keep = events.Value(wireNotifications(effective))
 	}
 	device, email := ical.SplitEmail(effective)
 	if ical.SameNotifications(list, device) {
-		return keep, true, nil
+		return nil, keep, true, nil
 	}
 	if room := ical.MaxNotifications - len(email); len(list) > room {
 		list = list[:max(room, 0)]
 		pl.note(noteAlarms)
 	}
-	return events.Value(wireNotifications(append(list, email...))), false, nil
+	return wireNotifications(append(list, email...)), events.Optional[events.NotificationList]{}, false, nil
 }
 
 func wireNotifications(list []ical.Notification) events.NotificationList {

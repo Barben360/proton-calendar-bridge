@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	gpa "github.com/ProtonMail/go-proton-api"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -87,16 +89,88 @@ type OccurrencesRequest struct {
 	From, To  time.Time
 	Loc       *time.Location
 	Text      string
-	Limit     int
-	Cursor    string
+	// Invitations keeps invitations only: InvitationsAll (any), or
+	// InvitationsUnanswered (those the account has not answered). "": every
+	// event.
+	Invitations string
+	Limit       int
+	Cursor      string
+}
+
+// The values of OccurrencesRequest.Invitations.
+const (
+	InvitationsAll        = "all"
+	InvitationsUnanswered = "unanswered"
+)
+
+// The values of InvitationInfo.Answer.
+const (
+	AnswerNeedsAction = "needs-action"
+	AnswerAccepted    = "accepted"
+	AnswerTentative   = "tentative"
+	AnswerDeclined    = "declined"
+)
+
+// InvitationInfo says an event is someone else's invitation (invitedBy:
+// its ORGANIZER is set and is not one of the account's addresses, and it
+// has an ATTENDEE). Answer is the account's own answer (accountAnswer, one
+// of the Answer values).
+type InvitationInfo struct {
+	Organizer string `json:"organizer"`
+	Answer    string `json:"answer"`
+}
+
+// invitationOf judges src (a component of data, its master) as an
+// invitation by invitedBy; nil when it is not. An occurrence overridden
+// without an ORGANIZER or ATTENDEEs of its own keeps the series'.
+func invitationOf(src, data EventData, own func(string) bool) *InvitationInfo {
+	organizer := src.Organizer
+	if organizer == nil {
+		organizer = data.Organizer
+	}
+	if organizer == nil {
+		return nil
+	}
+	email, ok := invitedBy(organizer.Email, len(attendeesOf(src, data)) > 0, own)
+	if !ok {
+		return nil
+	}
+	return &InvitationInfo{Organizer: email, Answer: accountAnswer(src, data, own)}
+}
+
+// attendeesOf is src's ATTENDEEs, data's (its series') when it has none.
+func attendeesOf(src, data EventData) []EventPerson {
+	if len(src.Attendees) > 0 {
+		return src.Attendees
+	}
+	return data.Attendees
+}
+
+// accountAnswer is the account's own answer to src (a component of data,
+// its master; an occurrence overridden without ATTENDEEs of its own keeps
+// the series'): the PARTSTAT of the first ATTENDEE line of one of its
+// addresses that holds an answer (ACCEPTED, TENTATIVE or DECLINED; any
+// other, NEEDS-ACTION or none included, is none), else AnswerNeedsAction.
+// The view's answer and the decline that frees the time (declinedByAccount)
+// both read it, so they never disagree when the account has two lines.
+func accountAnswer(src, data EventData, own func(string) bool) string {
+	for _, a := range attendeesOf(src, data) {
+		if a.Email == "" || !own(a.Email) {
+			continue
+		}
+		if v := strings.ToLower(a.Status); v == AnswerAccepted || v == AnswerTentative || v == AnswerDeclined {
+			return v
+		}
+	}
+	return AnswerNeedsAction
 }
 
 // AgendaOccurrence is one occurrence with what a list shows of it. Summary,
 // Location, Description, ExternalOrganizer and Busy are the occurrence's
 // own (an override's when it is one). ExternalOrganizer: its ORGANIZER is not one
 // of the account's addresses. Busy: TRANSP is not TRANSPARENT, STATUS is
-// not CANCELLED and the account itself has not declined it (an ATTENDEE of
-// one of its addresses with PARTSTAT=DECLINED).
+// not CANCELLED and the account itself has not declined it (its answer,
+// accountAnswer, is declined).
 type AgendaOccurrence struct {
 	Ref               EventRef
 	ETag              string
@@ -105,7 +179,9 @@ type AgendaOccurrence struct {
 	Description       string
 	CalendarType      string
 	ExternalOrganizer bool
-	Busy              bool
+	// Invitation: set when the event is someone else's invitation.
+	Invitation *InvitationInfo
+	Busy       bool
 }
 
 // OccurrencePage is a page of occurrences sorted by start (then calendar,
@@ -133,7 +209,28 @@ type EventDetail struct {
 	CalendarType      string
 	ReadOnly          bool
 	ExternalOrganizer bool
-	Data              EventData
+	// Invitation: set when the event is someone else's invitation, judged
+	// on the series (or the single event).
+	Invitation *InvitationInfo
+	Data       EventData
+	// Own tells the account's addresses; Busy and InvitationFor judge
+	// with it (nil: none is the account's).
+	Own func(string) bool
+}
+
+// Busy reports whether one component of the event (Data or one of its
+// overrides) blocks the account's time, as AgendaOccurrence.Busy does.
+func (d EventDetail) Busy(c EventData) bool {
+	return c.Transp != "TRANSPARENT" && c.Status != "CANCELLED" && (d.Own == nil || !declinedByAccount(c, d.Data, d.Own))
+}
+
+// InvitationFor is c's (Data or one of its overrides) invitation, judged as
+// AgendaOccurrence's: an override may carry its own answer.
+func (d EventDetail) InvitationFor(c EventData) *InvitationInfo {
+	if d.Own == nil {
+		return nil
+	}
+	return invitationOf(c, d.Data, d.Own)
 }
 
 // UpdateResult is an update's outcome: the new ETag, or with a dry run the
@@ -302,7 +399,17 @@ type keepFunc func(o *AgendaOccurrence, src *EventData) bool
 // Occurrences implements Agenda.
 func (l *Local) Occurrences(ctx context.Context, req OccurrencesRequest) (OccurrencePage, error) {
 	text := strings.ToLower(req.Text)
-	return l.occurrences(ctx, req, func(_ *AgendaOccurrence, src *EventData) bool {
+	switch req.Invitations {
+	case "", InvitationsAll, InvitationsUnanswered:
+	default:
+		return OccurrencePage{}, fmt.Errorf("invitations is %q: want %q or %q", req.Invitations, InvitationsAll, InvitationsUnanswered)
+	}
+	return l.occurrences(ctx, req, func(o *AgendaOccurrence, src *EventData) bool {
+		switch {
+		case req.Invitations != "" && o.Invitation == nil,
+			req.Invitations == InvitationsUnanswered && o.Invitation.Answer != AnswerNeedsAction:
+			return false
+		}
 		return text == "" || strings.Contains(strings.ToLower(src.Summary), text) ||
 			strings.Contains(strings.ToLower(src.Location), text) || strings.Contains(strings.ToLower(src.Description), text)
 	})
@@ -310,7 +417,7 @@ func (l *Local) Occurrences(ctx context.Context, req OccurrencesRequest) (Occurr
 
 // FreeBusy implements Agenda: the busy occurrences of every page.
 func (l *Local) FreeBusy(ctx context.Context, req OccurrencesRequest) ([]Occurrence, int, error) {
-	req.Text, req.Cursor, req.Limit = "", "", MaxAgendaLimit
+	req.Text, req.Invitations, req.Cursor, req.Limit = "", "", "", MaxAgendaLimit
 	out := []Occurrence{}
 	skipped := map[string]bool{} // an unreadable series is a candidate on every page
 	for {
@@ -502,6 +609,34 @@ func (l *Local) candidates(ctx context.Context, calendars []string, q agendaQuer
 	return out, types, nil
 }
 
+// Addresses is the account's enabled addresses, by Order (the primary
+// first), from the unlocked keys. It loads the account's keys when they are
+// not loaded yet, as a calendar read does (ensureAccountKeys), even while no
+// calendar has synced.
+func (l *Local) Addresses(ctx context.Context) ([]string, error) {
+	if _, err := l.ensureAccountKeys(ctx, false); err != nil {
+		return nil, err
+	}
+	l.r.kmu.RLock()
+	defer l.r.kmu.RUnlock()
+	if l.r.ks == nil {
+		return nil, errKeysDropped()
+	}
+	return enabledAddresses(l.r.ks.u.Addresses), nil
+}
+
+// enabledAddresses is the emails of the enabled addresses of addrs, by Order.
+func enabledAddresses(addrs []gpa.Address) []string {
+	sorted := slices.SortedStableFunc(slices.Values(addrs), func(a, b gpa.Address) int { return cmp.Compare(a.Order, b.Order) })
+	out := []string{}
+	for _, a := range sorted {
+		if a.Status == gpa.AddressStatusEnabled {
+			out = append(out, a.Email)
+		}
+	}
+	return out
+}
+
 // ownAddresses reports whether an address is the account's: one of its
 // unlocked address keys, or the address it logged in with.
 func (l *Local) ownAddresses() func(string) bool {
@@ -574,27 +709,18 @@ func expandObject(cal, calType string, obj Object, q agendaQuery, own func(strin
 			Description:       src.Description,
 			CalendarType:      calType,
 			ExternalOrganizer: organizer != nil && !own(organizer.Email),
+			Invitation:        invitationOf(src, data, own),
 			Busy:              src.Transp != "TRANSPARENT" && src.Status != "CANCELLED" && !declinedByAccount(src, data, own),
 		}})
 	}
 	return out, last, nil
 }
 
-// declinedByAccount: the account itself declined src (an ATTENDEE of one of
-// its own addresses with PARTSTAT=DECLINED), so the time is free for it. An
-// occurrence overridden without attendees of its own keeps the series'
-// (data's); another attendee's decline says nothing of the account.
+// declinedByAccount: the account itself declined src (its answer,
+// accountAnswer, is declined), so the time is free for it. Another
+// attendee's decline says nothing of the account.
 func declinedByAccount(src, data EventData, own func(string) bool) bool {
-	attendees := src.Attendees
-	if len(attendees) == 0 {
-		attendees = data.Attendees
-	}
-	for _, a := range attendees {
-		if a.Email != "" && own(a.Email) && strings.EqualFold(a.Status, "DECLINED") {
-			return true
-		}
-	}
-	return false
+	return accountAnswer(src, data, own) == AnswerDeclined
 }
 
 // splitObject is a rendered object's master (zero when it has none) and
@@ -726,8 +852,10 @@ func (l *Local) Event(ctx context.Context, ref EventRef) (EventDetail, error) {
 	if err != nil {
 		return EventDetail{}, unreadable(err)
 	}
-	d := EventDetail{Ref: ref, ETag: obj.ETag, ReadOnly: true, Data: data,
-		ExternalOrganizer: data.Organizer != nil && !l.ownAddresses()(data.Organizer.Email)}
+	own := l.ownAddresses()
+	d := EventDetail{Ref: ref, ETag: obj.ETag, ReadOnly: true, Data: data, Own: own,
+		ExternalOrganizer: data.Organizer != nil && !own(data.Organizer.Email),
+		Invitation:        invitationOf(data, data, own)}
 	err = l.withCache(func(db *cache.Cache) error {
 		c, err := l.syncedCalendar(ctx, db, ref.CalendarID)
 		d.CalendarType = c.Type

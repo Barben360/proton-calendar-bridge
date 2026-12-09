@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,7 +243,7 @@ func (r *rig) webPut(t *testing.T, uid string, body []byte) {
 		t.Fatal(err)
 	}
 	p, err := service.Plan(service.OpenGroup(g, keys), in, service.Defaults{PartDay: []ical.Notification{{Type: 1, Trigger: "-PT1H"}},
-		Signer: addr, CalendarPrimary: r.f.CalendarKeyRing(r.cal), Now: t0})
+		Signer: addr, CalendarPrimary: r.f.CalendarKeyRing(r.cal), Now: t0, Own: func(string) bool { return true }})
 	if err != nil || len(p.Ops) == 0 {
 		t.Fatalf("web edit plan: %d ops, %v", len(p.Ops), err)
 	}
@@ -2771,4 +2772,242 @@ func TestAnExceptionEditUnderAMasterWithoutSequenceIsWritten(t *testing.T) {
 	}
 	data := r.object(t, "other@x").Data
 	contains(t, "the series", data, "SUMMARY:Moved again\r\n", "SEQUENCE:0\r\n")
+}
+
+// Design §6.1 through the service, on the fake: an invitation (ORGANIZER
+// someone else's; answered in the web app, so no AddressKeyPacket; parts
+// the organizer's) takes an alarm change through PUT …/personal alone,
+// never the sync call; the cache holds the new alarm at once, under a new
+// ETag. Thunderbird's lines alone change nothing and send nothing; any other
+// change and a DELETE are refused, sending nothing. An event the account
+// organises (its own address as ORGANIZER) is written as before: the
+// account's addresses reach the planner.
+func TestInvitationAlarmPutWritesPersonal(t *testing.T) {
+	t.Parallel()
+	const me = "pcbfake@proton.local"
+	attendee := "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokme:mailto:" + me
+	var invID string
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		invID = f.AddEvent(cal, protontest.Event{UID: "i@x", Start: base, End: base + 3600, Color: green, Author: "boss@external.test",
+			Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}, {Type: 0, Trigger: "-PT2H"}},
+			Card:          card("i@x", "Board", base, "ORGANIZER;CN=Boss:mailto:boss@external.test", attendee)})
+		f.AddEvent(cal, protontest.Event{UID: "o@x", Start: base, End: base + 3600, Color: green,
+			Card: card("o@x", "Mine", base, "ORGANIZER;CN=Me:mailto:"+me, "ATTENDEE;CN=Ann;PARTSTAT=ACCEPTED;X-PM-TOKEN=tokann:mailto:ann@example.org")})
+	}).start(t)
+	if raw := string(r.proton(t, "i@x")[0].Raw); !strings.Contains(raw, `"AddressKeyPacket":null`) {
+		t.Fatalf("precondition: the invitation row carries an AddressKeyPacket: %s", raw)
+	}
+	nothingSent := func(t *testing.T, what string, personal int) {
+		t.Helper()
+		if n := len(r.f.SyncCalls()); n != 0 {
+			t.Errorf("%s: %d sync calls, want none", what, n)
+		}
+		if n := len(r.f.PersonalCalls()); n != personal {
+			t.Errorf("%s: %d personal calls, want %d", what, n, personal)
+		}
+	}
+
+	obj := r.object(t, "i@x")
+	noise := edit(t, edit(t, obj.Data, "DTSTAMP:20270115T080000Z", "DTSTAMP:20270201T090000Z"),
+		"SUMMARY:Board", "SUMMARY:Board\r\nLAST-MODIFIED:20270201T090000Z\r\nX-MOZ-GENERATION:2\r\nX-MOZ-LASTACK:20270201T090000Z")
+	if _, err := r.put(t, "i@x.ics", noise, service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("Thunderbird's lines alone: %v", err)
+	}
+	nothingSent(t, "Thunderbird's lines alone", 0)
+	accepted := edit(t, obj.Data, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
+	if _, err := r.put(t, "i@x.ics", accepted, service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("the account's answer: %v", err)
+	}
+	nothingSent(t, "the account's answer (ignored until phase 2)", 0)
+	_, err := r.put(t, "i@x.ics", edit(t, edit(t, obj.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), "SUMMARY:Board", "SUMMARY:Mine now"),
+		service.Precondition{IfMatch: obj.ETag})
+	wantRefused(t, err, service.RefuseInvitation)
+	err = r.svc.DeleteObject(t.Context(), r.cal, "i@x.ics", service.Precondition{IfMatch: obj.ETag})
+	wantRefused(t, err, service.RefuseInvitation)
+	nothingSent(t, "refusals", 0)
+
+	if _, err := r.put(t, "i@x.ics", edit(t, noise, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("an alarm change: %v", err)
+	}
+	nothingSent(t, "an alarm change", 1)
+	call := r.f.PersonalCalls()[0]
+	// The row's colour is re-sent, never null (null may reset it).
+	if call.EventID != invID || string(call.Body["Notifications"]) != `[{"Type":1,"Trigger":"-PT10M"},{"Type":0,"Trigger":"-PT2H"}]` ||
+		string(call.Body["Color"]) != `"`+green+`"` || len(call.Body) != 2 {
+		t.Errorf("personal call to %s: %v", call.EventID, call.Body)
+	}
+	if n := r.storedNotifications(t, "i@x"); n != `[{"Type":1,"Trigger":"-PT10M"},{"Type":0,"Trigger":"-PT2H"}]` {
+		t.Errorf("Proton holds Notifications %s", n)
+	}
+	after := r.object(t, "i@x")
+	if after.ETag == obj.ETag {
+		t.Error("the ETag did not change")
+	}
+	contains(t, "the object after the write", after.Data, "TRIGGER:-PT10M\r\n", "SUMMARY:Board\r\n", "DTSTAMP:20270115T080000Z\r\n")
+	lacks(t, "the object after the write", after.Data, "X-MOZ-", "LAST-MODIFIED")
+	if p := r.f.PersonalCalls(); len(p) != 1 {
+		t.Fatalf("%d personal calls", len(p))
+	}
+
+	t.Run("Proton refuses", func(t *testing.T) {
+		cur := r.object(t, "i@x")
+		r.f.FailNext(http.MethodPut, "/calendar/v1/"+r.cal+"/events/"+invID+"/personal", http.StatusUnprocessableEntity, 2001, 0)
+		_, err := r.put(t, "i@x.ics", edit(t, cur.Data, "TRIGGER:-PT10M", "TRIGGER:-PT20M"), service.Precondition{IfMatch: cur.ETag})
+		wantRefused(t, err, service.RefuseProtonRefused)
+		if got := r.object(t, "i@x"); got.ETag != cur.ETag {
+			t.Error("the refused write changed the cache")
+		}
+	})
+	t.Run("an answer lost after Proton applied it", func(t *testing.T) {
+		cur := r.object(t, "i@x")
+		r.tr.set(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/personal") {
+				if res, err := send(); err == nil {
+					_ = res.Body.Close()
+				}
+				return nil, errReset
+			}
+			return send()
+		})
+		defer r.tr.set(nil)
+		if _, err := r.put(t, "i@x.ics", edit(t, cur.Data, "TRIGGER:-PT10M", "TRIGGER:-PT25M"), service.Precondition{IfMatch: cur.ETag}); err != nil {
+			t.Fatalf("a write the read-back confirms: %v", err)
+		}
+		contains(t, "the object", r.object(t, "i@x").Data, "TRIGGER:-PT25M\r\n")
+	})
+	t.Run("Proton fails without applying it", func(t *testing.T) {
+		cur := r.object(t, "i@x")
+		r.f.FailNext(http.MethodPut, "/calendar/v1/"+r.cal+"/events/"+invID+"/personal", http.StatusBadGateway, 0, 0)
+		_, err := r.put(t, "i@x.ics", edit(t, cur.Data, "TRIGGER:-PT25M", "TRIGGER:-PT40M"), service.Precondition{IfMatch: cur.ETag})
+		wantUnconfirmed(t, err)
+	})
+
+	mine := r.object(t, "o@x")
+	if _, err := r.put(t, "o@x.ics", edit(t, mine.Data, "SUMMARY:Mine", "SUMMARY:Still mine"), service.Precondition{IfMatch: mine.ETag}); err != nil {
+		t.Fatalf("an edit of an event the account organises: %v", err)
+	}
+	if n := len(r.f.SyncCalls()); n != 1 {
+		t.Errorf("%d sync calls, want the own event's one", n)
+	}
+}
+
+// An ORGANIZER of someone else's without any ATTENDEE is no invitation
+// (design §6.1): an .ics imported from a ticketing or booking site names a
+// noreply@ organizer and stays the account's own event. Its create is
+// accepted, and it is then edited through the sync call (never PUT
+// …/personal) and deleted like any other.
+func TestOrganizerWithoutAttendeesStaysEditable(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, nil).start(t)
+	ticket := vcal([]string{"UID:ticket@x", "DTSTAMP:20270101T000000Z", "DTSTART:" + stamp(base), "DTEND:" + stamp(base+3600),
+		"SUMMARY:Concert", "ORGANIZER;CN=Tickets:mailto:noreply@example.org"})
+	if res, err := r.put(t, "ticket@x.ics", ticket, service.Precondition{IfNoneMatchAny: true}); err != nil || !res.Created {
+		t.Fatalf("the create = %+v, %v; want created", res, err)
+	}
+	obj := r.object(t, "ticket@x")
+	contains(t, "the created object", obj.Data, "ORGANIZER;CN=Tickets:mailto:noreply@example.org\r\n")
+	if _, err := r.put(t, "ticket@x.ics", edit(t, obj.Data, "SUMMARY:Concert", "SUMMARY:Concert (row 4)"), service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("an edit: %v", err)
+	}
+	contains(t, "the edited object", r.object(t, "ticket@x").Data, "SUMMARY:Concert (row 4)\r\n")
+	if n := len(r.f.PersonalCalls()); n != 0 {
+		t.Errorf("%d personal calls, want none", n)
+	}
+	if n := len(r.f.SyncCalls()); n != 2 {
+		t.Errorf("%d sync calls, want the create's and the edit's", n)
+	}
+	cur := r.object(t, "ticket@x")
+	if err := r.svc.DeleteObject(t.Context(), r.cal, "ticket@x.ics", service.Precondition{IfMatch: cur.ETag}); err != nil {
+		t.Fatalf("the delete: %v", err)
+	}
+	if rows := r.proton(t, "ticket@x"); len(rows) != 0 {
+		t.Errorf("Proton still holds %d rows", len(rows))
+	}
+}
+
+// An agent's edit (UpdateEvent, the MCP event_update) of an invitation
+// follows the CalDAV rule: alarms alone are written through PUT
+// …/personal; a title, alarms on one occurrence of a series (a new
+// exception) and a delete are refused pcb:invitation.
+func TestAgentEditOfAnInvitation(t *testing.T) {
+	t.Parallel()
+	const me = "pcbfake@proton.local"
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddEvent(cal, protontest.Event{UID: "w@x", Start: base, End: base + 3600, Color: green, Author: "boss@external.test",
+			RRule: "FREQ=WEEKLY;COUNT=4", Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+			Card: card("w@x", "Weekly", base, "RRULE:FREQ=WEEKLY;COUNT=4", "ORGANIZER;CN=Boss:mailto:boss@external.test",
+				"ATTENDEE;CN=Me;PARTSTAT=ACCEPTED;X-PM-TOKEN=tokme:mailto:"+me)})
+	}).start(t)
+	// An agent's refusal is exit 10 (MustAct, writeError), the code kept.
+	agentRefused := func(t *testing.T, err error) {
+		t.Helper()
+		_ = wantExit(t, err, exitcode.MustAct)
+		var wr *service.WriteRefusal
+		if !errors.As(err, &wr) || wr.Code != service.RefuseInvitation {
+			t.Fatalf("error %v, want a refusal %s", err, service.RefuseInvitation)
+		}
+	}
+	ref := service.EventRef{CalendarID: r.cal, UID: "w@x"}
+	obj := r.object(t, "w@x")
+	_, err := r.svc.UpdateEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, service.EventFields{Summary: ptr("Mine now")}, false)
+	agentRefused(t, err)
+	occ := ref
+	occ.RecurrenceID = &service.EventTime{At: at(base + 7*day)}
+	_, err = r.svc.UpdateEvent(t.Context(), occ, obj.ETag, service.ScopeOccurrence, service.EventFields{Alarms: &[]int{5}}, false)
+	agentRefused(t, err)
+	err = r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries)
+	agentRefused(t, err)
+	if n := len(r.f.SyncCalls()) + len(r.f.PersonalCalls()); n != 0 {
+		t.Fatalf("%d calls sent for refused edits", n)
+	}
+	if _, err := r.svc.UpdateEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, service.EventFields{Alarms: &[]int{10}}, false); err != nil {
+		t.Fatalf("alarms alone: %v", err)
+	}
+	if p := r.f.PersonalCalls(); len(p) != 1 || len(r.f.SyncCalls()) != 0 {
+		t.Errorf("%d personal calls and %d sync calls, want one personal call", len(p), len(r.f.SyncCalls()))
+	}
+	contains(t, "the invitation", r.object(t, "w@x").Data, "TRIGGER:-PT10M\r\n")
+}
+
+// An invitation's recurrence is only compared, never written: one outside
+// Proton's write subset (a YEARLY BYDAY rule, Outlook's "second Monday of
+// March") takes an alarm edit, through PUT …/personal. The account's own
+// event with such a rule is still refused before any call to Proton.
+func TestInvitationOutsideTheWriteSubsetTakesAnAlarm(t *testing.T) {
+	t.Parallel()
+	start := base + 52*24*3600 // 2027-03-08, the second Monday of March
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddEvent(cal, protontest.Event{UID: "y@x", Start: start, End: start + 3600, Color: green, Author: "boss@external.test",
+			RRule: "FREQ=YEARLY;BYMONTH=3;BYDAY=2MO", Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+			Card: card("y@x", "Board", start, "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO", "ORGANIZER;CN=Boss:mailto:boss@external.test",
+				"ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokme:mailto:pcbfake@proton.local")})
+		f.AddEvent(cal, protontest.Event{UID: "c@x", Start: start, End: start + 3600, Color: green, RRule: "FREQ=WEEKLY;COUNT=60",
+			Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+			Card:          card("c@x", "Mine", start, "RRULE:FREQ=WEEKLY;COUNT=60")})
+	}).start(t)
+
+	inv := r.object(t, "y@x")
+	if _, err := r.put(t, "y@x.ics", edit(t, inv.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: inv.ETag}); err != nil {
+		t.Fatalf("an alarm edit of the invitation: %v", err)
+	}
+	if n := len(r.f.PersonalCalls()); n != 1 {
+		t.Errorf("%d personal calls, want 1", n)
+	}
+	contains(t, "the invitation", r.object(t, "y@x").Data, "TRIGGER:-PT10M\r\n", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO\r\n")
+
+	mine := r.object(t, "c@x")
+	var calls atomic.Int32
+	r.tr.set(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		calls.Add(1)
+		return send()
+	})
+	defer r.tr.set(nil)
+	_, err := r.put(t, "c@x.ics", edit(t, mine.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: mine.ETag})
+	wantRefused(t, err, "pcb:"+string(ical.UnsupportedRecurrence))
+	if n := calls.Load(); n != 0 {
+		t.Errorf("%d requests reached Proton, want none", n)
+	}
+	if n := len(r.f.SyncCalls()); n != 0 {
+		t.Errorf("%d sync calls", n)
+	}
 }

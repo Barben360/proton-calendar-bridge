@@ -1031,9 +1031,12 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
 - Waiting for a login (M5, `pcb serve --wait-for-login`, the default of the units and the image; M5-Rpre3, R8, R9,
   R10, P8, P9, P22): CTL and the CalDAV listener bind at once, and while there is no usable session every
   authenticated CalDAV request that reads or writes calendars answers 503 `Retry-After: 30` with no warning line;
-  authentication still comes first (no credentials: 401). The principal, the root and `/.well-known/caldav` call no
-  service and answer 207 or 308; a GET on a collection is 405, as when serving. A login is noticed at once when it
-  completes in the daemon, and by reading `state.json` every 5 s when another process's `pcb login` wrote it. Serve
+  authentication still comes first (no credentials: 401). The root and `/.well-known/caldav` call no service and
+  answer 207 or 308; the principal answers 207 too, but a PROPFIND naming `calendar-user-address-set` calls the
+  service's `Addresses` (which may load the account's keys): while waiting it answers `ErrWaitingForLogin` and that
+  property is a 404 in its propstat, never a failed request. A GET on a collection is 405, as when serving. A login
+  is noticed at once when it completes in the daemon, and by reading `state.json` every 5 s when another process's
+  `pcb login` wrote it. Serve
   goes back to waiting only for a stop a login fixes (not logged in, session ended or revoked, needs login or CAPTCHA,
   secrets rolled back); any other stop needing a person (a damaged cache, a config error) ends `pcb serve` with exit 10,
   and the units carry `RestartPreventExitStatus=10`. Until the first successful pass after a cache opens, an unknown
@@ -1041,7 +1044,7 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   (M5-P10). A second SIGINT or SIGTERM while stopping exits 20 at once (`a second signal cut the stop of pcb serve`)
   and the units set `TimeoutStopSec=30s` (M5-P22). Without the flag, M3's behaviour stays (exit 10 logged out,
   Proton's code at a session end) [verified: `TestServeWaitsForALogin`, `TestEveryReadAndWriteWaitsForTheLogin`,
-  `TestServeNoticesALoginFromAnotherProcess`, `TestSessionEndWaitsInsteadOfExiting`, `TestLoginFixableStopsWait`,
+  `TestPrincipalAddressSetWhileWaitingForALogin`, `TestServeNoticesALoginFromAnotherProcess`, `TestSessionEndWaitsInsteadOfExiting`, `TestLoginFixableStopsWait`,
   `TestDamagedCacheEndsServeUnderTheFlag`, `TestServeWithoutTheFlagKeepsM3`, `TestLogoutDuringServeClosesTheCacheFirst`,
   `TestWaitingForLoginIs503WithoutAWarning`, `TestServeWaitForLoginAnswers503ThenServes`, `TestSecondSignalForcesExit`].
 - Reads are served from the cache; a read never waits for Proton unless the

@@ -137,7 +137,7 @@ func TestInvitationRowsFacts(t *testing.T) {
 		  "SharedEvents":[{"Type":0},{"Type":2},{"Type":3}],"CalendarEvents":[{"Type":2}],"PersonalEvents":[{"Type":3}]},
 		 {"ID":"e2","UID":"uid-two@example.org","CreateTime":101,"ModifyTime":2001,"IsOrganizer":1,
 		  "SharedKeyPacket":"BBBB","CalendarKeyPacket":"CCCC","AddressKeyPacket":null,"AddressID":null,"RecurrenceID":1700000000,
-		  "Attendees":[],"SharedEvents":[{"Type":2}],"CalendarEvents":[{"Type":2},{"Type":3}],"PersonalEvents":[]},
+		  "Attendees":[],"SharedEvents":[{"Type":2},{"Type":6},{"Type":-1}],"CalendarEvents":[{"Type":2},{"Type":3},{"Type":7}],"PersonalEvents":[]},
 		 {"ID":"old","UID":"uid-old","CreateTime":1,"ModifyTime":5,"Attendees":[],"SharedEvents":[],"CalendarEvents":[]}]}`),
 	}})
 	s := resumed(t, f)
@@ -165,8 +165,16 @@ func TestInvitationRowsFacts(t *testing.T) {
 			t.Errorf("e1 parts[%s] = %d, want %d", k, a.Parts[k], want)
 		}
 	}
-	if b.Parts["calendar_encrypted_signed"] != 1 || b.Parts["personal"] != 0 {
-		t.Errorf("e2 parts = %v", b.Parts)
+	// A Type outside 0-3 counts as unknown, never as a known kind (6&3
+	// would be signed, 7&3 encrypted_signed).
+	for k, want := range map[string]int{"calendar_encrypted_signed": 1, "calendar_signed": 1, "calendar_unknown": 1,
+		"shared_signed": 1, "shared_encrypted": 0, "shared_unknown": 2, "personal": 0} {
+		if b.Parts[k] != want {
+			t.Errorf("e2 parts[%s] = %d, want %d (parts %v)", k, b.Parts[k], want, b.Parts)
+		}
+	}
+	if _, ok := a.Parts["shared_unknown"]; ok {
+		t.Errorf("e1 counts unknown parts: %v", a.Parts)
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{12}$`).MatchString(a.UID) || a.UID == b.UID {
 		t.Errorf("uid hashes = %q, %q, want distinct 12-char hex", a.UID, b.UID)

@@ -246,3 +246,6 @@ func ChooseSealerOn(goos, backend string, kr Keyring) (name, reason string, err 
 
 // ServeGuarded exposes serveGuarded.
 var ServeGuarded = serveGuarded
+
+// EnabledAddresses exposes enabledAddresses.
+var EnabledAddresses = enabledAddresses

@@ -379,6 +379,8 @@ type listIn struct {
 	Calendars []string `json:"calendars,omitempty" jsonschema:"calendar IDs; default every calendar"`
 	Limit     int      `json:"limit,omitempty" jsonschema:"occurrences per page, 1 to 500; 0 or left out: the default, 100"`
 	Cursor    string   `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other arguments"`
+	// Invitations is listIn's own: events_search does not take it.
+	Invitations string `json:"invitations,omitempty" jsonschema:"all: only invitations (events organised by someone else, with attendees); unanswered: only those you have not answered; left out: every event"`
 }
 
 type searchIn struct {
@@ -397,6 +399,23 @@ type occurrenceText struct {
 	Location             string `json:"location,omitempty"`
 	Description          string `json:"description,omitempty" jsonschema:"cut at 4 KiB; event_get gives up to 64 KiB"`
 	DescriptionTruncated bool   `json:"description_truncated,omitempty"`
+	// Invitation sits here: its organizer is a third party's address.
+	Invitation *invitationView `json:"invitation,omitempty" jsonschema:"set when the event is someone else's invitation"`
+}
+
+// invitationView is service.InvitationInfo as agents read it. Answer is
+// pcb's own value (needs-action, accepted, tentative or declined, the
+// account's PARTSTAT); Organizer is third-party text.
+type invitationView struct {
+	Organizer string `json:"organizer"`
+	Answer    string `json:"answer" jsonschema:"your own answer: needs-action, accepted, tentative or declined"`
+}
+
+func invitationOf(i *service.InvitationInfo) *invitationView {
+	if i == nil {
+		return nil
+	}
+	return &invitationView{Organizer: i.Organizer, Answer: i.Answer}
 }
 
 type occurrenceView struct {
@@ -433,7 +452,7 @@ func addEventsList(ss *session) {
 	addTool(ss, &sdkmcp.Tool{Name: "events_list", Description: listDescription, Annotations: readOnly("List events")},
 		func(ctx context.Context, in listIn) (eventsOut, string, error) {
 			return ss.listEvents(ctx, listQuery{listIn: in})
-		}, limitBounds)
+		}, limitBounds, invitationsEnum)
 }
 
 func addEventsSearch(ss *session) {
@@ -547,7 +566,7 @@ func (ss *session) listEvents(ctx context.Context, q listQuery) (eventsOut, stri
 		var p service.OccurrencePage
 		if err == nil {
 			p, err = ag.Occurrences(ctx, service.OccurrencesRequest{Calendars: t.cals, From: sp.from, To: sp.to, Loc: sp.loc,
-				Text: q.text, Limit: limit, Cursor: cur})
+				Text: q.text, Invitations: q.Invitations, Limit: limit, Cursor: cur})
 		}
 		if err != nil {
 			f.add(t, err)
@@ -644,7 +663,8 @@ func (ss *session) occurrenceView(a service.AccountInfo, o service.AgendaOccurre
 		ETag:              o.ETag,
 		ExternalOrganizer: o.ExternalOrganizer,
 		ThirdParty:        o.ExternalOrganizer || o.CalendarType != "normal",
-		Untrusted:         occurrenceText{Summary: o.Summary, Location: o.Location, Description: desc, DescriptionTruncated: cut},
+		Untrusted: occurrenceText{Summary: o.Summary, Location: o.Location, Description: desc, DescriptionTruncated: cut,
+			Invitation: invitationOf(o.Invitation)},
 	}
 }
 
@@ -674,6 +694,8 @@ type eventText struct {
 	URL                  string       `json:"url,omitempty"`
 	Organizer            *personView  `json:"organizer,omitempty"`
 	Attendees            []personView `json:"attendees,omitempty"`
+	// Invitation: on the event and on each override (which may carry its own answer).
+	Invitation *invitationView `json:"invitation,omitempty" jsonschema:"set when the event is someone else's invitation"`
 }
 
 type componentView struct {
@@ -722,20 +744,25 @@ func addEventGet(ss *session) {
 		out := eventOut{
 			EventID: in.EventID, Account: info.Address, CalendarID: ref.CalendarID, CalendarType: d.CalendarType,
 			ReadOnly: d.ReadOnly || mayWrite(info) != nil, ETag: d.ETag, ExternalOrganizer: external, ThirdParty: external || d.CalendarType != "normal",
-			Event: component(d.Data),
+			Event: component(d.Data, d.Busy(d.Data)),
 		}
+		out.Event.Untrusted.Invitation = invitationOf(d.Invitation)
 		for _, ov := range d.Data.Overrides {
-			out.Overrides = append(out.Overrides, component(ov))
+			c := component(ov, d.Busy(ov))
+			c.Untrusted.Invitation = invitationOf(d.InvitationFor(ov))
+			out.Overrides = append(out.Overrides, c)
 		}
 		return out, fmt.Sprintf("one event, %d overridden occurrences", len(out.Overrides)), nil
 	})
 }
 
-func component(d service.EventData) componentView {
+// component shows d; busy is the account's: neither transparent nor
+// cancelled nor declined by it (service.EventDetail.Busy).
+func component(d service.EventData, busy bool) componentView {
 	desc, cut := cutText(d.Description, eventDescriptionMax)
 	c := componentView{
 		Start: eventTime(d.Start), End: eventTime(d.End), RRule: d.RRule, Status: d.Status, Transp: d.Transp,
-		Busy: d.Transp != "TRANSPARENT" && d.Status != "CANCELLED", UnknownProperties: d.Unknown,
+		Busy: busy, UnknownProperties: d.Unknown,
 		Untrusted: eventText{Summary: d.Summary, Description: desc, DescriptionTruncated: cut, Location: d.Location, URL: d.URL},
 	}
 	if d.RecurrenceID != nil {
