@@ -63,6 +63,8 @@ func (c *calendars) user(username string) *userCalendars {
 type userCalendars struct {
 	list      []*calendarRec
 	defaultID string
+	// autoImport is CalendarUserSettings.AutoImportInvite; nil leaves the key out.
+	autoImport *int
 }
 
 type calendarRec struct {
@@ -195,6 +197,15 @@ func (f *Fake) SetDefaultCalendar(username, id string) {
 	f.cal.mu.Lock()
 	defer f.cal.mu.Unlock()
 	f.cal.user(username).defaultID = id
+}
+
+// SetAutoImportInvite sets the "add invitations to the calendar" setting
+// (CalendarUserSettings.AutoImportInvite, 0 or 1) the fake's user serves; nil
+// leaves the key out, as an account that never set it.
+func (f *Fake) SetAutoImportInvite(v *int) {
+	f.cal.mu.Lock()
+	defer f.cal.mu.Unlock()
+	f.cal.user(f.Username).autoImport = v
 }
 
 // RotateCalendarKey adds a new calendar key, locked with the calendar's
@@ -368,7 +379,11 @@ func (f *Fake) serveCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case path == "/settings/calendar":
-		writeJSON(w, http.StatusOK, map[string]any{"Code": 1000, "CalendarUserSettings": map[string]any{"DefaultCalendarID": u.defaultID}})
+		set := map[string]any{"DefaultCalendarID": u.defaultID}
+		if u.autoImport != nil {
+			set["AutoImportInvite"] = *u.autoImport
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"Code": 1000, "CalendarUserSettings": set})
 	case path == "/calendar/v1":
 		cals := make([]any, 0, len(u.list))
 		for _, rec := range u.list {

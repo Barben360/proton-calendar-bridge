@@ -854,3 +854,36 @@ func TestOnlySelectingCommandsTakeAccount(t *testing.T) {
 		}
 	}
 }
+
+// pcb account list --json carries what Proton does with invitations, from
+// the daemon's health: true or false when known, null when not.
+func TestAccountListJSONProtonAddsInvitations(t *testing.T) {
+	t.Parallel()
+	yes := true
+	for _, tc := range []struct {
+		name   string
+		health service.Health
+		want   string
+	}{
+		{"known", service.Health{Serve: service.ServeServing, ProtonAddsInvitations: &yes}, "true"},
+		{"unknown", service.Health{Serve: service.ServeServing}, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, nil)
+			startDaemon(t, r, newStubHub(&daemonAPI{status: service.Status{Phase: "ready"}, health: tc.health}), nil)
+			r.want(exitcode.OK, "account", "list", "--json")
+			var data struct {
+				Accounts []map[string]json.RawMessage `json:"accounts"`
+			}
+			mustUnmarshal(t, r.envelope().Data, &data)
+			if len(data.Accounts) != 1 {
+				t.Fatalf("accounts = %s", r.out.String())
+			}
+			got, ok := data.Accounts[0]["proton_adds_invitations"]
+			if !ok || string(got) != tc.want {
+				t.Errorf("proton_adds_invitations = %s (present %v), want %s", got, ok, tc.want)
+			}
+		})
+	}
+}

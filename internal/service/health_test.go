@@ -471,3 +471,37 @@ func TestHealthClearsAFailedPass(t *testing.T) {
 		t.Errorf("after a failed pass: Pass %+v, LastPass %+v; want no running pass, the failure recorded", h.Pass, h.LastPass)
 	}
 }
+
+// The "add invitations to the calendar" setting is read with the first key
+// load and at each settings refresh; a failed read keeps the last value.
+func TestHealthCarriesProtonAddsInvitations(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.f.AddCalendar(e.f.Username, protontest.Calendar{Name: "Work"})
+	e.f.SetAutoImportInvite(ptr(0))
+	e.signIn(t)
+	s := e.serve(t)
+	s.next(t, true)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || *got {
+		t.Fatalf("after the first pass: %v, want false", got)
+	}
+	e.f.SetAutoImportInvite(ptr(1))
+	e.clk.advance(10*time.Minute + time.Second)
+	s.next(t, false)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || !*got {
+		t.Fatalf("after the refresh: %v, want true", got)
+	}
+	e.f.SetAutoImportInvite(ptr(0))
+	e.f.FailNext(http.MethodGet, "/settings/calendar", http.StatusBadRequest, 2000, 0)
+	e.clk.advance(10*time.Minute + time.Second)
+	s.next(t, false)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || !*got {
+		t.Errorf("after a failed read: %v, want the last value (true)", got)
+	}
+	e.clk.advance(10*time.Minute + time.Second)
+	s.next(t, false)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || *got {
+		t.Errorf("after the next read: %v, want false", got)
+	}
+	s.stop(t)
+}
