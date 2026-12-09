@@ -132,7 +132,8 @@ type Fake struct {
 	refreshes []string                // every refresh token handed out, in order
 	relockers map[string]*relocker    // username → its user keys' relocker (TwoPassword)
 
-	cal calendars
+	cal  calendars
+	mail mailState // under mu
 }
 
 type call struct{ method, path string }
@@ -639,6 +640,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		WriteChallenge(w, f.captchaToken(user), f.o.CaptchaMethods)
 	case strings.HasPrefix(r.URL.Path, "/calendar/") || route == "GET /settings/calendar":
 		f.serveCalendar(w, r)
+	case strings.HasPrefix(r.URL.Path, "/mail/") || route == "GET /core/v4/keys":
+		f.serveMail(w, r)
 	case route == "POST /auth/v4/2fa":
 		f.twoFA(w, r)
 	case route == "PUT /core/v4/users/unlock":
@@ -831,7 +834,7 @@ func (f *Fake) backendCall(method, path string, hdr http.Header, body, out any) 
 		}
 		rd = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), method, f.backend.GetHostURL()+path, rd)
+	req, err := http.NewRequestWithContext(context.Background(), method, f.backend.GetHostURL()+path, rd) //nolint:gosec // G704: the fake's own loopback backend; a path from a request only names a message on it
 	if err != nil {
 		return 0, err
 	}
@@ -840,7 +843,7 @@ func (f *Fake) backendCall(method, path string, hdr http.Header, body, out any) 
 	}
 	req.Header.Set("x-pm-appversion", appVersion)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := f.http.Do(req)
+	resp, err := f.http.Do(req) //nolint:gosec // G704: as above, the loopback backend
 	if err != nil {
 		return 0, err
 	}
@@ -858,6 +861,9 @@ func (f *Fake) backendCall(method, path string, hdr http.Header, body, out any) 
 // where the backend answers a bare status.
 func (f *Fake) fixResponse(resp *http.Response) error {
 	route := resp.Request.Method + " " + resp.Request.URL.Path
+	if done, err := fixMailResponse(resp); done {
+		return err
+	}
 	switch {
 	case resp.StatusCode == http.StatusOK:
 		data, err := io.ReadAll(resp.Body)

@@ -1,0 +1,58 @@
+# E21 — Answer transport (live)
+
+Phase 2a of the invitations design (`spec/designs/2026-12-09-invitations-design.md`, §5 step 7 and §6.4; plan `spec/plans/2026-12-09-invitations-phase2.md`, Task 2 step 6; issue https://github.com/Barben360/proton-calendar-bridge/issues/119). Decides the transport of pcb's REPLY emails (Task 4).
+
+## Question
+
+When pcb answers an invitation for the account, in the design's order (the upgrade of an auto-added row, the REPLY email, then the attendee status):
+
+- Does a REPLY sent by a draft (`POST /mail/v4/messages`, `POST /mail/v4/attachments` with `invite.ics`, `POST /mail/v4/messages/{id}`) reach the organizer, and does their calendar read it as an answer?
+- Does `POST /mail/v4/messages/send/direct` serve a third-party client (`x-pm-appversion: Other`)?
+- After a draft's send, does `GET /mail/v4/messages/{draftID}` read it sent (flag or Sent label), so that a send that timed out can be resolved (§6.4)?
+- Does the organizer's calendar show the account's status, and does the row read back upgraded and answered?
+
+## Current conclusion
+
+**Not measured yet.** The probe and the fake are built and tested offline; the live run below is the controller's (Task 2 step 6).
+
+## Method
+
+`pcb-lab probe invitation-rsvp --calendar ID --event ID --answer accepted|tentative|declined --transport drafts|direct --yes` resumes the saved session (no login), unlocks the keys in memory with `PCB_LAB_PASSWORD` (as `write-matrix`: the locked scope by an SRP proof on the session when Proton asks for it), then:
+
+1. reads the row and opens its card: the organizer, the account's attendee row (by `X-PM-TOKEN`), the event;
+2. on an auto-added row (an `AddressKeyPacket`), `PUT …/events/{id}/upgrade` with the shared key re-wrapped to the calendar key; any other row: skipped;
+3. looks up the organizer's keys (`GET /core/v4/keys?Email=`: internal, PGP/MIME with a published key, else clear) and sends the REPLY (`internal/proton/mail`): a text body and `invite.ics` (`text/calendar; method=REPLY; charset=utf-8`), by a draft or by `send/direct`; for a draft, reads its state right after (`draft_state_after`);
+4. only once the REPLY left, `PUT …/events/{id}/attendees/{attendeeID}` with `{Status, UpdateTime}`;
+5. reads the row back (`row_after`: key packets, attendee statuses).
+
+It prints each step's HTTP status and Proton code. `--record-dir` keeps one file per step with the status, the code, the scheme, the transport and the row's facts: no address, subject, calendar, event, attendee or message ID.
+
+Tested offline against the fake (`internal/proton/protontest/mail.go`): `internal/proton/mail/calls_test.go`, `internal/lab/probe/rsvp_test.go`, `cmd/pcb-lab/main_test.go`.
+
+Shapes the fake assumes, which this run confirms or corrects:
+
+- `GET /mail/v4/settings` answers 403/9101 when the session may not use mail.
+- `GET /core/v4/keys` for an external address with a published key answers `RecipientType` 2 with the key in `Keys`.
+- A draft is `{Message: {Subject, Sender, ToList, CCList, BCCList, Body, MIMEType: text/plain}}`, without `ParentID` or `Action`.
+- `send/direct` takes `{Message, AttachmentKeys, AutoSaveContacts: 0, Packages}`: `Message` is a draft template plus `Attachments [{Filename, MIMEType, Contents, KeyPackets, Signature}]` (base64), `AttachmentKeys` their session keys `[{Key, Algorithm}]` in that order, and a package names the attachment by its index (`"0"`) where a draft's names it by ID.
+- A second send of a draft already sent is refused (422).
+- `GET /mail/v4/messages/{id}` of a deleted message answers 422/2501 (or 404).
+- A clear REPLY is sent unsigned.
+
+## Results
+
+None yet.
+
+## Pending live run (Task 2 step 6, controller)
+
+On the test account only, no new login (the existing `pcb-lab` session is resumed), through `scripts/live/run.sh` (`live --lab …`). The shape:
+
+```
+pcb-lab probe invitation-rsvp --state-dir @LAB@ --calendar <cal> --event <row> --answer accepted --transport drafts --yes --json
+pcb-lab probe invitation-rsvp --state-dir @LAB@ --calendar <cal> --event <row> --answer tentative --transport direct --yes --json
+```
+
+1. The external organizer (Gmail) sends two invitations to the test account. The probe answers the first with `--transport drafts`, the second with `--transport direct`. Read in the organizer's mailbox whether each REPLY arrived and renders as an answer, and in the organizer's calendar whether the test account's status shows.
+2. A Proton organizer's invitation (the author sends it): the probe answers its auto-added row, so that the upgrade is exercised.
+
+Record for each: the answer, `upgrade`, `reply` (scheme, status, code), `draft_state_after`, `attendee_put`, `row_after`, whether the REPLY arrived and is read as an answer, and whether `send/direct` serves a third-party client. No address and no ID.

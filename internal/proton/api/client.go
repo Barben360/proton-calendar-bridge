@@ -9,9 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -171,6 +175,60 @@ func (c *Client) PutOnce(ctx context.Context, path string, body, out any) error 
 	return c.do(ctx, http.MethodPut, path, nil, body, out, true)
 }
 
+// PostOnce sends a POST with a JSON body that must never be sent twice (a
+// draft, an email): PutOnce's policy for a POST. A 429 and a 5xx are
+// returned at once; a 401 refreshes and re-sends exactly once (ruling
+// M4-R23); errors from before anything could have reached Proton satisfy
+// errors.Is(err, ErrNotSent).
+func (c *Client) PostOnce(ctx context.Context, path string, body, out any) error {
+	return c.do(ctx, http.MethodPost, path, nil, body, out, true)
+}
+
+// FilePart is one file of a multipart POST: its form field, file name,
+// content type (default application/octet-stream) and bytes.
+type FilePart struct {
+	Field, Name, ContentType string
+	Data                     []byte
+}
+
+// PostMultipartOnce sends one multipart/form-data POST of fields (in key
+// order) then files (in order), with PostOnce's policy. Nothing of the
+// form appears in an error.
+func (c *Client) PostMultipartOnce(ctx context.Context, path string, fields map[string]string, files []FilePart, out any) error {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	names := make([]string, 0, len(fields))
+	for k := range fields {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		if err := w.WriteField(k, fields[k]); err != nil {
+			return notSent(fmt.Errorf("POST %s: encode form", path))
+		}
+	}
+	for _, f := range files {
+		ct := f.ContentType
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		h := textproto.MIMEHeader{}
+		h.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": f.Field, "filename": f.Name}))
+		h.Set("Content-Type", ct)
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return notSent(fmt.Errorf("POST %s: encode form", path))
+		}
+		if _, err := part.Write(f.Data); err != nil {
+			return notSent(fmt.Errorf("POST %s: encode form", path))
+		}
+	}
+	if err := w.Close(); err != nil {
+		return notSent(fmt.Errorf("POST %s: encode form", path))
+	}
+	return c.doRaw(ctx, http.MethodPost, path, nil, buf.Bytes(), w.FormDataContentType(), out, true)
+}
+
 // Delete sends a DELETE.
 func (c *Client) Delete(ctx context.Context, path string, out any) error {
 	return c.Do(ctx, http.MethodDelete, path, nil, nil, out)
@@ -193,16 +251,21 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 }
 
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any, once bool) error {
-	target, err := c.target(path, query)
-	if err != nil {
-		return notSent(fmt.Errorf("%s %s: %w", method, path, err))
-	}
 	var payload []byte
 	if body != nil {
 		var err error
 		if payload, err = json.Marshal(body); err != nil {
 			return notSent(fmt.Errorf("%s %s: encode body: %w", method, path, err))
 		}
+	}
+	return c.doRaw(ctx, method, path, query, payload, "application/json", out, once)
+}
+
+// doRaw is do with an encoded payload (nil: no body) of content type ctype.
+func (c *Client) doRaw(ctx context.Context, method, path string, query url.Values, payload []byte, ctype string, out any, once bool) error {
+	target, err := c.target(path, query)
+	if err != nil {
+		return notSent(fmt.Errorf("%s %s: %w", method, path, err))
 	}
 	where := method + " " + path
 	var refreshed bool
@@ -218,7 +281,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		if c.failed.Swap(false) {
 			c.dropIdle()
 		}
-		status, hdr, data, err := c.send(ctx, method, target, payload, sent)
+		status, hdr, data, err := c.send(ctx, method, target, payload, ctype, sent)
 		if err != nil {
 			c.failed.Store(true) // the next send drops the idle connections
 			if ctx.Err() != nil {
@@ -329,7 +392,7 @@ func (c *Client) refresh(ctx context.Context, stale Tokens) error {
 
 // send makes one HTTP round trip. Transport errors are reduced to their
 // cause: *url.Error would echo the full URL, query included.
-func (c *Client) send(ctx context.Context, method, target string, payload []byte, t Tokens) (int, http.Header, []byte, error) {
+func (c *Client) send(ctx context.Context, method, target string, payload []byte, ctype string, t Tokens) (int, http.Header, []byte, error) {
 	var rd io.Reader
 	if payload != nil {
 		rd = bytes.NewReader(payload)
@@ -344,7 +407,7 @@ func (c *Client) send(ctx context.Context, method, target string, payload []byte
 	req.Header.Set("User-Agent", c.o.UserAgent)
 	req.Header.Set("Accept", "application/vnd.protonmail.v1+json")
 	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", ctype)
 	}
 	resp, err := c.o.HTTP.Do(req)
 	if err != nil {
