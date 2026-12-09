@@ -268,6 +268,47 @@ func (l *Local) loadKeys(ctx context.Context, c *api.Client, acc store.Account, 
 	return nil
 }
 
+// ensureAccountKeys is the trigger of a read that needs the account's keys:
+// it reads the cached calendars and loads the keys (ensureKeys) of the synced
+// ones, or of none when the cache holds no synced calendar (the account's
+// own keys are still loaded). It returns the cached calendars. With
+// needCals, a cache without any calendar is a MustAct (notSynced) and
+// Proton is not called.
+func (l *Local) ensureAccountKeys(ctx context.Context, needCals bool) ([]cache.Calendar, error) {
+	if l.closed.Load() {
+		return nil, errClosed()
+	}
+	var known []cache.Calendar
+	ids := map[string]calendar.Type{}
+	db, release, err := l.readCacheFor(true)
+	if err != nil {
+		return nil, err
+	}
+	if db != nil {
+		cals, err := db.Calendars(ctx)
+		if err != nil {
+			release()
+			return nil, l.fail(cacheError(err))
+		}
+		known = cals
+		for _, c := range cals {
+			if !c.SyncedAt.IsZero() {
+				ids[c.ID] = calendar.ParseType(c.Type)
+			}
+		}
+	}
+	release()
+	if needCals && len(known) == 0 {
+		return nil, l.notSynced()
+	}
+	if len(ids) > 0 || !needCals {
+		if err := l.ensureKeys(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
+	return known, nil
+}
+
 // Collections implements API: every calendar of the cache, a synced one
 // with its CTag and sync token, one not synced yet as Pending (ruling
 // M3-R25). It may call Proton (ruling M3-R14): the CTag holds the calendar
@@ -279,31 +320,9 @@ func (l *Local) Collections(ctx context.Context) ([]Collection, error) {
 	if l.closed.Load() {
 		return nil, errClosed()
 	}
-	var known []cache.Calendar
-	ids := map[string]calendar.Type{}
-	err := l.withCache(func(db *cache.Cache) error {
-		cals, err := db.Calendars(ctx)
-		if err != nil {
-			return l.fail(cacheError(err))
-		}
-		known = cals
-		for _, c := range cals {
-			if !c.SyncedAt.IsZero() {
-				ids[c.ID] = calendar.ParseType(c.Type)
-			}
-		}
-		return nil
-	})
+	known, err := l.ensureAccountKeys(ctx, true)
 	if err != nil {
 		return nil, err
-	}
-	if len(known) == 0 {
-		return nil, l.notSynced()
-	}
-	if len(ids) > 0 {
-		if err := l.ensureKeys(ctx, ids); err != nil {
-			return nil, err
-		}
 	}
 	out := make([]Collection, 0, len(known))
 	err = l.withCache(func(db *cache.Cache) error {

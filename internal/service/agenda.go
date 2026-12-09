@@ -505,18 +505,17 @@ func (l *Local) candidates(ctx context.Context, calendars []string, q agendaQuer
 }
 
 // Addresses is the account's enabled addresses, by Order (the primary
-// first), from the unlocked keys; ErrWaitingForLogin before they load.
+// first), from the unlocked keys. It loads the account's keys when they are
+// not loaded yet, as a calendar read does (ensureAccountKeys), even while no
+// calendar has synced.
 func (l *Local) Addresses(ctx context.Context) ([]string, error) {
-	if l.closed.Load() {
-		return nil, errClosed()
-	}
-	if err := l.waitingErr(); err != nil {
+	if _, err := l.ensureAccountKeys(ctx, false); err != nil {
 		return nil, err
 	}
 	l.r.kmu.RLock()
 	defer l.r.kmu.RUnlock()
 	if l.r.ks == nil {
-		return nil, &exitcode.Error{Code: exitcode.Blocked, Err: ErrWaitingForLogin, Hint: "run pcb login"}
+		return nil, errKeysDropped()
 	}
 	return enabledAddresses(l.r.ks.u.Addresses), nil
 }

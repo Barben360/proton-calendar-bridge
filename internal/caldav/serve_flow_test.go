@@ -3,6 +3,7 @@ package caldav_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -118,5 +119,27 @@ func TestServeFlowOnItsOwnHandle(t *testing.T) {
 	again, gone := listed(t, r.syncReport(t, cal, *delta.token))
 	if len(again) != 0 || len(gone) != 0 {
 		t.Errorf("the next delta lists %v, deleted %v; want nothing", again, gone)
+	}
+}
+
+// Thunderbird's first request: the principal's calendar-user-address-set,
+// before any calendar read and with nothing synced. The real service loads
+// the account's keys for it, and the hrefs come in Proton's order.
+func TestPrincipalAddressSetIsServedBeforeAnyCalendarRead(t *testing.T) {
+	t.Parallel()
+	r := newUnsyncedRig(t, func(f *protontest.Fake) {
+		f.AddAddress(f.Username, "alias@example.org")
+		f.SetAddressOrder(f.Username, "alias@example.org")
+	})
+	ask := `<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-user-address-set/></D:prop></D:propfind>`
+	rec := r.do("PROPFIND", principal, ask, "Depth", "0")
+	set := parseMS(t, rec).get(t, principal).prop(t, nsC, "calendar-user-address-set")
+	var got []string
+	for _, k := range set.Kids {
+		got = append(got, strings.TrimSpace(k.Text))
+	}
+	want := []string{"mailto:alias@example.org", "mailto:pcbfake@proton.local", "mailto:second-pcbfake@proton.local"}
+	if !slices.Equal(got, want) {
+		t.Errorf("hrefs = %v, want %v\n%s", got, want, rec.Body)
 	}
 }

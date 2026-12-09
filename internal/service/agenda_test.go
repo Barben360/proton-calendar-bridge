@@ -944,21 +944,18 @@ func TestEnabledAddressesByOrderWithoutDisabled(t *testing.T) {
 	}
 }
 
-// Local.Addresses answers from the unlocked keys, by Order and not by
-// creation; ErrWaitingForLogin before they load.
-func TestAddressesFollowOrderAfterTheKeysLoad(t *testing.T) {
+// Local.Addresses loads the keys itself: on a fresh Serve, before any
+// calendar read, it answers by Order and not by creation.
+func TestAddressesLoadTheKeysAndFollowOrder(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
 		f.AddAddress(f.Username, "alias@example.org")
 		f.AddAddress(f.Username, "second@example.org")
 		f.SetAddressOrder(f.Username, "second@example.org", "alias@example.org")
 	})
-	if _, err := r.svc.Addresses(t.Context()); !errors.Is(err, service.ErrWaitingForLogin) {
-		t.Errorf("Addresses before the keys load = %v, want ErrWaitingForLogin", err)
-	}
 	r.start(t)
-	if _, _, err := r.svc.Objects(t.Context(), r.cal); err != nil { // a read loads the keys
-		t.Fatal(err)
+	if r.svc.HasKeys() {
+		t.Fatal("keys already loaded: the test would not exercise the load")
 	}
 	got, err := r.svc.Addresses(t.Context())
 	if err != nil {
@@ -966,6 +963,24 @@ func TestAddressesFollowOrderAfterTheKeysLoad(t *testing.T) {
 	}
 	if want := []string{"second@example.org", "alias@example.org",
 		"pcbfake@proton.local", "second-pcbfake@proton.local"}; !slices.Equal(got, want) {
+		t.Errorf("Addresses = %v, want %v", got, want)
+	}
+}
+
+// With no calendar synced (logged in, never synced: no cache) the addresses
+// still load; logged out they are an error, not an empty list.
+func TestAddressesWithoutAnySyncedCalendar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	if _, err := e.svc.Addresses(t.Context()); err == nil {
+		t.Error("Addresses logged out = nil error, want one")
+	}
+	e.signIn(t)
+	got, err := e.svc.Addresses(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"pcbfake@proton.local", "second-pcbfake@proton.local"}; !slices.Equal(got, want) {
 		t.Errorf("Addresses = %v, want %v", got, want)
 	}
 }
