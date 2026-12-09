@@ -222,7 +222,11 @@ func factsOf(raw json.RawMessage) (RowFacts, int64, error) {
 	}
 	kind := func(prefix string, parts []struct{ Type int }) {
 		for _, p := range parts { // Type: 0 clear, 1 encrypted, 2 signed, 3 encrypted and signed
-			f.Parts[prefix+"_"+partKinds[p.Type&3]]++
+			if p.Type < 0 || p.Type >= len(partKinds) {
+				f.Parts[prefix+"_unknown"]++ // never folded into a known kind
+				continue
+			}
+			f.Parts[prefix+"_"+partKinds[p.Type]]++
 		}
 	}
 	kind("shared", w.SharedEvents)
