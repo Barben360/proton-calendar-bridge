@@ -1,7 +1,11 @@
 package protontest
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -329,6 +333,8 @@ func (f *Fake) serveEvents(w http.ResponseWriter, r *http.Request, u *userCalend
 	switch {
 	case r.Method == http.MethodPut && len(segs) == 3 && segs[1] == "events" && segs[2] == "sync":
 		f.serveSync(w, r, cal)
+	case r.Method == http.MethodPut && len(segs) == 4 && segs[1] == "events" && segs[3] == "personal":
+		f.servePersonal(w, r, cal, s, segs[2])
 	case r.Method != http.MethodGet:
 		reply(w, http.StatusBadRequest, 2000, "fake: route not implemented")
 	case len(segs) == 2 && segs[1] == "events":
@@ -500,4 +506,99 @@ func (f *Fake) rowJSON(cal *calendarRec, r *eventRec) (map[string]any, bool) {
 		row[k] = v
 	}
 	return row, true
+}
+
+// PersonalCall is one request PUT …/events/{id}/personal received: its
+// body's top-level fields, raw (absent and null stay apart).
+type PersonalCall struct {
+	CalendarID, EventID string
+	Body                map[string]json.RawMessage // nil when the body was not a JSON object
+}
+
+// PersonalCalls returns every request the personal endpoint received, in
+// order: a copy the caller may change.
+func (f *Fake) PersonalCalls() []PersonalCall {
+	f.cal.mu.Lock()
+	defer f.cal.mu.Unlock()
+	out := make([]PersonalCall, len(f.cal.personal))
+	for i, c := range f.cal.personal {
+		out[i] = PersonalCall{CalendarID: c.CalendarID, EventID: c.EventID, Body: maps.Clone(c.Body)}
+	}
+	return out
+}
+
+// servePersonal answers PUT /calendar/v1/{cal}/events/{id}/personal, the
+// member's own data of a row (research 2026-12-08, Proton's web app: alarms
+// on an invitation): {"Notifications": [...] or null, "Color": null or a
+// palette colour}. It stores them on the row, moves ModifyTime (not
+// LastEditTime: the card is untouched) and records an update in the feed.
+// Assumptions (not measured live; E20 step 10, HUMAN-CHECKS 15.7): a field outside the two is
+// refused (2001), as the sync endpoint's; Notifications must be present;
+// null means the calendar's defaults, as on the row. Caller holds f.cal.mu.
+func (f *Fake) servePersonal(w http.ResponseWriter, r *http.Request, cal *calendarRec, s *eventState, id string) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		reply(w, http.StatusBadRequest, codeInvalid, "fake: cannot read the body")
+		return
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(body, &fields) // not an object: nil, refused below
+	f.cal.personal = append(f.cal.personal, PersonalCall{CalendarID: cal.id, EventID: id, Body: fields})
+	var req struct {
+		Notifications json.RawMessage
+		Color         *string
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || fields == nil {
+		reply(w, http.StatusBadRequest, codeInvalid, "fake: the personal body does not decode")
+		return
+	}
+	if _, ok := fields["Notifications"]; !ok {
+		reply(w, http.StatusBadRequest, codeInvalid, "fake: Notifications is required")
+		return
+	}
+	var list []Notification
+	if string(bytes.TrimSpace(req.Notifications)) != "null" {
+		if err := json.Unmarshal(req.Notifications, &list); err != nil {
+			reply(w, http.StatusBadRequest, codeInvalid, "fake: Notifications must be a list or null")
+			return
+		}
+		if list == nil {
+			list = []Notification{}
+		}
+		for _, n := range list {
+			if (n.Type != 0 && n.Type != 1) || n.Trigger == "" {
+				reply(w, http.StatusUnprocessableEntity, codeInvalid, "fake: a notification needs Type 0 or 1 and a Trigger")
+				return
+			}
+		}
+	}
+	if req.Color != nil && !slices.Contains(palette, *req.Color) {
+		reply(w, http.StatusUnprocessableEntity, codeNotAllowed, "fake: a colour off the palette")
+		return
+	}
+	if !cal.writable() {
+		// Assumption, as the sync endpoint's: HTTP and code 403 are the fake's.
+		reply(w, http.StatusForbidden, http.StatusForbidden, "fake: our member cannot write to this calendar")
+		return
+	}
+	i := s.find(id)
+	if i < 0 {
+		reply(w, http.StatusUnprocessableEntity, codeGone, "Event does not exist")
+		return
+	}
+	row := s.rows[i]
+	row.cols.Notifications = list
+	if req.Color != nil {
+		row.cols.Color = *req.Color
+	}
+	row.modify = f.tick()
+	s.record(id, actionUpdate)
+	out, ok := f.rowJSON(cal, row)
+	if !ok {
+		reply(w, http.StatusInternalServerError, 0, "fake: cannot build the event parts")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"Code": codeOK, "Event": out})
 }

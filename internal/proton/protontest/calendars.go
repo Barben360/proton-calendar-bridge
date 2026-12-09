@@ -50,6 +50,7 @@ type calendars struct {
 	onList   func(calID string, page int) // OnListPage, nil: none
 	noTotal  bool                         // ListWithoutTotal
 	syncs    []syncRecord                 // every sync request, in order (SyncCalls)
+	personal []PersonalCall               // every personal request, in order (PersonalCalls)
 }
 
 // user returns username's state, creating it. Caller holds mu.
