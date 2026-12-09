@@ -2,11 +2,11 @@
 
 How to use `pcb-ui`, the desktop app for Linux and Windows: the tray icon, the window, adding an account, starting at login, its logs, and removing it.
 
-An account, with its adapters, the CalDAV connection to copy into Thunderbird, and its calendars:
+An account, with its adapters, Proton's invitation setting, the CalDAV connection to copy into Thunderbird, and its calendars:
 
 <p align="center">
-<img alt="pcb-ui showing an account: its adapters, its CalDAV connection and its calendars" src="assets/ui/account-light.png#gh-light-mode-only" width="720">
-<img alt="pcb-ui showing an account: its adapters, its CalDAV connection and its calendars" src="assets/ui/account-dark.png#gh-dark-mode-only" width="720">
+<img alt="pcb-ui showing an account: its adapters, Proton's invitation setting, its CalDAV connection and its calendars" src="assets/ui/account-light.png#gh-light-mode-only" width="720">
+<img alt="pcb-ui showing an account: its adapters, Proton's invitation setting, its CalDAV connection and its calendars" src="assets/ui/account-dark.png#gh-dark-mode-only" width="720">
 </p>
 
 A long sync, such as the daily full listing after the computer was off: a bar and what the pass does, under the account's name:
@@ -51,7 +51,7 @@ After `make install-ui` it is also in your applications menu. On Windows the ins
 |---|---|
 | Tray icon | Three states: ok, syncing, needs attention. Its menu has Quit. |
 | Sync progress | A pass that runs longer than 2 s shows under the account's name and alerts: a bar and what the pass does, for example `Full sync (last one 32 h ago) · Personal (1/4) · 412 of 1030 events · 1 min 12 s`. The bar fills as the events of the full listings come in. It moves back and forth instead when there is nothing to measure: a calendar never synced is still to be listed, or the pass only checks for changes. A pass that lists calendars shows the account as `syncing…` in the list and the tray; one that only checks for changes does not. Each calendar is listed in full again once a day, so the first pass after the computer was off for more than a day takes a while. |
-| Window | Your Proton accounts. Per account: the CalDAV switch, the MCP selector (Off, Read-only or Read-write: what AI agents may do with the account, with the Claude Code command to copy under it), its calendars (each with a dot of its Proton colour, and a `read-only` tag when pcb cannot write to it: hover the info icon next to the tag for the reason), and the connection to copy into Thunderbird (URL and username, each with Copy, and the password hidden behind Show and Copy). |
+| Window | Your Proton accounts. Per account: the CalDAV switch, the MCP selector (Off, Read-only or Read-write: what AI agents may do with the account, with the Claude Code command to copy under it), Proton's own "add invitations to the calendar" setting, shown read only (`On (Proton)`, `Off (Proton)` or `Unknown` until a sync reads it; pcb never changes it: it is set in Proton Mail's settings), its calendars (each with a dot of its Proton colour, and a `read-only` tag when pcb cannot write to it: hover the info icon next to the tag for the reason), and the connection to copy into Thunderbird (URL and username, each with Copy, and the password hidden behind Show and Copy). |
 | Add-account wizard | Password, 2FA code, mailbox password, CAPTCHA. |
 | Notifications | A desktop notification when an account needs you, and one when a newer release is out. |
 | Update available | A panel at the top of the window when a newer stable release exists: "Open release page", "Copy update command" (the `install.sh` line, with the flags of this install), and "Later", which hides it for 48 hours. It comes back after, for the same version too: a fix only protects those who install it. The tray menu shows "Update available: vX.Y.Z" above "Open pcb" as long as one exists. The tray icon does not change. ([security](security.md#the-update-check)) |

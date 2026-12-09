@@ -115,6 +115,9 @@ type accountPane struct {
 	agentRow           *fyne.Container // the agent command and the mode's hint, hidden when MCP is off
 	agentCopy          *widget.Button
 	agentHint          *widget.Label
+	invites            *fyne.Container // Proton's own invitation setting, read only
+	invState           *fyne.Container // holds the badge of the setting's state
+	invHint            *widget.Label
 	conn               *fyne.Container
 	url, user, fp      *textLine
 	urlCopy, userCopy  *widget.Button // the URL's and the username's Copy (F6)
@@ -199,6 +202,14 @@ func newAccountPane(w *Window) *accountPane {
 		divided(groupRow(adapterKey("MCP", "AI agents"), 0, nil, vcenter(p.mcp))),
 		p.agentRow,
 	)
+	p.invState = container.NewStack()
+	p.invHint = wrapped("")
+	p.invHint.Importance = widget.LowImportance
+	p.invHint.SizeName = theme.SizeNameCaptionText
+	p.invites = group("INVITATIONS",
+		groupRow(key("Proton adds invitations to your calendar"), 0, nil, vcenter(p.invState)),
+		pad(0, 6, 4, 8, p.invHint),
+	)
 	p.fpRow = divided(groupRow(key("Fingerprint"), keyWidth, p.fp))
 	p.conn = group("CALDAV CONNECTION",
 		groupRow(key("Server"), keyWidth, p.url, p.urlCopy),
@@ -208,7 +219,7 @@ func newAccountPane(w *Window) *accountPane {
 		divided(pad(2, 2, 4, 4, p.newPw)),
 	)
 	p.calGroup = group("CALENDARS", p.calendars)
-	body := vbox(18, header, p.b.label, p.alertBox, p.progress, adapters, p.conn, p.calGroup)
+	body := vbox(18, header, p.b.label, p.alertBox, p.progress, adapters, p.invites, p.conn, p.calGroup)
 	p.root = container.NewStack(container.NewVScroll(pad(4, 24, 28, 28, body)))
 	return p
 }
@@ -244,6 +255,7 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	p.url.SetText(av.URL)
 	p.user.SetText(av.Username)
 	p.fp.SetText(av.Fingerprint)
+	p.showInvitations(av)
 	if av.CalDAV {
 		p.conn.Show()
 	} else {
@@ -271,6 +283,32 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	// or hidden), an open reason stays under its icon.
 	p.root.Refresh()
 	p.w.tips.follow()
+}
+
+// invitationTexts are the badge and the sentence of Proton's setting: on,
+// off, or unknown (nil).
+func invitationTexts(on *bool) (badgeText, hint string) {
+	switch {
+	case on == nil:
+		return "Unknown", "Proton's own setting, read at the next sync."
+	case *on:
+		return "On (Proton)", "Proton's own setting: invitations and their updates reach your calendar without you opening the email. Change it in Proton Mail's settings."
+	default:
+		return "Off (Proton)", "Invitations reach your calendar only once you answer them in Proton Mail."
+	}
+}
+
+// showInvitations draws Proton's setting, shown for a signed-in account.
+func (p *accountPane) showInvitations(av ui.AccountView) {
+	b, hint := invitationTexts(av.ProtonAddsInvitations)
+	p.invState.Objects = []fyne.CanvasObject{badge(b)}
+	p.invState.Refresh()
+	p.invHint.SetText(hint)
+	if av.SignedIn {
+		p.invites.Show()
+	} else {
+		p.invites.Hide()
+	}
 }
 
 // showProgress draws the running pass pv, or hides the progress (nil): a

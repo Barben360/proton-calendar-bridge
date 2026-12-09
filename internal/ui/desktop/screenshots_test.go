@@ -43,7 +43,7 @@ func screenshotView() ui.View {
 		Accounts: []ui.AccountView{
 			{
 				ID: "1a2b3c4d", Address: "alice@proton.me", Short: "synced 1 min ago", Dot: ui.TrayOK,
-				SignedIn: true, CalDAV: true, MCP: true, MCPMode: service.MCPReadWrite, LastSync: &synced,
+				SignedIn: true, CalDAV: true, MCP: true, MCPMode: service.MCPReadWrite, LastSync: &synced, ProtonAddsInvitations: boolPtr(true),
 				URL: "http://127.0.0.1:1080/dav/1a2b3c4d/", Username: "alice@proton.me",
 				Calendars: []ui.CalendarView{
 					{Name: "Personal", Color: "#3F51B5"},

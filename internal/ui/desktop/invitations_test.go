@@ -1,0 +1,70 @@
+package desktop
+
+import (
+	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/widget"
+
+	"github.com/Barben360/proton-calendar-bridge/internal/ui"
+)
+
+func boolPtr(b bool) *bool { return &b }
+
+// The Invitations block shows Proton's own setting, read only: a badge and a
+// sentence per state, and nothing to press (pcb never changes it).
+func TestInvitationsRowStates(t *testing.T) {
+	cases := []struct {
+		name  string
+		set   *bool
+		badge string
+		hint  string
+	}{
+		{"on", boolPtr(true), "On (Proton)", "Proton's own setting: invitations and their updates reach your calendar without you opening the email. Change it in Proton Mail's settings."},
+		{"off", boolPtr(false), "Off (Proton)", "Invitations reach your calendar only once you answer them in Proton Mail."},
+		{"unknown", nil, "Unknown", "Proton's own setting, read at the next sync."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			v := twoAccounts()
+			v.Accounts[0].ProtonAddsInvitations = c.set
+			f.w.Update(v)
+			f.w.Show("")
+			p := f.w.pane
+			if !f.visible(p.invites) {
+				t.Fatal("the Invitations block is not shown for a signed-in account")
+			}
+			var texts []string
+			walk(p.invites, func(o fyne.CanvasObject) {
+				switch v := o.(type) {
+				case *widget.Button, *widget.Check, *toggle, *widget.Select:
+					t.Errorf("the Invitations block holds a control: %T", v)
+				case *textLine:
+					texts = append(texts, v.Text)
+				case *widget.Label:
+					texts = append(texts, v.Text)
+				}
+			})
+			want := []string{"INVITATIONS", "Proton adds invitations to your calendar", c.badge, c.hint}
+			if len(texts) != len(want) {
+				t.Fatalf("block texts = %q, want %q", texts, want)
+			}
+			for i := range want {
+				if texts[i] != want[i] {
+					t.Errorf("text %d = %q, want %q", i, texts[i], want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestInvitationsHiddenWhileNotReady(t *testing.T) {
+	f := newFixture(t)
+	f.w.Update(twoAccounts())
+	f.w.Show("")
+	f.w.pane.setAccount(ui.AccountView{ID: "b2", Address: "bob@example.org", SignedIn: false})
+	if f.visible(f.w.pane.invites) {
+		t.Error("the Invitations block is shown for an account that is not signed in")
+	}
+}
