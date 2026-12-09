@@ -478,9 +478,9 @@ type rig struct {
 	calKey *crypto.KeyRing
 }
 
-func newRig(t *testing.T, o protontest.Options) *rig {
+func newRig(t *testing.T) *rig {
 	t.Helper()
-	f := protontest.New(t, o)
+	f := protontest.New(t, protontest.Options{})
 	c := api.New(f.Session(t, f.Username), api.Options{
 		BaseURL: f.URL, Limiter: rate.NewLimiter(rate.Inf, 1), HTTP: &http.Client{Timeout: 10 * time.Second},
 	})
@@ -544,7 +544,7 @@ func rowField(t *testing.T, r events.Row, name string) string {
 
 func TestSyncAgainstTheFake(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, protontest.Options{})
+	r := newRig(t)
 	sk, err := crypto.GenerateSessionKey()
 	if err != nil {
 		t.Fatal(err)
@@ -618,7 +618,7 @@ func TestSyncAgainstTheFake(t *testing.T) {
 
 func TestSyncMapsTheFakesRefusals(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, protontest.Options{})
+	r := newRig(t)
 	sk, _ := crypto.GenerateSessionKey()
 	// A colour off the palette is 2011.
 	b := r.body(t, "u2@pcb.test", "x", sk, true)

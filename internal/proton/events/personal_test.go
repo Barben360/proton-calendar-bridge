@@ -18,7 +18,7 @@ import (
 // calendar's defaults).
 func TestPutPersonalBody(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, protontest.Options{})
+	r := newRig(t)
 	id := r.f.AddEvent(r.cal, protontest.Event{UID: "p@x", Start: 1, End: 2, AddressKeyPacket: true,
 		Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}}})
 	stored := func() (notifications string, modify int64) {

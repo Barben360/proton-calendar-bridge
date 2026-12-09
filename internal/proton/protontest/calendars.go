@@ -51,6 +51,8 @@ type calendars struct {
 	noTotal  bool                         // ListWithoutTotal
 	syncs    []syncRecord                 // every sync request, in order (SyncCalls)
 	personal []PersonalCall               // every personal request, in order (PersonalCalls)
+	upgrades []UpgradeCall                // every upgrade request, in order (UpgradeCalls)
+	attCalls []AttendeeCall               // every attendees request, in order (AttendeeCalls)
 }
 
 // user returns username's state, creating it. Caller holds mu.
