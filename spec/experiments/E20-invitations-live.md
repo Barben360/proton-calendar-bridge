@@ -25,13 +25,13 @@ When an invitation reaches the test account's inbox, what does Proton's server d
 - **Alarms** written with `PUT …/personal` leave the organizer's parts untouched and are served, but **are lost when the organizer updates the event** (finding F1).
 - pcb rendered every row, both shapes, as invitations: the organizer's role, the account's `PARTSTAT`, `STATUS`, `SEQUENCE`, `RRULE` and exceptions as Proton holds them; no row refused.
 
-Findings, each an issue to open (drafts with the E20 report; not opened yet):
+Findings, each an issue:
 
 | # | Finding | Needs |
 |---|---|---|
-| F1 | An alarm set on an invitation is lost when the organizer updates it (15.7) | the author's decision before `feat/invitations` reaches main |
-| F2 | The scope list read at login has no `mail` while the mail endpoint answers (15.0) | reading the scopes after two-factor, before phase 2 |
-| F3 | The upgrade changes a row's key packets, which pcb's key-packet pin refuses: an alarm edit on a Proton invitation pcb stored before the account answered it in the web app should answer 403 `pcb:untrusted-key` [inferred from `internal/service/write.go`, not exercised live] (15.2.5, 15.6) | a test against the fake, then a fix |
+| F1 (https://github.com/Barben360/proton-calendar-bridge/issues/132) | An alarm set on an invitation is lost when the organizer updates it (15.7) | the author's decision before `feat/invitations` reaches main |
+| F2 (https://github.com/Barben360/proton-calendar-bridge/issues/133) | The scope list read at login has no `mail` while the mail endpoint answers (15.0) | reading the scopes after two-factor, before phase 2 |
+| F3 (https://github.com/Barben360/proton-calendar-bridge/issues/134) | The upgrade changes a row's key packets, which pcb's key-packet pin refuses: an alarm edit on a Proton invitation pcb stored before the account answered it in the web app should answer 403 `pcb:untrusted-key` [inferred from `internal/service/write.go`, not exercised live] (15.2.5, 15.6) | a test against the fake, then a fix |
 
 ## Existing evidence (step 1)
 
