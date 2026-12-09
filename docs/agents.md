@@ -94,9 +94,13 @@ The tools' input schemas (`tools/list`) carry the allowed values: `scope` is `oc
 
 `event_update` with only `start` (or only `start_date`) moves the event: its end moves by the same amount and the event keeps its length. Give `end` (or `end_date`) too to change the length: an end given always wins. A series with exceptions moves whole, its exceptions with it. In a dry run of one occurrence, `before` shows the occurrence as long as the series is.
 
+### Invitations
+
+An invitation is an event someone else organizes: its `ORGANIZER` is set and is none of your addresses. `events_list` and `event_get` show it as `invitation: {organizer, answer}` under `untrusted` (the organizer address is third-party text); `answer` is your own `PARTSTAT` (`needs-action`, `accepted`, `tentative` or `declined`, `needs-action` when no ATTENDEE line is yours). `external_organizer` stays, as before. `events_list` takes `invitations`: `all` keeps the invitations, `unanswered` those you have not answered; left out, every event (`events_search` does not take it). A cancelled or declined invitation is free: `busy: false` in `events_list` and `event_get`, and out of `free_busy`.
+
 ### Free and busy
 
-`free_busy` gives busy intervals cut at the range asked: an all-day event in a 09:00 to 17:00 query is busy from 09:00 to 17:00. Transparent and cancelled events, and events you have declined (your own `PARTSTAT=DECLINED`, whichever of your addresses it names), are free; the same events are `busy: false` in `events_list`. `skipped` counts each event that cannot be read once.
+`free_busy` gives busy intervals cut at the range asked: an all-day event in a 09:00 to 17:00 query is busy from 09:00 to 17:00. Transparent and cancelled events, and events you have declined (your own `PARTSTAT=DECLINED`, whichever of your addresses it names), are free; the same events are `busy: false` in `events_list` and `event_get`. `skipped` counts each event that cannot be read once.
 
 ## What an agent may do
 

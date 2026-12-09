@@ -675,11 +675,15 @@ func occurrenceOf(d service.EventData, rid service.EventTime) service.EventData 
 	return o
 }
 
+// ownBusy is the busy flag a change preview shows: transparency and status
+// alone (a decline is the account's answer, which no write here changes).
+func ownBusy(d service.EventData) bool { return d.Transp != "TRANSPARENT" && d.Status != "CANCELLED" }
+
 // diffEvent lists the fields that differ between before and after, and
 // both sides with those fields only.
 func diffEvent(before, after service.EventData) (changed []string, b, a *changeView) {
 	b, a = &changeView{}, &changeView{}
-	bc, ac := component(before), component(after)
+	bc, ac := component(before, ownBusy(before)), component(after, ownBusy(after))
 	for _, x := range []struct {
 		name string
 		b, a any

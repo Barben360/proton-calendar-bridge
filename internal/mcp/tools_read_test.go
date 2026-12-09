@@ -397,3 +397,57 @@ func TestEventGetAgreesWithTheListOnTheOrganizer(t *testing.T) {
 		}
 	}
 }
+
+// An invitation shows its organizer and the account's answer under
+// untrusted (the organizer is a third party's address), in the list and in
+// event_get; the filter reaches the agenda; an event that is none shows
+// neither.
+func TestEventsListInvitationView(t *testing.T) {
+	hub := newHub()
+	a := hub.agendas["a1"]
+	a.occ[0].Invitation = &service.InvitationInfo{Organizer: "them@example.org", Answer: service.AnswerNeedsAction}
+	d := a.events["cal-a|standup@x"]
+	d.Invitation = a.occ[0].Invitation
+	a.events["cal-a|standup@x"] = d
+	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
+	out := mustCall(t, cs, "events_list", with(monday(), "accounts", []string{"a1"}, "invitations", "unanswered"))
+	if got := lastRequest(t, hub).Invitations; got != "unanswered" {
+		t.Errorf("the agenda was asked invitations %q, want unanswered", got)
+	}
+	ev := obj(list(out["events"])[0])
+	if field(ev, "untrusted.invitation.organizer") != "them@example.org" || field(ev, "untrusted.invitation.answer") != "needs-action" {
+		t.Errorf("the list shows %v under untrusted.invitation", obj(ev["untrusted"]))
+	}
+	if _, top := ev["invitation"]; top {
+		t.Error("the organizer address sits outside untrusted")
+	}
+	got := mustCall(t, cs, "event_get", map[string]any{"event_id": ev["event_id"]})
+	if field(got, "event.untrusted.invitation.organizer") != "them@example.org" || field(got, "event.untrusted.invitation.answer") != "needs-action" {
+		t.Errorf("event_get shows %v", obj(obj(got["event"])["untrusted"]))
+	}
+	// Not an invitation: no invitation key.
+	a.occ[0].Invitation = nil
+	out = mustCall(t, cs, "events_list", with(monday(), "accounts", []string{"a1"}))
+	if _, ok := obj(obj(list(out["events"])[0])["untrusted"])["invitation"]; ok {
+		t.Error("an event that is not an invitation shows one")
+	}
+	mustFail(t, cs, "events_list", with(monday(), "invitations", "mine"), "refused")
+}
+
+// A cancelled invitation is free in event_get (free_busy is the service's,
+// tested there).
+func TestCancelledInvitationIsFreeInEventGet(t *testing.T) {
+	hub := newHub()
+	a := hub.agendas["a1"]
+	d := a.events["cal-a|standup@x"]
+	d.Data.Status = "CANCELLED"
+	d.Invitation = &service.InvitationInfo{Organizer: "them@example.org", Answer: service.AnswerNeedsAction}
+	a.events["cal-a|standup@x"] = d
+	a.occ[0].Busy = false // the service's view of the same event
+	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
+	listed := mustCall(t, cs, "events_list", with(monday(), "accounts", []string{"a1"}))
+	got := mustCall(t, cs, "event_get", map[string]any{"event_id": field(listed, "events.0.event_id")})
+	if field(got, "event.busy") != false || field(listed, "events.0.busy") != false {
+		t.Errorf("busy: event_get %v, list %v; want false", field(got, "event.busy"), field(listed, "events.0.busy"))
+	}
+}
