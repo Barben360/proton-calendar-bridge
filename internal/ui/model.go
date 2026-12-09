@@ -96,6 +96,9 @@ type AccountView struct {
 	Calendars                  []CalendarView
 	Alerts                     []ctl.Alert
 	URL, Username, Fingerprint string
+	// ProtonAddsInvitations is Proton's own "add invitations to my calendar"
+	// setting as the last pass read it; nil when not known yet.
+	ProtonAddsInvitations *bool
 }
 
 // CalendarView is one calendar of an account. ReadOnly is set while its
@@ -175,6 +178,7 @@ func accountView(as ctl.AccountStatus, ln *ctl.Listener, now time.Time) AccountV
 		}
 		syncing = h.LastPass == nil || now.Sub(h.LastPass.At) > staleAfter(interval)
 		a.LastSync = lastSync(h)
+		a.ProtonAddsInvitations = h.ProtonAddsInvitations
 		if a.SignedIn {
 			a.Progress = progressView(h.Pass, now)
 		}

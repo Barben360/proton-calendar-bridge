@@ -25,6 +25,9 @@ func (a *app) newAccount() *cobra.Command {
 type accountEntry struct {
 	service.AccountInfo
 	LastSync *time.Time `json:"last_sync,omitempty"`
+	// ProtonAddsInvitations is Proton's "add invitations to the calendar"
+	// setting as the daemon last read it; null when unknown.
+	ProtonAddsInvitations *bool `json:"proton_adds_invitations"`
 }
 
 type accountListData struct {
@@ -63,7 +66,7 @@ func (a *app) accountEntries(cmd *cobra.Command) ([]accountEntry, error) {
 		}
 		out := make([]accountEntry, 0, len(st.Accounts))
 		for _, as := range st.Accounts {
-			out = append(out, accountEntry{AccountInfo: as.AccountInfo, LastSync: lastSync(as.Login)})
+			out = append(out, accountEntry{AccountInfo: as.AccountInfo, LastSync: lastSync(as.Login), ProtonAddsInvitations: addsInvitations(as.Health)})
 		}
 		return out, nil
 	}
@@ -84,6 +87,14 @@ func (a *app) accountEntries(cmd *cobra.Command) ([]accountEntry, error) {
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// addsInvitations is h's reading of Proton's setting, nil when unknown.
+func addsInvitations(h *service.Health) *bool {
+	if h == nil {
+		return nil
+	}
+	return h.ProtonAddsInvitations
 }
 
 // lastSync is the latest sync of st's calendars, nil if none synced.

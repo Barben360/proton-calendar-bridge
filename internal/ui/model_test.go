@@ -617,3 +617,18 @@ func hasHint(err error) bool {
 	var ee *exitcode.Error
 	return errors.As(err, &ee) && ee.Hint != ""
 }
+
+func TestBuildCarriesProtonInvitationSetting(t *testing.T) {
+	a := ready("a", time.Minute, 300)
+	if got := ui.Build(status(a), now).Accounts[0].ProtonAddsInvitations; got != nil {
+		t.Errorf("unknown setting = %v, want nil", *got)
+	}
+	for _, want := range []bool{true, false} {
+		b := ready("a", time.Minute, 300)
+		b.Health.ProtonAddsInvitations = &want
+		got := ui.Build(status(b), now).Accounts[0].ProtonAddsInvitations
+		if got == nil || *got != want {
+			t.Errorf("setting %v read as %v", want, got)
+		}
+	}
+}

@@ -471,3 +471,60 @@ func TestHealthClearsAFailedPass(t *testing.T) {
 		t.Errorf("after a failed pass: Pass %+v, LastPass %+v; want no running pass, the failure recorded", h.Pass, h.LastPass)
 	}
 }
+
+// The "add invitations to the calendar" setting is read by Serve's pass, at
+// the first good pass and every settingsRefresh. A failed read keeps the
+// last value and is not retried before the next refresh; an answer without
+// the key makes it unknown.
+func TestHealthCarriesProtonAddsInvitations(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.f.AddCalendar(e.f.Username, protontest.Calendar{Name: "Work"})
+	e.f.SetAutoImportInvite(ptr(0))
+	e.signIn(t)
+	s := e.serve(t)
+	s.next(t, true)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || *got {
+		t.Fatalf("after the first pass: %v, want false", got)
+	}
+	e.f.SetAutoImportInvite(ptr(1))
+	e.clk.advance(10*time.Minute + time.Second)
+	s.next(t, false)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || !*got {
+		t.Fatalf("after the refresh: %v, want true", got)
+	}
+	e.f.SetAutoImportInvite(ptr(0))
+	e.f.FailNext(http.MethodGet, "/settings/calendar", http.StatusBadRequest, 2000, 0)
+	e.clk.advance(10*time.Minute + time.Second)
+	calls := e.f.Calls(http.MethodGet, "/settings/calendar")
+	s.next(t, false)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || !*got {
+		t.Errorf("after a failed read: %v, want the last value (true)", got)
+	}
+	if n := e.f.Calls(http.MethodGet, "/settings/calendar"); n == calls {
+		t.Fatal("the failed pass made no settings call")
+	}
+	// Within settingsRefresh of the failure, no pass reads again.
+	calls = e.f.Calls(http.MethodGet, "/settings/calendar")
+	e.clk.advance(time.Minute)
+	s.next(t, false)
+	if n := e.f.Calls(http.MethodGet, "/settings/calendar"); n != calls {
+		t.Errorf("a pass within settingsRefresh of a failure made %d settings calls", n-calls)
+	}
+	if got := e.health(t).ProtonAddsInvitations; got == nil || !*got {
+		t.Errorf("after the quiet pass: %v, want true", got)
+	}
+	e.clk.advance(10 * time.Minute)
+	s.next(t, false)
+	if got := e.health(t).ProtonAddsInvitations; got == nil || *got {
+		t.Errorf("after the next read: %v, want false", got)
+	}
+	// An answer without the key makes the value unknown, not false.
+	e.f.SetAutoImportInvite(nil)
+	e.clk.advance(10*time.Minute + time.Second)
+	s.next(t, false)
+	if got := e.health(t).ProtonAddsInvitations; got != nil {
+		t.Errorf("after an answer without the key: %v, want nil", *got)
+	}
+	s.stop(t)
+}
