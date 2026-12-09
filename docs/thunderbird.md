@@ -162,7 +162,7 @@ Writes are refused (HTTP 403) when pcb cannot store them faithfully or safely:
 
 An invitation is an event someone else organises: its organizer is not one of your account's addresses (an alias of yours counts as yours), whether Proton added it to your calendar or you already answered it in the Proton web app. As in Proton's apps, **only your reminders on it change**:
 
-- Add, change or remove a reminder in Thunderbird: pcb writes it to Proton on its own (Proton's per-user reminder setting), never touching the organizer's event.
+- Add, change or remove a reminder in Thunderbird: pcb writes it to Proton on its own (Proton's per-user reminder setting), never touching the organizer's event. This works whatever form the organizer's calendar app gave the event (a duration, a tentative status, a recurrence pcb could not write itself, such as "the second Monday of March every year").
 - Thunderbird's own lines (its stamps and `X-MOZ-*` properties) and your participation status are ignored, and the save is answered as done (204). Answer an invitation in the Proton web app for now.
 - Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline or remove it in the Proton web app.
 - Thunderbird's acknowledgement of a reminder (`X-MOZ-LASTACK`) is not kept on an invitation (storing it would mean writing the organizer's event), so a reminder you dismissed in Thunderbird may show again after the next sync.

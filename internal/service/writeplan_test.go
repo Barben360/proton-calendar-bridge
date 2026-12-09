@@ -2144,3 +2144,97 @@ func TestInvitationDeleteRefused(t *testing.T) {
 		})
 	}
 }
+
+// An invitation holds the organizer's own iCalendar (Google's, Outlook's),
+// shapes pcb never writes: compared by meaning, a verbatim echo plus an
+// alarm change is the alarm alone; its recurrence, compared and never
+// written, need not be in Proton's write subset (ParseLenient).
+func TestInvitationComparedByMeaning(t *testing.T) {
+	org := "ORGANIZER;CN=Boss:mailto:" + organizerEmail
+	start := "DTSTART;TZID=Europe/Paris:20261115T100000" // the third Sunday of November 2026
+	end := "DTEND;TZID=Europe/Paris:20261115T110000"
+	invitation := func(signed []string, calSigned ...string) seed {
+		p := invitationParts()
+		p[ical.SharedSigned] = frag(append([]string{"UID:" + planUID, stamp, "SEQUENCE:2", start, org}, signed...)...)
+		if len(calSigned) > 0 {
+			p[ical.CalendarSigned] = frag(append([]string{"UID:" + planUID, stamp}, calSigned...)...)
+		}
+		s := upgradedInvitation()
+		s.parts = p
+		return s
+	}
+	// body is what the render serves for the seed, as Thunderbird echoes
+	// it (stored lines verbatim), with lines swapped.
+	body := func(t *testing.T, signed []string, calSigned []string, swaps map[string]string) string {
+		lines := append([]string{"UID:" + planUID, stamp, "SEQUENCE:2", start, org,
+			"SUMMARY:Standup", "DESCRIPTION:Daily sync", "X-MOZ-GENERATION:3",
+			"ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:" + meEmail}, signed...)
+		if calSigned == nil {
+			calSigned = []string{"STATUS:CONFIRMED", "TRANSP:OPAQUE"}
+		}
+		lines = append(append(lines, calSigned...), alarm15...)
+		return cal(alarmTo(t, with(t, lines, swaps), "-PT30M"))
+	}
+	personal := [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`}
+	for _, c := range []struct {
+		name              string
+		signed, calSigned []string
+		swaps             map[string]string
+	}{
+		{name: "a DURATION", signed: []string{"DURATION:PT1H"}},
+		{name: "STATUS:TENTATIVE", signed: []string{end}, calSigned: []string{"STATUS:TENTATIVE", "TRANSP:OPAQUE"}},
+		{name: "an ordinal MONTHLY BYDAY", signed: []string{end, "RRULE:FREQ=MONTHLY;BYDAY=3SU"}},
+		{name: "a weekly rule with UNTIL, its parts reordered and INTERVAL=1 dropped",
+			signed: []string{end, "RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20261231T000000Z;BYDAY=SU"},
+			swaps:  map[string]string{"RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20261231T000000Z;BYDAY=SU": "RRULE:BYDAY=SU;UNTIL=20261231T000000Z;FREQ=WEEKLY"}},
+		{name: "a YEARLY BYDAY rule (outside the write subset)", signed: []string{end, "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=3SU"}},
+		{name: "COUNT above 49", signed: []string{end, "RRULE:FREQ=WEEKLY;COUNT=60"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := group(t, invitation(c.signed, c.calSigned...))
+			in, err := ical.ParseLenient([]byte(body(t, c.signed, c.calSigned, c.swaps)))
+			if err != nil {
+				t.Fatalf("ParseLenient: %v", err)
+			}
+			p, err := Plan(g, in, planDefaults(t))
+			if err != nil {
+				t.Fatalf("Plan: %v", err)
+			}
+			wantPersonal(t, p, personal)
+		})
+	}
+	t.Run("a recurrence changed is still refused", func(t *testing.T) {
+		signed := []string{end, "RRULE:FREQ=WEEKLY;COUNT=60"}
+		in, err := ical.ParseLenient([]byte(body(t, signed, nil, map[string]string{"RRULE:FREQ=WEEKLY;COUNT=60": "RRULE:FREQ=WEEKLY;COUNT=61"})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Plan(group(t, invitation(signed)), in, planDefaults(t))
+		refusedWith(t, err, RefuseInvitation)
+	})
+	t.Run("a duration changed is still refused", func(t *testing.T) {
+		signed := []string{"DURATION:PT1H"}
+		in, err := ical.ParseLenient([]byte(body(t, signed, nil, map[string]string{"DURATION:PT1H": "DURATION:PT2H"})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Plan(group(t, invitation(signed)), in, planDefaults(t))
+		refusedWith(t, err, RefuseInvitation)
+	})
+	t.Run("the write subset still binds the account's own events", func(t *testing.T) {
+		parts := masterParts()
+		parts[ical.SharedSigned] = frag("UID:"+planUID, stamp, "SEQUENCE:2", start, end, "RRULE:FREQ=WEEKLY;COUNT=60")
+		in, err := ical.ParseLenient([]byte(cal(append(masterBody(), "RRULE:FREQ=WEEKLY;COUNT=60"))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Plan(group(t, seed{id: "row-m", parts: parts}), in, planDefaults(t))
+		refusedWith(t, err, "pcb:"+string(ical.UnsupportedRecurrence))
+		in, err = ical.ParseLenient([]byte(cal(append(with(t, masterBody(), map[string]string{"UID:" + planUID: "UID:new@pcb.test"}), "RRULE:FREQ=WEEKLY;COUNT=60"))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Plan(Group{UID: "new@pcb.test"}, in, planDefaults(t))
+		refusedWith(t, err, "pcb:"+string(ical.UnsupportedRecurrence))
+	})
+}

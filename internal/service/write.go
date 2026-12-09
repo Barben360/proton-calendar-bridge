@@ -761,9 +761,17 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	if !wellFormedName(name) || !validName(name) && !derivedName(name) {
 		return PutResult{}, refusal(refused(RefuseBadName, "the resource name cannot name an event"))
 	}
-	in, err := ical.ParseWrite(body)
+	// Lenient: an invitation's recurrence is only compared, never written,
+	// so Proton's write subset does not bind it (invitations design §6.1).
+	// A body that cannot be an invitation (its ORGANIZER absent or the
+	// account's) is refused here, before any call, as ParseWrite would;
+	// the planner refuses any other that it would write.
+	in, err := ical.ParseLenient(body)
 	if err != nil {
 		return PutResult{}, planError(asRefusal(err))
+	}
+	if in.Unwritable != nil && !claimsInvitation(in, l.ownAddresses()) {
+		return PutResult{}, planError(asRefusal(in.Unwritable))
 	}
 	pre, cancel := l.preSendContext(ctx)
 	defer cancel()
@@ -786,6 +794,22 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 		return PutResult{}, err
 	}
 	return PutResult{Created: p.Created}, nil
+}
+
+// claimsInvitation reports whether a VEVENT of in names an ORGANIZER that
+// is not one of own's addresses: the body may be an invitation's echo. The
+// stored rows decide (Plan); this only refuses a body that cannot be one
+// before any call to Proton.
+func claimsInvitation(in ical.Incoming, own func(string) bool) bool {
+	if in.Master != nil && organizedElsewhere(in.Master.Comp, own) {
+		return true
+	}
+	for _, we := range in.Exceptions {
+		if organizedElsewhere(we.Comp, own) {
+			return true
+		}
+	}
+	return false
 }
 
 // preSendBudget is the budget of a write's preparation: preSendBudget, or

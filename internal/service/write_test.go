@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2886,5 +2887,47 @@ func TestInvitationAlarmPutWritesPersonal(t *testing.T) {
 	}
 	if n := len(r.f.SyncCalls()); n != 1 {
 		t.Errorf("%d sync calls, want the own event's one", n)
+	}
+}
+
+// An invitation's recurrence is only compared, never written: one outside
+// Proton's write subset (a YEARLY BYDAY rule, Outlook's "second Monday of
+// March") takes an alarm edit, through PUT …/personal. The account's own
+// event with such a rule is still refused before any call to Proton.
+func TestInvitationOutsideTheWriteSubsetTakesAnAlarm(t *testing.T) {
+	t.Parallel()
+	start := base + 52*24*3600 // 2027-03-08, the second Monday of March
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddEvent(cal, protontest.Event{UID: "y@x", Start: start, End: start + 3600, Color: green, Author: "boss@external.test",
+			RRule: "FREQ=YEARLY;BYMONTH=3;BYDAY=2MO", Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+			Card: card("y@x", "Board", start, "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO", "ORGANIZER;CN=Boss:mailto:boss@external.test")})
+		f.AddEvent(cal, protontest.Event{UID: "c@x", Start: start, End: start + 3600, Color: green, RRule: "FREQ=WEEKLY;COUNT=60",
+			Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+			Card:          card("c@x", "Mine", start, "RRULE:FREQ=WEEKLY;COUNT=60")})
+	}).start(t)
+
+	inv := r.object(t, "y@x")
+	if _, err := r.put(t, "y@x.ics", edit(t, inv.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: inv.ETag}); err != nil {
+		t.Fatalf("an alarm edit of the invitation: %v", err)
+	}
+	if n := len(r.f.PersonalCalls()); n != 1 {
+		t.Errorf("%d personal calls, want 1", n)
+	}
+	contains(t, "the invitation", r.object(t, "y@x").Data, "TRIGGER:-PT10M\r\n", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO\r\n")
+
+	mine := r.object(t, "c@x")
+	var calls atomic.Int32
+	r.tr.set(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		calls.Add(1)
+		return send()
+	})
+	defer r.tr.set(nil)
+	_, err := r.put(t, "c@x.ics", edit(t, mine.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: mine.ETag})
+	wantRefused(t, err, "pcb:"+string(ical.UnsupportedRecurrence))
+	if n := calls.Load(); n != 0 {
+		t.Errorf("%d requests reached Proton, want none", n)
+	}
+	if n := len(r.f.SyncCalls()); n != 0 {
+		t.Errorf("%d sync calls", n)
 	}
 }

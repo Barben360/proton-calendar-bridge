@@ -417,7 +417,9 @@ func PlanDelete(current Group, own func(string) bool) (WritePlan, error) {
 // Plan plans a PUT of in over current, the rows of in's UID (none for a
 // create), with the calendar's defaults d. The group checks come first
 // (checkGroup). Someone else's invitation (design §6.1) is planned apart:
-// only its alarms change, through PUT …/personal (planner.invitation).
+// only its alarms change, through PUT …/personal (planner.invitation), and
+// a body from ParseLenient need not be in Proton's recurrence write subset.
+// Any other plan writes the body: in.Unwritable, if set, refuses it.
 // Otherwise the body is mirrored (constraints, research E.2):
 //   - no row: the master and its exceptions are created (a body without a
 //     master cannot be created);
@@ -468,6 +470,9 @@ func Plan(current Group, in ical.Incoming, d Defaults) (WritePlan, error) {
 	master, exceptions := splitRows(rows)
 	if inv {
 		return pl.invitation(master, exceptions, in)
+	}
+	if in.Unwritable != nil { // ParseLenient's: this plan writes the body
+		return WritePlan{}, asRefusal(in.Unwritable)
 	}
 	var out WritePlan
 	minSeq := 0
@@ -609,33 +614,54 @@ func (pl *planner) invitation(master *row, exceptions map[int64]*row, in ical.In
 	return out, nil
 }
 
-// sameButAlarms reports whether c, a client's VEVENT, would leave r's parts
-// as they are but for its VALARMs (ical.Patch never writes a nested
-// component), invitationNoise (c's taken out, r's own put back) and the
-// attendees' parameters (Patch knows an ATTENDEE by its address). Both the
-// stored event and c go through Patch, so what Patch itself normalises in
-// the stored parts (a stored line pcb never serves, say) counts on neither
-// side.
+// sameButAlarms reports whether c, a client's VEVENT as ParseLenient
+// normalised it, means r's stored event but for its VALARMs, its
+// invitationNoise and the attendees' parameters. The stored event holds the
+// organizer's own iCalendar (Google's, Outlook's…), shapes pcb never
+// writes, so it goes through the same normalisation first (ical.Normalised:
+// DURATION made DTEND, STATUS:TENTATIVE dropped, an ordinal MONTHLY BYDAY
+// with BYSETPOS); it is compared as stored when even that refuses it. Then:
+//   - the times and the recurrence (DTSTART, DTEND or DURATION, RRULE,
+//     EXDATE, RECURRENCE-ID) by meaning (ical.IsSharedSignedChange: instants
+//     and zones, RRULE parts in any order, INTERVAL=1 as absent, EXDATE as a
+//     set);
+//   - every other line through ical.Patch over r's parts, both sides
+//     without those lines and with r's own noise lines, compared byte for
+//     byte: Patch never writes a nested component (the VALARMs) and knows
+//     an ATTENDEE by its address, and what it normalises in the stored
+//     parts counts on neither side.
 func sameButAlarms(r *row, c ical.Component) (bool, error) {
-	want, _, err := ical.Patch(r.parts, r.stored)
+	stored, ok := ical.Normalised(r.stored)
+	if !ok {
+		stored = r.stored
+	}
+	if ical.IsSharedSignedChange(stored, c) {
+		return false, nil
+	}
+	var noise []ical.Item
+	for _, p := range r.stored.Props() {
+		if isInvitationNoise(p.Name) {
+			noise = append(noise, ical.Item{Prop: p})
+		}
+	}
+	// rest is x without the lines compared by meaning, the noise and its
+	// nested components, then r's noise lines.
+	rest := func(x ical.Component) ical.Component {
+		out := ical.Component{Name: x.Name}
+		for _, it := range x.Items {
+			if it.Comp != nil || comparedByMeaning[strings.ToUpper(it.Prop.Name)] || isInvitationNoise(it.Prop.Name) {
+				continue
+			}
+			out.Items = append(out.Items, it)
+		}
+		out.Items = append(out.Items, noise...)
+		return out
+	}
+	want, _, err := ical.Patch(r.parts, rest(stored))
 	if err != nil {
 		return false, asRefusal(err)
 	}
-	quiet := c.Clone()
-	kept := quiet.Items[:0:0]
-	for _, it := range quiet.Items {
-		if it.Comp == nil && isInvitationNoise(it.Prop.Name) {
-			continue
-		}
-		kept = append(kept, it)
-	}
-	for _, p := range r.stored.Props() {
-		if isInvitationNoise(p.Name) {
-			kept = append(kept, ical.Item{Prop: p})
-		}
-	}
-	quiet.Items = kept
-	got, _, err := ical.Patch(r.parts, quiet)
+	got, _, err := ical.Patch(r.parts, rest(c))
 	if err != nil {
 		return false, asRefusal(err)
 	}
@@ -648,6 +674,12 @@ func sameButAlarms(r *row, c ical.Component) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// comparedByMeaning are the properties sameButAlarms compares with
+// ical.IsSharedSignedChange rather than line by line.
+var comparedByMeaning = map[string]bool{
+	"DTSTART": true, "DTEND": true, "DURATION": true, "RRULE": true, "EXDATE": true, "RECURRENCE-ID": true,
 }
 
 func appendOp(ops []events.Op, op *events.Op) []events.Op {
