@@ -15,24 +15,28 @@ import (
 // step 10 measures it live.
 type personalBody struct {
 	Notifications NotificationList
-	// Color is always sent null: the row keeps its colour.
-	Color *string
+	// Color is the member's colour of the row, sent as the caller gives
+	// it (null when absent). Whether Proton reads null as "keep the row's"
+	// or as "no colour" is not measured, so a caller re-sends the row's.
+	Color Optional[string]
 }
 
 // PutPersonal writes the alarms of row eventID alone, as Proton's apps do
-// for an invitation (design §6.1): {"Notifications": n, "Color": null}, no
-// card part, so another author's parts are never re-signed or re-encrypted.
-// An empty or nil n is [] (no alarm), never null (the calendar's defaults).
-// It is sent once, never retried (PutOnce), and its errors are Sync's:
-// ErrAmbiguous when it may have been applied without a usable answer, an
-// *api.Error for a refusal, a plain error (api.ErrNotSent) when nothing
-// left.
-func PutPersonal(ctx context.Context, c *api.Client, calID, eventID string, n NotificationList) error {
+// for an invitation (design §6.1): {"Notifications": n, "Color": color},
+// no card part, so another author's parts are never re-signed or
+// re-encrypted. color is the row's own colour, re-sent unchanged (the
+// service's rowColor: null when the row has none); absent is sent null.
+// An empty or nil n is [] (no alarm), never null (the calendar's
+// defaults). It is sent once, never retried (PutOnce), and its errors are
+// Sync's: ErrAmbiguous when it may have been applied without a usable
+// answer, an *api.Error for a refusal, a plain error (api.ErrNotSent) when
+// nothing left.
+func PutPersonal(ctx context.Context, c *api.Client, calID, eventID string, n NotificationList, color Optional[string]) error {
 	if calID == "" || eventID == "" {
 		return errors.New("writing an event's alarms: empty calendar or event ID")
 	}
 	path := "/calendar/v1/" + url.PathEscape(calID) + "/events/" + url.PathEscape(eventID) + "/personal"
-	if err := c.PutOnce(ctx, path, personalBody{Notifications: n}, nil); err != nil {
+	if err := c.PutOnce(ctx, path, personalBody{Notifications: n, Color: color}, nil); err != nil {
 		if ambiguous(err) {
 			return fmt.Errorf("%w: %w", ErrAmbiguous, err)
 		}

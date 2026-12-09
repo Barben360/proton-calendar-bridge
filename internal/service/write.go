@@ -1358,7 +1358,7 @@ func (l *Local) sendPersonal(ctx context.Context, w *write, writes []PersonalWri
 		}
 		sent = true
 		for _, pw := range writes {
-			if sendErr = events.PutPersonal(ctx, c, w.calID, pw.EventID, pw.Notifications); sendErr != nil {
+			if sendErr = events.PutPersonal(ctx, c, w.calID, pw.EventID, pw.Notifications, pw.Color); sendErr != nil {
 				if errors.Is(sendErr, api.ErrSessionEnded) {
 					return sendErr // withSession renews the session
 				}

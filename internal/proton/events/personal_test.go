@@ -12,9 +12,10 @@ import (
 )
 
 // PutPersonal writes a row's alarms alone (design §6.1: Proton's own way
-// for an invitation): the body is {Notifications, Color: null}, no card
-// part, so another author's parts are never re-signed. An empty list is
-// [] (no alarm), never null (the calendar's defaults).
+// for an invitation): the body is {Notifications, Color}, Color as given
+// (the row's colour, or null), no card part, so another author's parts are
+// never re-signed. An empty list is [] (no alarm), never null (the
+// calendar's defaults).
 func TestPutPersonalBody(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, protontest.Options{})
@@ -37,7 +38,7 @@ func TestPutPersonalBody(t *testing.T) {
 	}
 	_, before := stored()
 
-	if err := events.PutPersonal(t.Context(), r.c, r.cal, id, nil); err != nil {
+	if err := events.PutPersonal(t.Context(), r.c, r.cal, id, nil, events.Null[string]()); err != nil {
 		t.Fatalf("PutPersonal(none): %v", err)
 	}
 	n, after := stored()
@@ -47,7 +48,7 @@ func TestPutPersonalBody(t *testing.T) {
 	if after <= before {
 		t.Errorf("ModifyTime %d, was %d: want it moved", after, before)
 	}
-	if err := events.PutPersonal(t.Context(), r.c, r.cal, id, events.NotificationList{{Type: 1, Trigger: "-PT10M"}}); err != nil {
+	if err := events.PutPersonal(t.Context(), r.c, r.cal, id, events.NotificationList{{Type: 1, Trigger: "-PT10M"}}, events.Value("#3CBB3A")); err != nil {
 		t.Fatalf("PutPersonal(-PT10M): %v", err)
 	}
 	if n, _ := stored(); n != `[{"Type":1,"Trigger":"-PT10M"}]` {
@@ -58,6 +59,7 @@ func TestPutPersonalBody(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("%d personal calls, want 2", len(calls))
 	}
+	colors := []string{"null", `"#3CBB3A"`}
 	for i, want := range []string{"[]", `[{"Type":1,"Trigger":"-PT10M"}]`} {
 		c := calls[i]
 		if c.CalendarID != r.cal || c.EventID != id {
@@ -66,8 +68,8 @@ func TestPutPersonalBody(t *testing.T) {
 		if got := string(c.Body["Notifications"]); got != want {
 			t.Errorf("call %d: Notifications %s, want %s", i, got, want)
 		}
-		if got, ok := c.Body["Color"]; !ok || string(got) != "null" {
-			t.Errorf("call %d: Color %q (present %v), want null", i, got, ok)
+		if got, ok := c.Body["Color"]; !ok || string(got) != colors[i] {
+			t.Errorf("call %d: Color %s (present %v), want %s", i, got, ok, colors[i])
 		}
 		if len(c.Body) != 2 {
 			t.Errorf("call %d: body fields %v, want Notifications and Color alone (no SharedEventContent)", i, keys(c.Body))
@@ -78,7 +80,7 @@ func TestPutPersonalBody(t *testing.T) {
 	}
 
 	t.Run("an unknown row", func(t *testing.T) {
-		err := events.PutPersonal(t.Context(), r.c, r.cal, "no-such-row", nil)
+		err := events.PutPersonal(t.Context(), r.c, r.cal, "no-such-row", nil, events.Null[string]())
 		var ae *api.Error
 		if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity || errors.Is(err, events.ErrAmbiguous) {
 			t.Errorf("err = %v, want Proton's 422, not ambiguous", err)
@@ -87,7 +89,7 @@ func TestPutPersonalBody(t *testing.T) {
 	t.Run("empty IDs send nothing", func(t *testing.T) {
 		sent := len(r.f.PersonalCalls())
 		for _, ids := range [][2]string{{"", id}, {r.cal, ""}} {
-			if err := events.PutPersonal(t.Context(), r.c, ids[0], ids[1], nil); err == nil {
+			if err := events.PutPersonal(t.Context(), r.c, ids[0], ids[1], nil, events.Null[string]()); err == nil {
 				t.Errorf("PutPersonal(%q, %q) = nil, want an error", ids[0], ids[1])
 			}
 		}
@@ -103,7 +105,7 @@ func TestPutPersonalAmbiguity(t *testing.T) {
 	c, n := scripted(t, func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusBadGateway, `{"Code":2500,"Error":"x"}`)
 	})
-	err := events.PutPersonal(t.Context(), c, "cal", "row", nil)
+	err := events.PutPersonal(t.Context(), c, "cal", "row", nil, events.Null[string]())
 	if !errors.Is(err, events.ErrAmbiguous) {
 		t.Errorf("err = %v, want ErrAmbiguous", err)
 	}

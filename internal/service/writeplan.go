@@ -215,10 +215,12 @@ type WritePlan struct {
 }
 
 // PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
-// in the calendar the write is for.
+// in the calendar the write is for. Color is the row's, re-sent unchanged
+// (rowColor: null when the row has none).
 type PersonalWrite struct {
 	EventID       string
 	Notifications events.NotificationList
+	Color         events.Optional[string]
 }
 
 // Notes of a plan besides ParseWrite's.
@@ -592,8 +594,9 @@ func splitRows(rows []*row) (master *row, exceptions map[int64]*row) {
 // invitationNoise and the attendees' parameters (sameButAlarms); anything
 // else is refused (RefuseInvitation). Each row whose alarms change gets a
 // PersonalWrite with its new list, as an update computes it (the body's
-// device alarms, then the row's email ones; never null); the plan has no
-// Ops. A body that changes nothing plans nothing.
+// device alarms, then the row's email ones; never null), and the row's
+// colour (rowColor); the plan has no Ops. A body that changes nothing
+// plans nothing.
 func (pl *planner) invitation(master *row, exceptions map[int64]*row, in ical.Incoming) (WritePlan, error) {
 	other := refused(RefuseInvitation, reasonInvitation)
 	if (master == nil) != (in.Master == nil) || len(exceptions) != len(in.Exceptions) {
@@ -628,7 +631,7 @@ func (pl *planner) invitation(master *row, exceptions map[int64]*row, in ical.In
 			return WritePlan{}, err
 		}
 		if !kept {
-			out.Personal = append(out.Personal, PersonalWrite{EventID: p.r.ID, Notifications: list})
+			out.Personal = append(out.Personal, PersonalWrite{EventID: p.r.ID, Notifications: list, Color: rowColor(p.r)})
 		}
 	}
 	out.Notes = pl.notes

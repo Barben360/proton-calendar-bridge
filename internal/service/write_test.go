@@ -2831,8 +2831,9 @@ func TestInvitationAlarmPutWritesPersonal(t *testing.T) {
 	}
 	nothingSent(t, "an alarm change", 1)
 	call := r.f.PersonalCalls()[0]
+	// The row's colour is re-sent, never null (null may reset it).
 	if call.EventID != invID || string(call.Body["Notifications"]) != `[{"Type":1,"Trigger":"-PT10M"},{"Type":0,"Trigger":"-PT2H"}]` ||
-		string(call.Body["Color"]) != "null" || len(call.Body) != 2 {
+		string(call.Body["Color"]) != `"`+green+`"` || len(call.Body) != 2 {
 		t.Errorf("personal call to %s: %v", call.EventID, call.Body)
 	}
 	if n := r.storedNotifications(t, "i@x"); n != `[{"Type":1,"Trigger":"-PT10M"},{"Type":0,"Trigger":"-PT2H"}]` {

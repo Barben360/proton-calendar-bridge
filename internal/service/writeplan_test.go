@@ -1998,6 +1998,24 @@ func TestInvitationAlarmOnlyPlansPersonal(t *testing.T) {
 		}
 		wantPersonal(t, plan(t, g, cal(alarmTo(t, invitationBody(), "-PT30M"))), [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`})
 	})
+	t.Run("the row's colour is re-sent, null when it has none", func(t *testing.T) {
+		for _, color := range []string{"", "#3CBB3A"} {
+			s := upgradedInvitation()
+			s.color = color
+			p := plan(t, group(t, s), cal(alarmTo(t, invitationBody(), "-PT30M")))
+			if len(p.Personal) != 1 {
+				t.Fatalf("personal writes %v, want one", p.Personal)
+			}
+			got, err := json.Marshal(p.Personal[0].Color)
+			want := "null"
+			if color != "" {
+				want = `"` + color + `"`
+			}
+			if err != nil || string(got) != want {
+				t.Errorf("row colour %q: Color sent %s (%v), want %s", color, got, err, want)
+			}
+		}
+	})
 	t.Run("a row with a personal part", func(t *testing.T) {
 		// pcb:personal-part guards the sync call's update, which would
 		// leave the part out; PUT …/personal is the very way to write it.
