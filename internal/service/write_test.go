@@ -2890,6 +2890,40 @@ func TestInvitationAlarmPutWritesPersonal(t *testing.T) {
 	}
 }
 
+// An ORGANIZER of someone else's without any ATTENDEE is no invitation
+// (design §6.1): an .ics imported from a ticketing or booking site names a
+// noreply@ organizer and stays the account's own event. Its create is
+// accepted, and it is then edited through the sync call (never PUT
+// …/personal) and deleted like any other.
+func TestOrganizerWithoutAttendeesStaysEditable(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, nil).start(t)
+	ticket := vcal([]string{"UID:ticket@x", "DTSTAMP:20270101T000000Z", "DTSTART:" + stamp(base), "DTEND:" + stamp(base+3600),
+		"SUMMARY:Concert", "ORGANIZER;CN=Tickets:mailto:noreply@example.org"})
+	if res, err := r.put(t, "ticket@x.ics", ticket, service.Precondition{IfNoneMatchAny: true}); err != nil || !res.Created {
+		t.Fatalf("the create = %+v, %v; want created", res, err)
+	}
+	obj := r.object(t, "ticket@x")
+	contains(t, "the created object", obj.Data, "ORGANIZER;CN=Tickets:mailto:noreply@example.org\r\n")
+	if _, err := r.put(t, "ticket@x.ics", edit(t, obj.Data, "SUMMARY:Concert", "SUMMARY:Concert (row 4)"), service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("an edit: %v", err)
+	}
+	contains(t, "the edited object", r.object(t, "ticket@x").Data, "SUMMARY:Concert (row 4)\r\n")
+	if n := len(r.f.PersonalCalls()); n != 0 {
+		t.Errorf("%d personal calls, want none", n)
+	}
+	if n := len(r.f.SyncCalls()); n != 2 {
+		t.Errorf("%d sync calls, want the create's and the edit's", n)
+	}
+	cur := r.object(t, "ticket@x")
+	if err := r.svc.DeleteObject(t.Context(), r.cal, "ticket@x.ics", service.Precondition{IfMatch: cur.ETag}); err != nil {
+		t.Fatalf("the delete: %v", err)
+	}
+	if rows := r.proton(t, "ticket@x"); len(rows) != 0 {
+		t.Errorf("Proton still holds %d rows", len(rows))
+	}
+}
+
 // An invitation's recurrence is only compared, never written: one outside
 // Proton's write subset (a YEARLY BYDAY rule, Outlook's "second Monday of
 // March") takes an alarm edit, through PUT …/personal. The account's own
@@ -2900,7 +2934,8 @@ func TestInvitationOutsideTheWriteSubsetTakesAnAlarm(t *testing.T) {
 	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
 		f.AddEvent(cal, protontest.Event{UID: "y@x", Start: start, End: start + 3600, Color: green, Author: "boss@external.test",
 			RRule: "FREQ=YEARLY;BYMONTH=3;BYDAY=2MO", Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
-			Card: card("y@x", "Board", start, "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO", "ORGANIZER;CN=Boss:mailto:boss@external.test")})
+			Card: card("y@x", "Board", start, "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO", "ORGANIZER;CN=Boss:mailto:boss@external.test",
+				"ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokme:mailto:pcbfake@proton.local")})
 		f.AddEvent(cal, protontest.Event{UID: "c@x", Start: start, End: start + 3600, Color: green, RRule: "FREQ=WEEKLY;COUNT=60",
 			Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
 			Card:          card("c@x", "Mine", start, "RRULE:FREQ=WEEKLY;COUNT=60")})

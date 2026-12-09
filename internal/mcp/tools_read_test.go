@@ -472,4 +472,20 @@ func TestEventGetHonoursTheAccountsDecline(t *testing.T) {
 	if field(got, "event.busy") != true {
 		t.Errorf("busy %v after another attendee declined; want true", field(got, "event.busy"))
 	}
+	// Someone else's ORGANIZER without any ATTENDEE (an .ics imported from
+	// a ticketing site) is no invitation, on the series nor an override.
+	d.Data.Attendees = nil
+	d.Data.Overrides = []service.EventData{{Summary: "moved"}}
+	d.Invitation = d.InvitationFor(d.Data)
+	a.events["cal-a|standup@x"] = d
+	got = mustCall(t, cs, "event_get", map[string]any{"event_id": field(listed, "events.0.event_id")})
+	if inv, ok := obj(obj(got["event"])["untrusted"])["invitation"]; ok {
+		t.Errorf("an organizer without attendees shows invitation %v", inv)
+	}
+	if field(got, "overrides.0.untrusted") == nil {
+		t.Fatalf("event_get shows no override: %v", got["overrides"])
+	}
+	if inv := field(got, "overrides.0.untrusted.invitation"); inv != nil {
+		t.Errorf("its override shows invitation %v", inv)
+	}
 }

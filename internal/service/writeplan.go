@@ -45,8 +45,9 @@ const (
 	// verify, whatever its kind (rulings M4-R18, M4-R19).
 	RefuseUnverified = "pcb:unverified"
 	// RefuseInvitation: the event is someone else's invitation (design
-	// §6.1: its ORGANIZER is set and is not one of the account's
-	// addresses, or a row carries an AddressKeyPacket, research B.3), and
+	// §6.1, invitedBy: its ORGANIZER is set and is not one of the
+	// account's addresses and it has an ATTENDEE, or a row carries an
+	// AddressKeyPacket, research B.3), and
 	// the change is more than its alarms; or the request deletes it.
 	RefuseInvitation = "pcb:invitation"
 	// RefuseUntrustedKey: a row's session key is not proven ours
@@ -257,26 +258,46 @@ func addressKeyPacket(raw json.RawMessage) bool {
 	return true
 }
 
-// organizedElsewhere reports whether c's ORGANIZER is set and names an
-// address that is not the account's (design §6.1): an empty or absent one
-// is not set; the mailto: scheme and case do not count.
-func organizedElsewhere(c ical.Component, own func(string) bool) bool {
-	p, ok := c.Get("ORGANIZER")
-	if !ok {
-		return false
-	}
-	email := strings.TrimSpace(p.Value)
+// invitedBy is the invitation rule (design §6.1), the one definition the
+// writes (invitationRow, claimsInvitation) and the agents' view
+// (invitationOf) share: an event is someone else's invitation when its
+// ORGANIZER is set, is not one of own's addresses, and the event has at
+// least one ATTENDEE. organizer is the ORGANIZER's value ("" when absent;
+// the mailto: scheme, its case and blanks do not count), attendees whether
+// the event has an ATTENDEE. An ORGANIZER alone is not an invitation: an
+// .ics imported from a ticketing or booking site names a noreply@ organizer
+// and stays the account's own event. It returns the organizer's address
+// when the event is an invitation. A row carrying an AddressKeyPacket is
+// one too, whatever this says (invitationRow; the view has no row).
+func invitedBy(organizer string, attendees bool, own func(string) bool) (string, bool) {
+	email := strings.TrimSpace(organizer)
 	if len(email) >= 7 && strings.EqualFold(email[:7], "mailto:") {
 		email = strings.TrimSpace(email[7:])
 	}
-	return email != "" && !own(email)
+	if email == "" || !attendees || own(email) {
+		return "", false
+	}
+	return email, true
+}
+
+// invitationComp is invitedBy on c, a VEVENT: its ORGANIZER, and its
+// ATTENDEE lines or, when it has none, those of fallback (an exception of
+// a body judged with its master's; nil: none).
+func invitationComp(c ical.Component, fallback *ical.Component, own func(string) bool) bool {
+	organizer, _ := c.Get("ORGANIZER")
+	_, attendees := c.Get("ATTENDEE")
+	if !attendees && fallback != nil {
+		_, attendees = fallback.Get("ATTENDEE")
+	}
+	_, ok := invitedBy(organizer.Value, attendees, own)
+	return ok
 }
 
 // invitationRow reports whether a row, its raw AddressKeyPacket given, is
 // someone else's invitation: it carries an AddressKeyPacket, or it opens
-// and its parts name an ORGANIZER that is not the account's (design §6.1:
-// an invitation answered in Proton's web app has no AddressKeyPacket left).
-// A row that does not open is told by its AddressKeyPacket alone.
+// and its parts make it one by invitedBy (design §6.1: an invitation
+// answered in Proton's web app has no AddressKeyPacket left). A row that
+// does not open is told by its AddressKeyPacket alone.
 func invitationRow(gr *GroupRow, packet json.RawMessage, own func(string) bool) bool {
 	if addressKeyPacket(packet) {
 		return true
@@ -285,7 +306,7 @@ func invitationRow(gr *GroupRow, packet json.RawMessage, own func(string) bool) 
 		return false
 	}
 	merged, err := ical.MergeEvent(texts(gr.Event.Parts))
-	return err == nil && organizedElsewhere(merged, own)
+	return err == nil && invitationComp(merged, nil, own)
 }
 
 // invitationNoise are what a client changes on every save of an invitation
@@ -389,8 +410,8 @@ func checkGroup(g Group, own func(string) bool) ([]*row, bool, error) {
 // else's invitation is still refused, whatever its key packets (design
 // §6.1): a row with an AddressKeyPacket, read from the row as received
 // (that field alone, whatever the others hold) whether it opens or not, or
-// a row that opens and names an ORGANIZER that is not one of own's
-// addresses. A row that is not a JSON object, which the cache never holds,
+// a row that opens and is an invitation by invitedBy (an ORGANIZER that
+// is not one of own's addresses, and an ATTENDEE). A row that is not a JSON object, which the cache never holds,
 // an empty group (the executor answers 404 first) and no own are faults.
 func PlanDelete(current Group, own func(string) bool) (WritePlan, error) {
 	switch {

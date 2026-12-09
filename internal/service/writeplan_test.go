@@ -2008,14 +2008,15 @@ func TestInvitationAlarmOnlyPlansPersonal(t *testing.T) {
 	t.Run("a series: each row whose alarms change", func(t *testing.T) {
 		organised := func(parts map[ical.PartKind]string) map[ical.PartKind]string {
 			parts[ical.SharedSigned] = strings.Replace(parts[ical.SharedSigned], "SEQUENCE:1", "SEQUENCE:1\r\nORGANIZER:mailto:"+organizerEmail, 1)
+			parts[ical.Attendees] = frag("UID:"+planUID, stamp, "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;X-PM-TOKEN=tokme:mailto:"+meEmail)
 			return parts
 		}
-		g := group(t, seed{id: "row-m", parts: organised(seriesParts("SEQUENCE:1")), foreign: allKinds},
-			seed{id: "row-x22", rid: rid(22), parts: organised(exceptionParts(22, "SEQUENCE:1")), foreign: allKinds},
-			seed{id: "row-x29", rid: rid(29), parts: organised(exceptionParts(29, "SEQUENCE:1")), foreign: allKinds})
-		org := "ORGANIZER:mailto:" + organizerEmail
-		body := cal(append(seriesBody("SEQUENCE:1"), org), append(alarmTo(t, exceptionBody(22, "SEQUENCE:1"), "-PT1H"), org),
-			append(exceptionBody(29, "SEQUENCE:1"), org))
+		g := group(t, seed{id: "row-m", parts: organised(seriesParts("SEQUENCE:1")), attendees: meStatus, foreign: allKinds},
+			seed{id: "row-x22", rid: rid(22), parts: organised(exceptionParts(22, "SEQUENCE:1")), attendees: meStatus, foreign: allKinds},
+			seed{id: "row-x29", rid: rid(29), parts: organised(exceptionParts(29, "SEQUENCE:1")), attendees: meStatus, foreign: allKinds})
+		org := []string{"ORGANIZER:mailto:" + organizerEmail, "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:" + meEmail}
+		body := cal(append(seriesBody("SEQUENCE:1"), org...), append(alarmTo(t, exceptionBody(22, "SEQUENCE:1"), "-PT1H"), org...),
+			append(exceptionBody(29, "SEQUENCE:1"), org...))
 		wantPersonal(t, plan(t, g, body), [2]string{"row-x22", `[{"Type":1,"Trigger":"-PT1H"}]`})
 	})
 }
@@ -2116,6 +2117,37 @@ func TestNoOrganizerNotInvitation(t *testing.T) {
 	refusedWith(t, err, RefuseNotOurs)
 }
 
+// An ORGANIZER that is not the account's without any ATTENDEE (an .ics
+// imported from a ticketing site) is no invitation (design §6.1): the
+// account's own event, edited through the sync call and deletable.
+func TestOrganizerWithoutAttendeesNotInvitation(t *testing.T) {
+	org := "ORGANIZER;CN=Tickets:mailto:noreply@example.org"
+	parts := masterParts()
+	parts[ical.SharedSigned] = strings.Replace(parts[ical.SharedSigned], "SEQUENCE:2", "SEQUENCE:2\r\n"+org, 1)
+	g := group(t, seed{id: "row-m", parts: parts})
+	p := plan(t, g, cal(with(t, append(masterBody(), org), map[string]string{"SUMMARY:Standup": "SUMMARY:Planning"})))
+	onlyUpdate(t, p, "row-m")
+	if len(p.Personal) != 0 {
+		t.Errorf("personal writes %v, want none", p.Personal)
+	}
+	deletesEveryRow(t, g)
+	// The body alone: a foreign ORGANIZER without ATTENDEE claims no
+	// invitation, so a body outside the write subset is refused at once.
+	lenient := func(lines []string) ical.Incoming {
+		in, err := ical.ParseLenient([]byte(cal(append(lines, "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO"))))
+		if err != nil || in.Unwritable == nil {
+			t.Fatalf("ParseLenient: %v (unwritable %v)", err, in.Unwritable)
+		}
+		return in
+	}
+	if claimsInvitation(lenient(append(masterBody(), org)), ownTest) {
+		t.Error("a foreign ORGANIZER without ATTENDEE claims an invitation")
+	}
+	if !claimsInvitation(lenient(invitationBody()), ownTest) {
+		t.Error("an invitation's body does not claim one")
+	}
+}
+
 // Deleting an invitation stays refused whatever its key packets: an
 // upgraded one (no AddressKeyPacket) as an auto-added one; an exception row
 // alone is enough.
@@ -2128,7 +2160,8 @@ func TestInvitationDeleteRefused(t *testing.T) {
 				ical.SharedSigned:    frag("UID:"+planUID, stamp, "SEQUENCE:1", "RECURRENCE-ID;TZID=Europe/Paris:20261122T100000", "DTSTART;TZID=Europe/Paris:20261122T100000", "DTEND;TZID=Europe/Paris:20261122T110000", "ORGANIZER:mailto:"+organizerEmail),
 				ical.SharedEncrypted: frag("UID:"+planUID, stamp, "SUMMARY:Standup"),
 				ical.CalendarSigned:  frag("UID:"+planUID, stamp, "STATUS:CONFIRMED"),
-			}}),
+				ical.Attendees:       frag("UID:"+planUID, stamp, "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;X-PM-TOKEN=tokme:mailto:"+meEmail),
+			}, attendees: meStatus}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, r := range g.Rows {

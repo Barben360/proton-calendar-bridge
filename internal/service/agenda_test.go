@@ -985,9 +985,10 @@ func TestAddressesWithoutAnySyncedCalendar(t *testing.T) {
 	}
 }
 
-// Invitations: the filter keeps those organized by someone else, "unanswered"
-// those the account has not answered; each carries the organizer and the
-// account's own answer.
+// Invitations: the filter keeps those organized by someone else with
+// attendees, "unanswered" those the account has not answered; each carries
+// the organizer and the account's own answer. A foreign ORGANIZER without
+// any ATTENDEE (an .ics imported from a ticketing site) is no invitation.
 func TestOccurrencesInvitationFilter(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
@@ -1010,6 +1011,7 @@ func TestOccurrencesInvitationFilter(t *testing.T) {
 	add("declined@x", base+14400, org, att("DECLINED", me))
 	add("tentative@x", base+18000, org, att("TENTATIVE", me))
 	add("plain@x", base+21600)
+	add("ticket@x", base+25200, "ORGANIZER;CN=Tickets:mailto:noreply@example.org")
 	r.sync(t, false)
 
 	list := func(mode string) map[string]string {
@@ -1033,8 +1035,8 @@ func TestOccurrencesInvitationFilter(t *testing.T) {
 		t.Errorf("unanswered: %v, want %v", got, want)
 	}
 	every := list("")
-	if len(every) != 7 || every["own@x"] != "" || every["plain@x"] != "" || every["pending@x"] == "" {
-		t.Errorf("no filter: %v, want all seven, only the invitations carrying one", every)
+	if len(every) != 8 || every["own@x"] != "" || every["plain@x"] != "" || every["ticket@x"] != "" || every["pending@x"] == "" {
+		t.Errorf("no filter: %v, want all eight, only the invitations carrying one", every)
 	}
 	_, err := r.svc.Occurrences(t.Context(), service.OccurrencesRequest{From: at(base), To: at(base + day), Invitations: "mine"})
 	if err == nil {
@@ -1049,6 +1051,50 @@ func TestOccurrencesInvitationFilter(t *testing.T) {
 		if fmt.Sprint(d.Invitation) != fmt.Sprint(o.Invitation) {
 			t.Errorf("%s: Event's invitation %v, list's %v", o.Summary, d.Invitation, o.Invitation)
 		}
+	}
+}
+
+// The account's answer is the PARTSTAT of its first ATTENDEE line that
+// holds one (NEEDS-ACTION holds none), and the decline that frees the time
+// reads that same answer: with two lines of the account's, NEEDS-ACTION then
+// DECLINED is declined and free, ACCEPTED then DECLINED accepted and busy,
+// in the list and in Event.
+func TestAccountAnswerOfTwoOwnLines(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, "alias@proton.local")
+	})
+	r.signIn(t)
+	me := r.loadState(t).Address
+	org := "ORGANIZER;CN=Them:mailto:them@example.org"
+	att := func(partstat, addr string) string { return "ATTENDEE;PARTSTAT=" + partstat + ";CN=X:mailto:" + addr }
+	add := func(uid string, start int64, extra ...string) {
+		r.f.AddEvent(r.cal, protontest.Event{UID: uid, Start: start, End: start + 3600, Card: card(uid, uid, start, extra...)})
+	}
+	add("pending-declined@x", base, org, att("NEEDS-ACTION", me), att("DECLINED", "alias@proton.local"))
+	add("accepted-declined@x", base+3600, org, att("ACCEPTED", me), att("DECLINED", "alias@proton.local"))
+	r.sync(t, false)
+	want := map[string]string{"pending-declined@x": "declined false", "accepted-declined@x": "accepted true"}
+	got := map[string]string{}
+	for _, o := range occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + day)}).Items {
+		if o.Invitation == nil {
+			t.Fatalf("%s is no invitation", o.Summary)
+		}
+		got[o.Summary] = fmt.Sprintf("%s %t", o.Invitation.Answer, o.Busy)
+		d, err := r.svc.Event(t.Context(), o.Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := fmt.Sprintf("%s %t", d.Invitation.Answer, d.Busy(d.Data)); e != want[o.Summary] {
+			t.Errorf("%s: Event answer and busy %q, want %q", o.Summary, e, want[o.Summary])
+		}
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("answer and busy %v, want %v", got, want)
+	}
+	fb, _, err := r.svc.FreeBusy(t.Context(), service.OccurrencesRequest{From: at(base - day), To: at(base + day)})
+	if err != nil || len(fb) != 1 || !fb[0].Start.Equal(at(base+3600)) {
+		t.Errorf("free/busy %v, %v; want the accepted one alone", fb, err)
 	}
 }
 

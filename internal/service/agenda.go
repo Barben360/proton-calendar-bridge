@@ -111,51 +111,66 @@ const (
 	AnswerDeclined    = "declined"
 )
 
-// InvitationInfo says an event is someone else's invitation: its ORGANIZER
-// is set and is not one of the account's addresses. Answer is the account's
-// own PARTSTAT (one of the Answer values): that of the ATTENDEE with one of
-// its addresses, needs-action when there is none or it is none of the
-// others.
+// InvitationInfo says an event is someone else's invitation (invitedBy:
+// its ORGANIZER is set and is not one of the account's addresses, and it
+// has an ATTENDEE). Answer is the account's own answer (accountAnswer, one
+// of the Answer values).
 type InvitationInfo struct {
 	Organizer string `json:"organizer"`
 	Answer    string `json:"answer"`
 }
 
 // invitationOf judges src (a component of data, its master) as an
-// invitation; nil when it is not. An occurrence overridden without an
-// ORGANIZER or ATTENDEEs of its own keeps the series'.
+// invitation by invitedBy; nil when it is not. An occurrence overridden
+// without an ORGANIZER or ATTENDEEs of its own keeps the series'.
 func invitationOf(src, data EventData, own func(string) bool) *InvitationInfo {
 	organizer := src.Organizer
 	if organizer == nil {
 		organizer = data.Organizer
 	}
-	if organizer == nil || strings.TrimSpace(organizer.Email) == "" || own(organizer.Email) {
+	if organizer == nil {
 		return nil
 	}
-	attendees := src.Attendees
-	if len(attendees) == 0 {
-		attendees = data.Attendees
+	email, ok := invitedBy(organizer.Email, len(attendeesOf(src, data)) > 0, own)
+	if !ok {
+		return nil
 	}
-	answer := AnswerNeedsAction
-	for _, a := range attendees {
+	return &InvitationInfo{Organizer: email, Answer: accountAnswer(src, data, own)}
+}
+
+// attendeesOf is src's ATTENDEEs, data's (its series') when it has none.
+func attendeesOf(src, data EventData) []EventPerson {
+	if len(src.Attendees) > 0 {
+		return src.Attendees
+	}
+	return data.Attendees
+}
+
+// accountAnswer is the account's own answer to src (a component of data,
+// its master; an occurrence overridden without ATTENDEEs of its own keeps
+// the series'): the PARTSTAT of the first ATTENDEE line of one of its
+// addresses that holds an answer (ACCEPTED, TENTATIVE or DECLINED; any
+// other, NEEDS-ACTION or none included, is none), else AnswerNeedsAction.
+// The view's answer and the decline that frees the time (declinedByAccount)
+// both read it, so they never disagree when the account has two lines.
+func accountAnswer(src, data EventData, own func(string) bool) string {
+	for _, a := range attendeesOf(src, data) {
 		if a.Email == "" || !own(a.Email) {
 			continue
 		}
-		// The first ATTENDEE line of the account's decides.
 		if v := strings.ToLower(a.Status); v == AnswerAccepted || v == AnswerTentative || v == AnswerDeclined {
-			answer = v
+			return v
 		}
-		break
 	}
-	return &InvitationInfo{Organizer: organizer.Email, Answer: answer}
+	return AnswerNeedsAction
 }
 
 // AgendaOccurrence is one occurrence with what a list shows of it. Summary,
 // Location, Description, ExternalOrganizer and Busy are the occurrence's
 // own (an override's when it is one). ExternalOrganizer: its ORGANIZER is not one
 // of the account's addresses. Busy: TRANSP is not TRANSPARENT, STATUS is
-// not CANCELLED and the account itself has not declined it (an ATTENDEE of
-// one of its addresses with PARTSTAT=DECLINED).
+// not CANCELLED and the account itself has not declined it (its answer,
+// accountAnswer, is declined).
 type AgendaOccurrence struct {
 	Ref               EventRef
 	ETag              string
@@ -701,21 +716,11 @@ func expandObject(cal, calType string, obj Object, q agendaQuery, own func(strin
 	return out, last, nil
 }
 
-// declinedByAccount: the account itself declined src (an ATTENDEE of one of
-// its own addresses with PARTSTAT=DECLINED), so the time is free for it. An
-// occurrence overridden without attendees of its own keeps the series'
-// (data's); another attendee's decline says nothing of the account.
+// declinedByAccount: the account itself declined src (its answer,
+// accountAnswer, is declined), so the time is free for it. Another
+// attendee's decline says nothing of the account.
 func declinedByAccount(src, data EventData, own func(string) bool) bool {
-	attendees := src.Attendees
-	if len(attendees) == 0 {
-		attendees = data.Attendees
-	}
-	for _, a := range attendees {
-		if a.Email != "" && own(a.Email) && strings.EqualFold(a.Status, "DECLINED") {
-			return true
-		}
-	}
-	return false
+	return accountAnswer(src, data, own) == AnswerDeclined
 }
 
 // splitObject is a rendered object's master (zero when it has none) and
