@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
@@ -83,6 +84,9 @@ func BuildReply(r Reply) (Message, error) {
 	if r.From == "" || strings.ContainsAny(r.From, "\r\n") {
 		return Message{}, errors.New("building a reply: the answering address is empty or malformed")
 	}
+	if r.To == "" || strings.ContainsAny(r.To, "\r\n") {
+		return Message{}, errors.New("building a reply: the organiser's address is empty or malformed")
+	}
 	if _, ok := r.Event.Get("UID"); !ok {
 		return Message{}, errors.New("building a reply: the event has no UID")
 	}
@@ -122,14 +126,17 @@ func BuildReply(r Reply) (Message, error) {
 		subject, verb = "Accepted: ", "has accepted"
 	case AnswerTentative:
 		subject, verb = "Tentatively accepted: ", "has tentatively accepted"
-	default:
+	case AnswerDeclined:
 		subject, verb = "Declined: ", "has declined"
 	}
-	body := fmt.Sprintf("%s %s: %s, %s", r.From, verb, data.Summary, startText(data.Start))
+	// The summary goes into a mail header and the body's first line: an
+	// escaped newline in it must not become a line break there.
+	summary := oneLine(data.Summary)
+	body := fmt.Sprintf("%s %s: %s, %s", r.From, verb, summary, startText(data.Start))
 	if r.Comment != "" {
 		body += "\n\n" + r.Comment
 	}
-	return Message{Subject: subject + data.Summary, Body: body, ICS: ics}, nil
+	return Message{Subject: subject + summary, Body: body, ICS: ics}, nil
 }
 
 // startText is an event's start as people read it: "Mon 9 Dec 2026 09:00
@@ -152,4 +159,14 @@ func startText(t ical.Time) string {
 		return text + " (" + t.TZID + ")"
 	}
 	return text + " (UTC)"
+}
+
+// oneLine replaces every control character (CR and LF included) by a space.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }

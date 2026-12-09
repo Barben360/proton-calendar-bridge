@@ -109,7 +109,7 @@ func TestReplyICSHasOneAttendeeWithPartstat(t *testing.T) {
 func TestReplyProtonOrganizerFlag(t *testing.T) {
 	t.Parallel()
 	for _, proton := range []bool{false, true} {
-		m, err := mail.BuildReply(mail.Reply{From: "me@x", Answer: mail.AnswerDeclined, ProtonOrganizer: proton, Event: timed(t), Now: now})
+		m, err := mail.BuildReply(mail.Reply{From: "me@x", To: "olive@x", Answer: mail.AnswerDeclined, ProtonOrganizer: proton, Event: timed(t), Now: now})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +126,7 @@ func TestReplyCopiesSeriesLines(t *testing.T) {
 	src := vevent(t, "UID:s@x", "DTSTART;TZID=Europe/Paris:20261209T090000", "DTEND;TZID=Europe/Paris:20261209T100000",
 		"RRULE:FREQ=WEEKLY;BYDAY=WE", "EXDATE;TZID=Europe/Paris:20261216T090000,20261223T090000",
 		"EXDATE;TZID=Europe/Paris:20261230T090000", "SEQUENCE:2", "SUMMARY:S", "ORGANIZER:mailto:o@x")
-	m, err := mail.BuildReply(mail.Reply{From: "me@x", Answer: mail.AnswerTentative, Event: src, Now: now})
+	m, err := mail.BuildReply(mail.Reply{From: "me@x", To: "olive@x", Answer: mail.AnswerTentative, Event: src, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestReplyCopiesSeriesLines(t *testing.T) {
 
 	rec := vevent(t, "UID:s@x", "RECURRENCE-ID;TZID=Europe/Paris:20261216T090000", "DTSTART;TZID=Europe/Paris:20261216T100000",
 		"DTEND;TZID=Europe/Paris:20261216T110000", "SUMMARY:S")
-	m, err = mail.BuildReply(mail.Reply{From: "me@x", Answer: mail.AnswerAccepted, Event: rec, Now: now})
+	m, err = mail.BuildReply(mail.Reply{From: "me@x", To: "olive@x", Answer: mail.AnswerAccepted, Event: rec, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestReplyCopy(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			m, err := mail.BuildReply(mail.Reply{From: "me@x", Answer: tc.answer, Comment: tc.comment, Event: tc.ev, Now: now})
+			m, err := mail.BuildReply(mail.Reply{From: "me@x", To: "olive@x", Answer: tc.answer, Comment: tc.comment, Event: tc.ev, Now: now})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,11 +201,13 @@ func TestReplyCopy(t *testing.T) {
 
 func TestReplyRefusals(t *testing.T) {
 	t.Parallel()
-	good := mail.Reply{From: "me@x", Answer: mail.AnswerAccepted, Event: timed(t), Now: now}
+	good := mail.Reply{From: "me@x", To: "olive@x", Answer: mail.AnswerAccepted, Event: timed(t), Now: now}
 	bad := map[string]func(*mail.Reply){
 		"unknown answer": func(r *mail.Reply) { r.Answer = "maybe" },
 		"empty From":     func(r *mail.Reply) { r.From = "" },
 		"header From":    func(r *mail.Reply) { r.From = "me@x\r\nBcc: z@x" },
+		"empty To":       func(r *mail.Reply) { r.To = "" },
+		"header To":      func(r *mail.Reply) { r.To = "olive@x\r\nBcc: z@x" },
 		"no UID":         func(r *mail.Reply) { r.Event = vevent(t, "SUMMARY:x") },
 	}
 	for name, mut := range bad {
@@ -213,6 +215,25 @@ func TestReplyRefusals(t *testing.T) {
 		mut(&r)
 		if _, err := mail.BuildReply(r); err == nil {
 			t.Errorf("%s: nil error", name)
+		}
+	}
+}
+
+// An escaped newline in SUMMARY must not reach the Subject or the first
+// line of the body as a line break.
+func TestReplyKeepsHeaderOnOneLine(t *testing.T) {
+	t.Parallel()
+	for _, summary := range []string{`Plan\nBcc: z@x`, `Plan\r\nBcc: z@x`} {
+		ev := vevent(t, "UID:n@x", "DTSTART:20261209T080000Z", "SUMMARY:"+summary)
+		m, err := mail.BuildReply(mail.Reply{From: "me@x", To: "olive@x", Answer: mail.AnswerAccepted, Event: ev, Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.ContainsAny(m.Subject, "\r\n") {
+			t.Errorf("Subject %q holds a line break", m.Subject)
+		}
+		if first, _, _ := strings.Cut(m.Body, "\n"); !strings.HasSuffix(first, "(UTC)") {
+			t.Errorf("Body's first line %q is cut by a line break", first)
 		}
 	}
 }
