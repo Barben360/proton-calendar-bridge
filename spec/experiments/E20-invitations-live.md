@@ -60,7 +60,7 @@ Probes, all resuming one saved `pcb-lab` session (the sitting's single `pcb-lab`
 
 | Probe | What it reads or writes |
 |---|---|
-| `pcb-lab probe mail-access` | scopes of the session; `GET /mail/v4/messages?Limit=1` (field names only, `AttachmentInfo`, `Sender.IsProton`); `GET /core/v4/events/latest` and one core event (whether a `Messages` key exists); `GET /settings/calendar` (`AutoImportInvite`) |
+| `pcb-lab probe mail-access` | scopes of the session: the saved list (`scopes`, the login answer's, before two-factor) and `GET /core/v4/auth/scopes` (`session_scopes`, `has_mail_scope_session`, `auth_scopes`: as Proton holds them now, issue https://github.com/Barben360/proton-calendar-bridge/issues/133); `GET /mail/v4/messages?Limit=1` (field names only, `AttachmentInfo`, `Sender.IsProton`); `GET /core/v4/events/latest` and one core event (whether a `Messages` key exists); `GET /settings/calendar` (`AutoImportInvite`) |
 | `pcb-lab probe invitation-rows` | the facts above, per row modified since `--since` |
 | `pcb-lab probe invitation-alarm` | `PUT …/personal` with one alarm on one event; the only write, needs `--yes` |
 

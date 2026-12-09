@@ -1125,3 +1125,54 @@ func TestCalDAVInvitationAlarmPut(t *testing.T) {
 		t.Errorf("%d requests reached Proton's write routes, want 1", n)
 	}
 }
+
+// A Proton organizer's invitation arrives with an AddressKeyPacket; once
+// the account answers it in Proton's web app, Proton replaces that packet
+// with a SharedKeyPacket on the same row (E20, issue #134). pcb synced the
+// row while pending, so its pin holds the first packets. Thunderbird's
+// alarm edit afterwards still answers 204 through one PUT …/personal: that
+// path sends no part and encrypts nothing, so the changed packet does not
+// refuse it (the pin itself is kept, and guards every write of parts).
+func TestCalDAVAlarmOnAnUpgradedProtonInvitation(t *testing.T) {
+	t.Parallel()
+	const uid = "tb-invite-7f3a@example.org"
+	body, err := os.ReadFile("testdata/thunderbird-invitation-alarm.ics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := protontest.Event{UID: uid, Start: base, End: base + 3600, Author: "boss@example.org", AddressKeyPacket: true,
+		Notifications: []protontest.Notification{},
+		Card: card(uid, "Board review", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+			"ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;X-PM-TOKEN=tokme:mailto:pcbfake@proton.local",
+			"DESCRIPTION:Quarterly numbers", "SEQUENCE:0")}
+	var cal, id string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		id = f.AddEvent(cal, pending)
+	})
+	href := objPath(cal, uid)
+	if r.body(t, href) == "" {
+		t.Fatal("precondition: the pending invitation is not served")
+	}
+
+	// Answered in Proton's web app: same row, same content, the
+	// AddressKeyPacket and AddressID replaced by a SharedKeyPacket.
+	upgraded := pending
+	upgraded.AddressKeyPacket = false
+	r.f.UpdateEvent(cal, id, upgraded)
+	r.next(t)
+	before := r.etag(t, href)
+
+	rec := r.put(href, string(body), "If-Match", before)
+	wantStatus(t, rec, http.StatusNoContent)
+	calls := r.f.PersonalCalls()
+	if len(calls) != 1 || calls[0].EventID != id || string(calls[0].Body["Notifications"]) != `[{"Type":1,"Trigger":"-PT15M"}]` {
+		t.Fatalf("personal calls %+v, want one on the row with the reminder", calls)
+	}
+	if n := r.sent(); n != 1 {
+		t.Errorf("%d requests reached Proton's write routes, want the PUT …/personal alone", n)
+	}
+	if got := r.body(t, href); !strings.Contains(got, "TRIGGER:-PT15M\r\n") {
+		t.Errorf("the GET after the write lacks the reminder:\n%s", got)
+	}
+}

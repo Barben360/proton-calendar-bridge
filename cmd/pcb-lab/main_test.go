@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -255,6 +256,7 @@ func TestProbeMailAccessJSON(t *testing.T) {
 		"GET /core/v4/events/latest": labtest.R(200, `{"Code":1000,"EventID":"ev1"}`),
 		"GET /core/v4/events/ev1":    labtest.R(200, `{"Code":1000}`),
 		"GET /settings/calendar":     labtest.R(200, `{"Code":1000,"CalendarUserSettings":{"AutoImportInvite":0}}`),
+		"GET /core/v4/auth/scopes":   labtest.R(200, `{"Code":1000,"Scopes":["self","mail"]}`),
 	}})
 	dir := labEnv(t, f, "web-calendar@5.0.1")
 	rec := t.TempDir()
@@ -265,5 +267,9 @@ func TestProbeMailAccessJSON(t *testing.T) {
 	data := env["data"].(map[string]any)
 	if data["messages"].(map[string]any)["code"] != float64(9101) || data["auto_import_invite"] != float64(0) {
 		t.Errorf("data = %v", data)
+	}
+	if fmt.Sprint(data["session_scopes"]) != "[self mail]" || data["has_mail_scope_session"] != true ||
+		data["auth_scopes"].(map[string]any)["status"] != float64(200) {
+		t.Errorf("session scopes in data = %v", data)
 	}
 }

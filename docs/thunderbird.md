@@ -167,6 +167,7 @@ An invitation is an event someone else organises with attendees: its organizer i
 - Thunderbird's own lines (its stamps and `X-MOZ-*` properties) and your participation status are ignored, and the save is answered as done (204). Answer an invitation in the Proton web app for now.
 - Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline it in the Proton web app.
 - Thunderbird's acknowledgement of a reminder (`X-MOZ-LASTACK`) is not kept on an invitation (storing it would mean writing the organizer's event), so a reminder you dismissed in Thunderbird may show again after the next sync.
+- **When the organizer changes the meeting (moves it, edits it), Proton drops the reminders you set on it**, and Thunderbird shows it without them after the next sync. Set them again after each change. pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132.
 
 ### When Thunderbird disables a calendar
 

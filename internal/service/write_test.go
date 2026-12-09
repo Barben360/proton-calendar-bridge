@@ -2969,6 +2969,140 @@ func TestAgentEditOfAnInvitation(t *testing.T) {
 	contains(t, "the invitation", r.object(t, "w@x").Data, "TRIGGER:-PT10M\r\n")
 }
 
+// A Proton organizer's invitation, synced while pending (AddressKeyPacket),
+// then answered in Proton's web app (Proton replaces the packet with a
+// SharedKeyPacket on the same row, E20, issue #134): an agent's alarm edit
+// (the MCP event_update) is still written, through one PUT …/personal,
+// while the row's pin keeps the first packets.
+func TestAgentAlarmOnAnUpgradedProtonInvitation(t *testing.T) {
+	t.Parallel()
+	const me = "pcbfake@proton.local"
+	pending := protontest.Event{UID: "u@x", Start: base, End: base + 3600, Color: green, Author: "boss@example.org", AddressKeyPacket: true,
+		Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+		Card: card("u@x", "Board", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+			"ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokme:mailto:"+me)}
+	var id string
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) { id = f.AddEvent(cal, pending) }).start(t)
+	pin := r.pins(t, id)[id]
+	if pin.Address == "" || pin.Shared != "" {
+		t.Fatalf("precondition: the pending invitation is pinned with %+v, want its AddressKeyPacket alone", pin)
+	}
+	upgraded := pending
+	upgraded.AddressKeyPacket = false
+	r.f.UpdateEvent(r.cal, id, upgraded)
+	if p := r.s.next(t, false); calSync(t, p.Result, r.cal).Updated != 1 {
+		t.Fatalf("the pass did not store the upgraded row: %+v", calSync(t, p.Result, r.cal))
+	}
+
+	obj := r.object(t, "u@x")
+	ref := service.EventRef{CalendarID: r.cal, UID: "u@x"}
+	if _, err := r.svc.UpdateEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, service.EventFields{Alarms: &[]int{10}}, false); err != nil {
+		t.Fatalf("alarms alone on the upgraded invitation: %v", err)
+	}
+	if p := r.f.PersonalCalls(); len(p) != 1 || p[0].EventID != id || len(r.f.SyncCalls()) != 0 {
+		t.Errorf("%d personal calls and %d sync calls, want one personal call on the row", len(p), len(r.f.SyncCalls()))
+	}
+	contains(t, "the invitation", r.object(t, "u@x").Data, "TRIGGER:-PT10M\r\n")
+	if got := r.pins(t, id)[id]; got != pin {
+		t.Errorf("pin after the write %+v, want the first packets %+v", got, pin)
+	}
+}
+
+// A row whose pin changed and that the cache still holds as an invitation,
+// while the refresh serves it as the account's own event (ORGANIZER the
+// account's, under a new SharedKeyPacket): the plan on the cache is of
+// alarms alone, the plan on the refreshed rows sends parts. The second is
+// refused 403 untrusted-key too, nothing sent.
+func TestChangedPinRefusesTheFreshPlanOfParts(t *testing.T) {
+	t.Parallel()
+	const me = "pcbfake@proton.local"
+	attendee := "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED;X-PM-TOKEN=tokme:mailto:" + me
+	alarms := []protontest.Notification{{Type: 1, Trigger: "-PT30M"}}
+	var id string
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		id = f.AddEvent(cal, protontest.Event{UID: "f@x", Start: base, End: base + 3600, Color: green, Author: "boss@example.org",
+			Notifications: alarms, Card: card("f@x", "Board", base, "ORGANIZER;CN=Boss:mailto:boss@example.org", attendee)})
+	}).start(t)
+	obj := r.object(t, "f@x")
+	r.f.UpdateEvent(r.cal, id, protontest.Event{UID: "f@x", Start: base, End: base + 3600, Color: green,
+		Notifications: alarms, Card: card("f@x", "Board", base, "ORGANIZER;CN=Me:mailto:"+me, attendee)})
+
+	_, err := r.put(t, "f@x.ics", edit(t, obj.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{})
+	wantRefused(t, err, service.RefuseUntrustedKey)
+	if n, p := len(r.f.SyncCalls()), len(r.f.PersonalCalls()); n != 0 || p != 0 {
+		t.Errorf("%d sync calls and %d personal calls, want none", n, p)
+	}
+}
+
+// The account's own event whose pin changed takes no alarm edit either:
+// an update of its alarms is a Sync call with parts, refused untrusted-key
+// (403 over CalDAV, exit 10 to an agent) whether a sync pass stored the
+// changed row or not.
+func TestChangedPinRefusesAnAlarmEditOfAnOwnEvent(t *testing.T) {
+	t.Parallel()
+	for _, pass := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no pass", true: "after a pass"}[pass], func(t *testing.T) {
+			t.Parallel()
+			var id string
+			seed := protontest.Event{UID: "a@x", Start: base, End: base + 3600, Color: green,
+				Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}}, Card: card("a@x", "Lunch", base)}
+			r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) { id = f.AddEvent(cal, seed) }).start(t)
+			r.f.UpdateEvent(r.cal, id, seed) // the same content under another session key
+			if pass {
+				if p := r.s.next(t, false); calSync(t, p.Result, r.cal).Updated != 1 {
+					t.Fatalf("the pass did not store the swapped row: %+v", calSync(t, p.Result, r.cal))
+				}
+			}
+			obj := r.object(t, "a@x")
+			_, err := r.svc.UpdateEvent(t.Context(), service.EventRef{CalendarID: r.cal, UID: "a@x"}, obj.ETag, service.ScopeSeries,
+				service.EventFields{Alarms: &[]int{10}}, false)
+			_ = wantExit(t, err, exitcode.MustAct) // an agent's refusal (writeError)
+			var wr *service.WriteRefusal
+			if !errors.As(err, &wr) || wr.Code != service.RefuseUntrustedKey {
+				t.Fatalf("error %v, want a refusal %s", err, service.RefuseUntrustedKey)
+			}
+			if n, p := len(r.f.SyncCalls()), len(r.f.PersonalCalls()); n != 0 || p != 0 {
+				t.Errorf("%d sync calls and %d personal calls, want none", n, p)
+			}
+		})
+	}
+}
+
+// A write that is the first to see an invitation's upgrade (no sync pass
+// since): it is planned on the refreshed rows, so a client's ETag from
+// before the upgrade answers 412, as for any change on Proton's side; the
+// client's retry with the new ETag is written.
+func TestAlarmEditFirstToSeeTheUpgrade(t *testing.T) {
+	t.Parallel()
+	pending := protontest.Event{UID: "u@x", Start: base, End: base + 3600, Color: green, Author: "boss@example.org", AddressKeyPacket: true,
+		Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}},
+		Card: card("u@x", "Board", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+			"ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokme:mailto:pcbfake@proton.local")}
+	var id string
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) { id = f.AddEvent(cal, pending) }).start(t)
+	obj := r.object(t, "u@x")
+	upgraded := pending
+	upgraded.AddressKeyPacket = false
+	r.f.UpdateEvent(r.cal, id, upgraded)
+
+	body := edit(t, obj.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M")
+	_, err := r.put(t, "u@x.ics", body, service.Precondition{IfMatch: obj.ETag})
+	wantIs(t, err, service.ErrPreconditionFailed)
+	if n := len(r.f.PersonalCalls()); n != 0 {
+		t.Fatalf("%d personal calls on a stale ETag", n)
+	}
+	cur := r.object(t, "u@x")
+	if cur.ETag == obj.ETag {
+		t.Fatal("the refresh did not store the upgraded row")
+	}
+	if _, err := r.put(t, "u@x.ics", edit(t, cur.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: cur.ETag}); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	if p := r.f.PersonalCalls(); len(p) != 1 || p[0].EventID != id || len(r.f.SyncCalls()) != 0 {
+		t.Errorf("%d personal calls and %d sync calls, want one personal call on the row", len(p), len(r.f.SyncCalls()))
+	}
+}
+
 // An invitation's recurrence is only compared, never written: one outside
 // Proton's write subset (a YEARLY BYDAY rule, Outlook's "second Monday of
 // March") takes an alarm edit, through PUT …/personal. The account's own

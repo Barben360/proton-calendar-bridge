@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"time"
 
@@ -23,8 +24,16 @@ import (
 
 // MailAccessResult is what MailAccess measured.
 type MailAccessResult struct {
-	Scopes               []string `json:"scopes"`
-	HasMailScope         bool     `json:"has_mail_scope"`
+	// Scopes is the list the saved session holds: the login answer's,
+	// before any two-factor step.
+	Scopes       []string `json:"scopes"`
+	HasMailScope bool     `json:"has_mail_scope"`
+	// SessionScopes is the list GET /core/v4/auth/scopes answers now, after
+	// any two-factor step (issue #133); nil when that request failed
+	// (AuthScopes says how).
+	SessionScopes        []string `json:"session_scopes"`
+	HasMailScopeSession  bool     `json:"has_mail_scope_session"`
+	AuthScopes           Access   `json:"auth_scopes"`
 	Messages             Access   `json:"messages"`
 	MessageFields        []string `json:"message_fields"`
 	AttachmentInfo       bool     `json:"attachment_info"`
@@ -82,16 +91,27 @@ func keyNames(m map[string]json.RawMessage) []string {
 // list row has, whether the core event stream carries messages, and the
 // account's AutoImportInvite setting. Only field names and flags leave it.
 func MailAccess(ctx context.Context, s *session.Session, rec *record.Recorder) (MailAccessResult, error) {
-	res := MailAccessResult{Scopes: s.Scopes}
-	for _, sc := range s.Scopes {
-		if sc == "mail" {
-			res.HasMailScope = true
-		}
-	}
+	res := MailAccessResult{Scopes: s.Scopes, HasMailScope: slices.Contains(s.Scopes, "mail")}
 	hc, st := newRecorder()
 	c, err := s.API(hc, nil)
 	if err != nil {
 		return res, err
+	}
+
+	// The session's scopes as Proton holds them now: the saved list is the
+	// login answer's, from before the two-factor step.
+	var scopes json.RawMessage
+	res.AuthScopes, scopes, err = probeGet(ctx, c, st, rec, "auth-scopes", "/core/v4/auth/scopes", nil, nil)
+	if err != nil {
+		return res, err
+	}
+	if !res.AuthScopes.Failed() {
+		var body struct{ Scopes []string }
+		if err := json.Unmarshal(scopes, &body); err != nil {
+			return res, fmt.Errorf("decoding the session's scopes: %w", err)
+		}
+		res.SessionScopes = body.Scopes
+		res.HasMailScopeSession = slices.Contains(body.Scopes, "mail")
 	}
 
 	// The message list: field names only.
