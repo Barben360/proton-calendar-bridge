@@ -242,7 +242,7 @@ func (r *rig) webPut(t *testing.T, uid string, body []byte) {
 		t.Fatal(err)
 	}
 	p, err := service.Plan(service.OpenGroup(g, keys), in, service.Defaults{PartDay: []ical.Notification{{Type: 1, Trigger: "-PT1H"}},
-		Signer: addr, CalendarPrimary: r.f.CalendarKeyRing(r.cal), Now: t0})
+		Signer: addr, CalendarPrimary: r.f.CalendarKeyRing(r.cal), Now: t0, Own: func(string) bool { return true }})
 	if err != nil || len(p.Ops) == 0 {
 		t.Fatalf("web edit plan: %d ops, %v", len(p.Ops), err)
 	}
@@ -2771,4 +2771,120 @@ func TestAnExceptionEditUnderAMasterWithoutSequenceIsWritten(t *testing.T) {
 	}
 	data := r.object(t, "other@x").Data
 	contains(t, "the series", data, "SUMMARY:Moved again\r\n", "SEQUENCE:0\r\n")
+}
+
+// Design §6.1 through the service, on the fake: an invitation (ORGANIZER
+// someone else's; answered in the web app, so no AddressKeyPacket; parts
+// the organizer's) takes an alarm change through PUT …/personal alone,
+// never the sync call; the cache holds the new alarm at once, under a new
+// ETag. Thunderbird's lines alone change nothing and send nothing; any other
+// change and a DELETE are refused, sending nothing. An event the account
+// organises (its own address as ORGANIZER) is written as before: the
+// account's addresses reach the planner.
+func TestInvitationAlarmPutWritesPersonal(t *testing.T) {
+	t.Parallel()
+	const me = "pcbfake@proton.local"
+	attendee := "ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokme:mailto:" + me
+	var invID string
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		invID = f.AddEvent(cal, protontest.Event{UID: "i@x", Start: base, End: base + 3600, Color: green, Author: "boss@external.test",
+			Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}, {Type: 0, Trigger: "-PT2H"}},
+			Card:          card("i@x", "Board", base, "ORGANIZER;CN=Boss:mailto:boss@external.test", attendee)})
+		f.AddEvent(cal, protontest.Event{UID: "o@x", Start: base, End: base + 3600, Color: green,
+			Card: card("o@x", "Mine", base, "ORGANIZER;CN=Me:mailto:"+me, "ATTENDEE;CN=Ann;PARTSTAT=ACCEPTED;X-PM-TOKEN=tokann:mailto:ann@example.org")})
+	}).start(t)
+	if raw := string(r.proton(t, "i@x")[0].Raw); !strings.Contains(raw, `"AddressKeyPacket":null`) {
+		t.Fatalf("precondition: the invitation row carries an AddressKeyPacket: %s", raw)
+	}
+	nothingSent := func(t *testing.T, what string, personal int) {
+		t.Helper()
+		if n := len(r.f.SyncCalls()); n != 0 {
+			t.Errorf("%s: %d sync calls, want none", what, n)
+		}
+		if n := len(r.f.PersonalCalls()); n != personal {
+			t.Errorf("%s: %d personal calls, want %d", what, n, personal)
+		}
+	}
+
+	obj := r.object(t, "i@x")
+	noise := edit(t, edit(t, obj.Data, "DTSTAMP:20270115T080000Z", "DTSTAMP:20270201T090000Z"),
+		"SUMMARY:Board", "SUMMARY:Board\r\nLAST-MODIFIED:20270201T090000Z\r\nX-MOZ-GENERATION:2\r\nX-MOZ-LASTACK:20270201T090000Z")
+	if _, err := r.put(t, "i@x.ics", noise, service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("Thunderbird's lines alone: %v", err)
+	}
+	nothingSent(t, "Thunderbird's lines alone", 0)
+	accepted := edit(t, obj.Data, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED")
+	if _, err := r.put(t, "i@x.ics", accepted, service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("the account's answer: %v", err)
+	}
+	nothingSent(t, "the account's answer (ignored until phase 2)", 0)
+	_, err := r.put(t, "i@x.ics", edit(t, edit(t, obj.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), "SUMMARY:Board", "SUMMARY:Mine now"),
+		service.Precondition{IfMatch: obj.ETag})
+	wantRefused(t, err, service.RefuseInvitation)
+	err = r.svc.DeleteObject(t.Context(), r.cal, "i@x.ics", service.Precondition{IfMatch: obj.ETag})
+	wantRefused(t, err, service.RefuseInvitation)
+	nothingSent(t, "refusals", 0)
+
+	if _, err := r.put(t, "i@x.ics", edit(t, noise, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: obj.ETag}); err != nil {
+		t.Fatalf("an alarm change: %v", err)
+	}
+	nothingSent(t, "an alarm change", 1)
+	call := r.f.PersonalCalls()[0]
+	if call.EventID != invID || string(call.Body["Notifications"]) != `[{"Type":1,"Trigger":"-PT10M"},{"Type":0,"Trigger":"-PT2H"}]` ||
+		string(call.Body["Color"]) != "null" || len(call.Body) != 2 {
+		t.Errorf("personal call to %s: %v", call.EventID, call.Body)
+	}
+	if n := r.storedNotifications(t, "i@x"); n != `[{"Type":1,"Trigger":"-PT10M"},{"Type":0,"Trigger":"-PT2H"}]` {
+		t.Errorf("Proton holds Notifications %s", n)
+	}
+	after := r.object(t, "i@x")
+	if after.ETag == obj.ETag {
+		t.Error("the ETag did not change")
+	}
+	contains(t, "the object after the write", after.Data, "TRIGGER:-PT10M\r\n", "SUMMARY:Board\r\n", "DTSTAMP:20270115T080000Z\r\n")
+	lacks(t, "the object after the write", after.Data, "X-MOZ-", "LAST-MODIFIED")
+	if p := r.f.PersonalCalls(); len(p) != 1 {
+		t.Fatalf("%d personal calls", len(p))
+	}
+
+	t.Run("Proton refuses", func(t *testing.T) {
+		cur := r.object(t, "i@x")
+		r.f.FailNext(http.MethodPut, "/calendar/v1/"+r.cal+"/events/"+invID+"/personal", http.StatusUnprocessableEntity, 2001, 0)
+		_, err := r.put(t, "i@x.ics", edit(t, cur.Data, "TRIGGER:-PT10M", "TRIGGER:-PT20M"), service.Precondition{IfMatch: cur.ETag})
+		wantRefused(t, err, service.RefuseProtonRefused)
+		if got := r.object(t, "i@x"); got.ETag != cur.ETag {
+			t.Error("the refused write changed the cache")
+		}
+	})
+	t.Run("an answer lost after Proton applied it", func(t *testing.T) {
+		cur := r.object(t, "i@x")
+		r.tr.set(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/personal") {
+				if res, err := send(); err == nil {
+					_ = res.Body.Close()
+				}
+				return nil, errReset
+			}
+			return send()
+		})
+		defer r.tr.set(nil)
+		if _, err := r.put(t, "i@x.ics", edit(t, cur.Data, "TRIGGER:-PT10M", "TRIGGER:-PT25M"), service.Precondition{IfMatch: cur.ETag}); err != nil {
+			t.Fatalf("a write the read-back confirms: %v", err)
+		}
+		contains(t, "the object", r.object(t, "i@x").Data, "TRIGGER:-PT25M\r\n")
+	})
+	t.Run("Proton fails without applying it", func(t *testing.T) {
+		cur := r.object(t, "i@x")
+		r.f.FailNext(http.MethodPut, "/calendar/v1/"+r.cal+"/events/"+invID+"/personal", http.StatusBadGateway, 0, 0)
+		_, err := r.put(t, "i@x.ics", edit(t, cur.Data, "TRIGGER:-PT25M", "TRIGGER:-PT40M"), service.Precondition{IfMatch: cur.ETag})
+		wantUnconfirmed(t, err)
+	})
+
+	mine := r.object(t, "o@x")
+	if _, err := r.put(t, "o@x.ics", edit(t, mine.Data, "SUMMARY:Mine", "SUMMARY:Still mine"), service.Precondition{IfMatch: mine.ETag}); err != nil {
+		t.Fatalf("an edit of an event the account organises: %v", err)
+	}
+	if n := len(r.f.SyncCalls()); n != 1 {
+		t.Errorf("%d sync calls, want the own event's one", n)
+	}
 }

@@ -649,8 +649,8 @@ func changedPackets(pins map[string]cache.Pin, fresh []events.Row) (id, field st
 }
 
 // writeDefaults are a plan's calendar inputs: the default notifications,
-// the sealing keys and the write time.
-func writeDefaults(a *calendar.Access, now time.Time) Defaults {
+// the sealing keys, the write time and the account's addresses.
+func writeDefaults(a *calendar.Access, now time.Time, own func(string) bool) Defaults {
 	conv := func(ns []calendar.Notification) []ical.Notification {
 		if ns == nil {
 			return nil
@@ -662,7 +662,7 @@ func writeDefaults(a *calendar.Access, now time.Time) Defaults {
 		return out
 	}
 	return Defaults{PartDay: conv(a.Settings.DefaultPartDayNotifications), FullDay: conv(a.Settings.DefaultFullDayNotifications),
-		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now}
+		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own}
 }
 
 // planned is a plan and what sending it needs.
@@ -776,7 +776,10 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	if err != nil {
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
-	if len(p.Ops) == 0 {
+	switch {
+	case len(p.Personal) > 0:
+		return PutResult{}, l.executePersonal(ctx, w, in.UID, p.Personal)
+	case len(p.Ops) == 0:
 		return PutResult{}, nil
 	}
 	if err := l.execute(ctx, w, in.UID, st.group, p, false); err != nil {
@@ -846,7 +849,8 @@ func (l *Local) serveLog() *slog.Logger {
 // preparePut is PutObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the refresh, the checks, the plan, and for a create at
 // a name of the client's, its alias. It returns the object's state and the
-// plan; the plan's Ops are empty when there is nothing to send.
+// plan; the plan's Ops and Personal are empty when there is nothing to
+// send.
 func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
 	fresh, err := l.listRows(pre, w, in.UID)
 	if err != nil {
@@ -895,8 +899,9 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if err := checkPrecondition(cond, st.live, etag); err != nil {
 		return objectState{}, planned{}, err
 	}
+	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		return Plan(g, in, writeDefaults(a, l.o.Now()))
+		return Plan(g, in, writeDefaults(a, l.o.Now(), own))
 	})
 	if err != nil {
 		return objectState{}, planned{}, err
@@ -904,7 +909,7 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if len(p.Notes) > 0 {
 		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
 	}
-	if len(p.Ops) == 0 {
+	if len(p.Ops) == 0 && len(p.Personal) == 0 {
 		return st, p, nil
 	}
 	if err := l.sendable(pre); err != nil {
@@ -1004,7 +1009,8 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 	if err := checkPrecondition(cond, true, etag); err != nil {
 		return "", objectState{}, planned{}, err
 	}
-	p, err := l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g) })
+	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
+	p, err := l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g, own) })
 	if err != nil {
 		return "", objectState{}, planned{}, err
 	}
@@ -1239,6 +1245,128 @@ func (l *Local) sendOnce(ctx context.Context, w *write, p planned) (res []events
 		return nil
 	})
 	return res, syncErr, err
+}
+
+// executePersonal writes an invitation's alarms (design §6.1): one PUT
+// …/personal per row of writes, in order, each sent once and never again
+// (a renewed session sends nothing more), then uid's rows read back and
+// stored, as execute does, and says how it went:
+//
+//   - nil when the rows read back hold every write's Notifications, by
+//     meaning, whatever Proton answered;
+//   - a 403 RefuseProtonRefused when Proton refused one (a 4xx that is not
+//     session-wide) and the rows do not hold them all;
+//   - the unavailable error of its cause when nothing could have reached
+//     Proton (the first PUT not sent, a 429, a session that ended);
+//   - else ErrWriteNotConfirmed (503).
+//
+// No card part is sent, so no key packet is pinned: the rows keep theirs.
+func (l *Local) executePersonal(ctx context.Context, w *write, uid string, writes []PersonalWrite) error {
+	sendCtx, cancelSend := context.WithTimeout(ctx, sendBudget)
+	done, sendErr, err := l.sendPersonal(sendCtx, w, writes)
+	cancelSend()
+	if err != nil {
+		return err
+	}
+	var ae *api.Error
+	refusal := false
+	switch {
+	case sendErr == nil, errors.Is(sendErr, events.ErrAmbiguous):
+	case humanVerificationAsked(sendErr) && done == 0:
+		l.noteHuman(hvWrite)
+		w.log.Warn("Proton asks for a human verification: a person must complete it in the Proton web app before pcb can write", "calendar", w.calID)
+		return humanVerification()
+	case (api.SessionWide(ctx, sendErr) || errors.Is(sendErr, api.ErrNotSent)) && done == 0:
+		return l.fail(sendErr)
+	case errors.As(sendErr, &ae) && !api.SessionWide(ctx, sendErr):
+		refusal = true
+	}
+	backCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readBackTimeout)
+	defer cancel()
+	rows, err := l.listRows(backCtx, w, uid)
+	if err != nil {
+		if refusal && done == 0 {
+			w.log.Warn("Proton refused a write", "calendar", w.calID, "status", ae.Status, "code", ae.Code)
+			return protonRefused(ae.Status, ae.Code) // nothing was applied
+		}
+		w.log.Warn("a write could not be read back", "calendar", w.calID)
+		return notConfirmed()
+	}
+	stored := l.fault("store")
+	if stored == nil {
+		stored = l.storeRows(backCtx, w, uid, rows)
+	} else {
+		stored = l.cacheFail(stored)
+	}
+	switch {
+	case personalHeld(writes, rows):
+		l.clearHuman(hvWrite)
+		if stored != nil {
+			w.log.Warn("a write landed but the cache could not store it; the next sync pass will", "calendar", w.calID)
+		}
+		return nil
+	case stored != nil:
+		return stored
+	case refusal:
+		w.log.Warn("Proton refused a write", "calendar", w.calID, "status", ae.Status, "code", ae.Code)
+		return protonRefused(ae.Status, ae.Code)
+	}
+	w.log.Warn("a write is not confirmed by the rows read back", "calendar", w.calID, "ambiguous", sendErr != nil)
+	return notConfirmed()
+}
+
+// sendPersonal sends writes in order, stopping at the first error: done is
+// how many Proton accepted, sendErr the error of the one that failed, err
+// the service's when the calls could not be made, or when the session had
+// to be renewed after one (never sent again, as sendOnce).
+func (l *Local) sendPersonal(ctx context.Context, w *write, writes []PersonalWrite) (done int, sendErr, err error) {
+	sent := false
+	err = l.withSession(ctx, func(ctx context.Context, c *api.Client, acc store.Account) error {
+		switch {
+		case acc.ID != w.account:
+			return otherAccount()
+		case sent:
+			return blocked("the Proton session was renewed and the write was not sent again", "retry the change")
+		}
+		sent = true
+		for _, pw := range writes {
+			if sendErr = events.PutPersonal(ctx, c, w.calID, pw.EventID, pw.Notifications); sendErr != nil {
+				if errors.Is(sendErr, api.ErrSessionEnded) {
+					return sendErr // withSession renews the session
+				}
+				return nil
+			}
+			done++
+		}
+		return nil
+	})
+	return done, sendErr, err
+}
+
+// personalHeld reports whether rows, read back, hold every write's
+// Notifications, compared by meaning (normalNotifications).
+func personalHeld(writes []PersonalWrite, rows []events.Row) bool {
+	byID := make(map[string]events.Row, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	for _, pw := range writes {
+		r, ok := byID[pw.EventID]
+		if !ok {
+			return false
+		}
+		var f struct{ Notifications json.RawMessage }
+		sent, err := json.Marshal(pw.Notifications)
+		if err != nil || json.Unmarshal(r.Raw, &f) != nil {
+			return false
+		}
+		want, ok1 := normalNotifications(sent)
+		got, ok2 := normalNotifications(f.Notifications)
+		if !ok1 || !ok2 || want != got {
+			return false
+		}
+	}
+	return true
 }
 
 // rowFields are the row fields confirm compares.

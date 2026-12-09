@@ -33,6 +33,7 @@ const (
 	meEmail       = "me@pcb.test"
 	strangerEmail = "stranger@pcb.test"
 	meAddrID      = "addr-me"
+	aliasEmail    = "me.alias@pcb.test"
 	stamp         = "DTSTAMP:20261101T090000Z"
 )
 
@@ -102,8 +103,13 @@ func planDefaults(t *testing.T) Defaults {
 	return Defaults{
 		PartDay: []ical.Notification{{Type: 1, Trigger: "-PT15M"}},
 		FullDay: []ical.Notification{{Type: 1, Trigger: "-PT15H"}},
-		Signer:  ring(t, s.me), CalendarPrimary: ring(t, s.cal), Now: testNow,
+		Signer:  ring(t, s.me), CalendarPrimary: ring(t, s.cal), Now: testNow, Own: ownTest,
 	}
+}
+
+// ownTest is the account's addresses: meEmail and its alias aliasEmail.
+func ownTest(email string) bool {
+	return strings.EqualFold(email, meEmail) || strings.EqualFold(email, aliasEmail)
 }
 
 // frag is a part in Proton's fragment form.
@@ -1108,7 +1114,7 @@ func TestInvitationRowIsRefused(t *testing.T) {
 	}
 	_, err := Plan(g, parse(t, cal(with(t, masterBody(), map[string]string{"SUMMARY:Standup": "SUMMARY:Planning"}))), planDefaults(t))
 	refusedWith(t, err, RefuseInvitation)
-	_, err = PlanDelete(g)
+	_, err = PlanDelete(g, ownTest)
 	refusedWith(t, err, RefuseInvitation)
 	t.Run("an invitation that does not open", func(t *testing.T) {
 		// Ruling M4-R27: a delete skips the trust checks, never this one.
@@ -1116,7 +1122,7 @@ func TestInvitationRowIsRefused(t *testing.T) {
 		if !g.Rows[1].Placeholder {
 			t.Fatal("precondition: the invitation row opens")
 		}
-		_, err := PlanDelete(g)
+		_, err := PlanDelete(g, ownTest)
 		refusedWith(t, err, RefuseInvitation)
 	})
 }
@@ -1213,7 +1219,7 @@ func titleEdit(t *testing.T) string {
 // in order (ruling M4-R27: a delete skips the trust checks).
 func deletesEveryRow(t *testing.T, g Group) {
 	t.Helper()
-	p, err := PlanDelete(g)
+	p, err := PlanDelete(g, ownTest)
 	if err != nil {
 		t.Fatalf("PlanDelete: %v", err)
 	}
@@ -1541,14 +1547,14 @@ func TestCreateDeleteAndDuplicateMasters(t *testing.T) {
 	}
 	g := group(t, seed{id: "row-a", parts: masterParts(), lastEdit: 200}, seed{id: "row-b", parts: masterParts(), lastEdit: 100},
 		seed{id: "row-x22", rid: rid(22), parts: exceptionParts(22, "SEQUENCE:2")})
-	d, err := PlanDelete(g)
+	d, err := PlanDelete(g, ownTest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := describe(d); got != "[delete:row-a delete:row-b delete:row-x22]" {
 		t.Errorf("delete ops = %s", got)
 	}
-	if _, err := PlanDelete(Group{UID: planUID}); err == nil {
+	if _, err := PlanDelete(Group{UID: planUID}, ownTest); err == nil {
 		t.Error("PlanDelete of no rows succeeded")
 	}
 	u := plan(t, g, cal(with(t, masterBody(), map[string]string{"SUMMARY:Standup": "SUMMARY:Planning"}), exceptionBody(22, "SEQUENCE:2")))
@@ -1643,12 +1649,12 @@ func TestOddRowShapes(t *testing.T) {
 	})
 	t.Run("an address key packet of another type", func(t *testing.T) {
 		g := group(t, seed{id: "row-m", parts: masterParts(), fields: map[string]any{"AddressKeyPacket": map[string]int{"x": 1}}})
-		_, err := PlanDelete(g)
+		_, err := PlanDelete(g, ownTest)
 		refusedWith(t, err, RefuseInvitation)
 	})
 	t.Run("a row that is not JSON", func(t *testing.T) {
 		g := OpenGroup(cache.Group{UID: planUID, Rows: []cache.StoredRow{{ID: "row-m", UID: planUID, Raw: []byte("not json")}}}, groupKeys(t))
-		_, err := PlanDelete(g)
+		_, err := PlanDelete(g, ownTest)
 		var r *WriteRefusal
 		if err == nil || errors.As(err, &r) {
 			t.Errorf("err = %v, want a fault", err)
@@ -1664,6 +1670,22 @@ func TestPlanNeedsTheWriteTime(t *testing.T) {
 	var r *WriteRefusal
 	if err == nil || errors.As(err, &r) {
 		t.Errorf("err = %v, want a fault", err)
+	}
+}
+
+// Without the account's addresses no event can be told an invitation or
+// not (design §6.1): a fault, never a guess, for a PUT and a DELETE.
+func TestPlanNeedsTheAccountsAddresses(t *testing.T) {
+	d := planDefaults(t)
+	d.Own = nil
+	g := group(t, seed{id: "row-m", parts: masterParts()})
+	_, err := Plan(g, parse(t, titleEdit(t)), d)
+	var r *WriteRefusal
+	if err == nil || errors.As(err, &r) {
+		t.Errorf("Plan: err = %v, want a fault", err)
+	}
+	if _, err := PlanDelete(g, nil); err == nil || errors.As(err, &r) {
+		t.Errorf("PlanDelete: err = %v, want a fault", err)
 	}
 }
 
@@ -1885,5 +1907,240 @@ func TestASeriesWriteGivesAMasterWithoutSequenceItsSequence(t *testing.T) {
 				t.Errorf("%s: the master's %s, SEQUENCE:0 aside =\n%q\nwant as stored\n%q", c.name, k, have, text)
 			}
 		}
+	}
+}
+
+// Invitations (design §6.1): an event whose ORGANIZER is set and is not
+// one of the account's addresses, whatever its key packets. Only its
+// alarms change, through PUT …/personal (WritePlan.Personal), never
+// through the sync call.
+
+const organizerEmail = "boss@external.test"
+
+// allKinds are the kinds of part a row may hold, the personal one aside.
+var allKinds = []ical.PartKind{ical.SharedSigned, ical.SharedEncrypted, ical.CalendarSigned, ical.CalendarEncrypted, ical.Attendees}
+
+// invitationParts is masterParts organised by organizerEmail, the account
+// (meEmail) its attendee, not answered yet.
+func invitationParts() map[ical.PartKind]string {
+	p := masterParts()
+	p[ical.SharedSigned] = frag("UID:"+planUID, stamp, "SEQUENCE:2", "DTSTART;TZID=Europe/Paris:20261115T100000",
+		"DTEND;TZID=Europe/Paris:20261115T110000", "ORGANIZER;CN=Boss:mailto:"+organizerEmail)
+	p[ical.Attendees] = frag("UID:"+planUID, stamp, "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;X-PM-TOKEN=tokme:mailto:"+meEmail)
+	return p
+}
+
+const meStatus = `[{"ID":"att-me","Token":"tokme","Status":0,"Comment":null}]`
+
+// upgradedInvitation is an invitation already answered in Proton's web
+// app: its shared key re-wrapped to the calendar key (no AddressKeyPacket),
+// every part the organizer's.
+func upgradedInvitation() seed {
+	return seed{id: "row-m", parts: invitationParts(), attendees: meStatus, foreign: allKinds}
+}
+
+// invitationBody is what Thunderbird sends back for invitationParts
+// unchanged: the rendered event, PARTSTAT injected, the defaults as its
+// VALARM.
+func invitationBody() []string {
+	return append(masterBody(), "ORGANIZER;CN=Boss:mailto:"+organizerEmail,
+		"ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:"+meEmail)
+}
+
+// alarmTo is body with alarm15's trigger made trigger.
+func alarmTo(t *testing.T, body []string, trigger string) []string {
+	return with(t, body, map[string]string{"TRIGGER:-PT15M": "TRIGGER:" + trigger})
+}
+
+// wantPersonal asserts p writes nothing through the sync call and exactly
+// want through PUT …/personal (row ID, then its Notifications as JSON).
+func wantPersonal(t *testing.T, p WritePlan, want ...[2]string) {
+	t.Helper()
+	if len(p.Ops) != 0 || p.Created {
+		t.Errorf("ops = %s (created %v), want none", describe(p), p.Created)
+	}
+	var got [][2]string
+	for _, w := range p.Personal {
+		b, err := json.Marshal(w.Notifications)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, [2]string{w.EventID, string(b)})
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("personal writes = %v, want %v", got, want)
+	}
+}
+
+func TestInvitationAlarmOnlyPlansPersonal(t *testing.T) {
+	g := group(t, upgradedInvitation())
+	if g.Rows[0].Placeholder || strings.Contains(string(g.Rows[0].Raw), "AddressKeyPacket") {
+		t.Fatal("precondition: the upgraded invitation opens and has no AddressKeyPacket")
+	}
+	wantPersonal(t, plan(t, g, cal(alarmTo(t, invitationBody(), "-PT30M"))), [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`})
+	t.Run("every alarm removed is [], not the defaults", func(t *testing.T) {
+		body := with(t, invitationBody(), map[string]string{"BEGIN:VALARM": "", "ACTION:DISPLAY": "", "TRIGGER:-PT15M": "",
+			"DESCRIPTION:Reminder": "", "END:VALARM": ""})
+		wantPersonal(t, plan(t, g, cal(body)), [2]string{"row-m", "[]"})
+	})
+	t.Run("the row's email reminder is kept", func(t *testing.T) {
+		s := upgradedInvitation()
+		s.notifications = `[{"Type":1,"Trigger":"-PT15M"},{"Type":0,"Trigger":"-PT1H"}]`
+		wantPersonal(t, plan(t, group(t, s), cal(alarmTo(t, invitationBody(), "-PT5M"))),
+			[2]string{"row-m", `[{"Type":1,"Trigger":"-PT5M"},{"Type":0,"Trigger":"-PT1H"}]`})
+	})
+	t.Run("an auto-added invitation (AddressKeyPacket)", func(t *testing.T) {
+		s := upgradedInvitation()
+		s.invitation = true
+		g := group(t, s)
+		if g.Rows[0].Placeholder {
+			t.Fatal("precondition: the row does not open")
+		}
+		wantPersonal(t, plan(t, g, cal(alarmTo(t, invitationBody(), "-PT30M"))), [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`})
+	})
+	t.Run("a row with a personal part", func(t *testing.T) {
+		// pcb:personal-part guards the sync call's update, which would
+		// leave the part out; PUT …/personal is the very way to write it.
+		s := upgradedInvitation()
+		s.personal = "own"
+		wantPersonal(t, plan(t, group(t, s), cal(alarmTo(t, invitationBody(), "-PT30M"))), [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`})
+	})
+	t.Run("a series: each row whose alarms change", func(t *testing.T) {
+		organised := func(parts map[ical.PartKind]string) map[ical.PartKind]string {
+			parts[ical.SharedSigned] = strings.Replace(parts[ical.SharedSigned], "SEQUENCE:1", "SEQUENCE:1\r\nORGANIZER:mailto:"+organizerEmail, 1)
+			return parts
+		}
+		g := group(t, seed{id: "row-m", parts: organised(seriesParts("SEQUENCE:1")), foreign: allKinds},
+			seed{id: "row-x22", rid: rid(22), parts: organised(exceptionParts(22, "SEQUENCE:1")), foreign: allKinds},
+			seed{id: "row-x29", rid: rid(29), parts: organised(exceptionParts(29, "SEQUENCE:1")), foreign: allKinds})
+		org := "ORGANIZER:mailto:" + organizerEmail
+		body := cal(append(seriesBody("SEQUENCE:1"), org), append(alarmTo(t, exceptionBody(22, "SEQUENCE:1"), "-PT1H"), org),
+			append(exceptionBody(29, "SEQUENCE:1"), org))
+		wantPersonal(t, plan(t, g, body), [2]string{"row-x22", `[{"Type":1,"Trigger":"-PT1H"}]`})
+	})
+}
+
+// Thunderbird's own lines change on every save of an invitation (design
+// §6.1): DTSTAMP, LAST-MODIFIED, X-MOZ-*; and the attendees' parameters.
+// None counts: nothing is planned, nothing sent.
+func TestInvitationNoiseIsNoop(t *testing.T) {
+	g := group(t, upgradedInvitation())
+	body := with(t, invitationBody(), map[string]string{
+		stamp: "DTSTAMP:20261112T083000Z", "X-MOZ-GENERATION:3": "X-MOZ-GENERATION:4",
+		"ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:" + meEmail: "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:" + meEmail,
+	}, "LAST-MODIFIED:20261112T083000Z", "X-MOZ-LASTACK:20261112T083000Z", "X-MOZ-RECEIVED-SEQUENCE:2")
+	for name, b := range map[string][]string{"as served": invitationBody(), "with Thunderbird's lines changed": body} {
+		t.Run(name, func(t *testing.T) {
+			wantPersonal(t, plan(t, g, cal(b)))
+		})
+	}
+	t.Run("with an alarm change too: the alarm alone", func(t *testing.T) {
+		wantPersonal(t, plan(t, g, cal(alarmTo(t, body, "-PT30M"))), [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`})
+	})
+}
+
+// Anything but the alarms and the noise is refused, alarms changed or not.
+func TestInvitationSummaryChangeRefused(t *testing.T) {
+	g := group(t, upgradedInvitation())
+	body := invitationBody()
+	for _, c := range []struct {
+		name string
+		body string
+	}{
+		{"the title", cal(with(t, body, map[string]string{"SUMMARY:Standup": "SUMMARY:Planning"}))},
+		{"the title and an alarm", cal(alarmTo(t, with(t, body, map[string]string{"SUMMARY:Standup": "SUMMARY:Planning"}), "-PT30M"))},
+		{"the time", cal(with(t, body, map[string]string{"DTSTART;TZID=Europe/Paris:20261115T100000": "DTSTART;TZID=Europe/Paris:20261115T090000"}))},
+		{"a description removed", cal(with(t, body, map[string]string{"DESCRIPTION:Daily sync": ""}))},
+		{"SEQUENCE", cal(with(t, body, map[string]string{"SEQUENCE:2": "SEQUENCE:3"}))},
+		{"the organizer", cal(with(t, body, map[string]string{"ORGANIZER;CN=Boss:mailto:" + organizerEmail: "ORGANIZER;CN=Me:mailto:" + meEmail}))},
+		{"an attendee added", cal(append(body, "ATTENDEE:mailto:ann@x.test"))},
+		{"a location added", cal(append(body, "LOCATION:Room 4"))},
+		{"an occurrence added", cal(body, append(exceptionBody(22, "SEQUENCE:2"), "ORGANIZER:mailto:"+organizerEmail))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := Plan(g, parse(t, c.body), planDefaults(t))
+			refusedWith(t, err, RefuseInvitation)
+			var r *WriteRefusal
+			if errors.As(err, &r) && r.Reason != "only the alarms of an invitation can change" {
+				t.Errorf("reason %q", r.Reason)
+			}
+			if len(p.Ops) != 0 || len(p.Personal) != 0 {
+				t.Errorf("a refused plan writes %s, %v", describe(p), p.Personal)
+			}
+		})
+	}
+}
+
+// The account's own answer is not written while phase 2's switch does not
+// exist (design §6.2): a PARTSTAT edit is ignored, nothing is planned.
+func TestInvitationOwnPartstatIgnored(t *testing.T) {
+	g := group(t, upgradedInvitation())
+	accepted := with(t, invitationBody(), map[string]string{
+		"ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:" + meEmail: "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:" + meEmail,
+	})
+	wantPersonal(t, plan(t, g, cal(accepted)))
+	wantPersonal(t, plan(t, g, cal(alarmTo(t, accepted, "-PT30M"))), [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`})
+}
+
+// An ORGANIZER that is one of the account's addresses, the primary one or
+// another (an alias), however spelt, is the account's own event: written
+// as one, not an invitation.
+func TestOwnAliasOrganizerNotInvitation(t *testing.T) {
+	for name, organizer := range map[string]string{
+		"an alias":                 "ORGANIZER;CN=Me:mailto:" + aliasEmail,
+		"an alias spelt otherwise": "ORGANIZER:MAILTO:ME.ALIAS@PCB.TEST",
+	} {
+		t.Run(name, func(t *testing.T) {
+			parts := attendeeParts()
+			parts[ical.SharedSigned] = strings.Replace(parts[ical.SharedSigned], "ORGANIZER;CN=Me:mailto:"+meEmail, organizer, 1)
+			g := group(t, seed{id: "row-m", parts: parts, attendees: annStatus})
+			body := with(t, attendeeBody(), map[string]string{"ORGANIZER;CN=Me:mailto:" + meEmail: organizer, "SUMMARY:Standup": "SUMMARY:Planning"})
+			p := plan(t, g, cal(body))
+			onlyUpdate(t, p, "row-m")
+			if len(p.Personal) != 0 {
+				t.Errorf("personal writes %v, want none", p.Personal)
+			}
+			deletesEveryRow(t, g)
+		})
+	}
+}
+
+// No ORGANIZER (an event without attendees, the most common one) is not an
+// invitation: written as the account's own, with its trust checks.
+func TestNoOrganizerNotInvitation(t *testing.T) {
+	g := group(t, seed{id: "row-m", parts: masterParts()})
+	onlyUpdate(t, plan(t, g, titleEdit(t)), "row-m")
+	// Parts someone else authored, an alarm-only change: still the trust
+	// check's refusal, never a personal write.
+	_, err := Plan(group(t, seed{id: "row-m", parts: masterParts(), foreign: allKinds}), parse(t, cal(alarmTo(t, masterBody(), "-PT30M"))), planDefaults(t))
+	refusedWith(t, err, RefuseNotOurs)
+}
+
+// Deleting an invitation stays refused whatever its key packets: an
+// upgraded one (no AddressKeyPacket) as an auto-added one; an exception row
+// alone is enough.
+func TestInvitationDeleteRefused(t *testing.T) {
+	for name, g := range map[string]Group{
+		"upgraded": group(t, upgradedInvitation()),
+		"parts signed by the account, organised elsewhere": group(t, seed{id: "row-m", parts: invitationParts(), attendees: meStatus}),
+		"an exception organised elsewhere": group(t, seed{id: "row-m", parts: seriesParts("SEQUENCE:1")},
+			seed{id: "row-x22", rid: rid(22), parts: map[ical.PartKind]string{
+				ical.SharedSigned:    frag("UID:"+planUID, stamp, "SEQUENCE:1", "RECURRENCE-ID;TZID=Europe/Paris:20261122T100000", "DTSTART;TZID=Europe/Paris:20261122T100000", "DTEND;TZID=Europe/Paris:20261122T110000", "ORGANIZER:mailto:"+organizerEmail),
+				ical.SharedEncrypted: frag("UID:"+planUID, stamp, "SUMMARY:Standup"),
+				ical.CalendarSigned:  frag("UID:"+planUID, stamp, "STATUS:CONFIRMED"),
+			}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, r := range g.Rows {
+				if r.Placeholder {
+					t.Fatal("precondition: a row does not open")
+				}
+			}
+			p, err := PlanDelete(g, ownTest)
+			refusedWith(t, err, RefuseInvitation)
+			if len(p.Ops) != 0 {
+				t.Errorf("a refused delete has ops %s", describe(p))
+			}
+		})
 	}
 }
