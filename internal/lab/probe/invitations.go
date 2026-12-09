@@ -51,13 +51,13 @@ func probeGet(ctx context.Context, c *api.Client, st *statusRecorder, rec *recor
 		return Access{Path: path}, nil, err
 	}
 	a := Access{Path: path, Status: st.status(), Code: api.CodeOK}
-	if rec != nil {
-		body := []byte(raw)
-		if keep != nil {
-			if body, err = keep(raw); err != nil {
-				return a, raw, err
-			}
+	body := []byte(raw)
+	if keep != nil { // always: it is also how the caller's measurement is taken
+		if body, err = keep(raw); err != nil {
+			return a, raw, err
 		}
+	}
+	if rec != nil {
 		if _, err := rec.Save("e20-"+step, record.Exchange{
 			Method: http.MethodGet, Path: path, Query: q, Status: a.Status, Body: body, At: time.Now().UTC(),
 		}); err != nil {
@@ -184,6 +184,8 @@ func present(raw json.RawMessage) bool {
 	return s != "" && s != "null" && s != `""`
 }
 
+var partKinds = [4]string{"clear", "encrypted", "signed", "encrypted_signed"}
+
 func factsOf(raw json.RawMessage) (RowFacts, int64, error) {
 	var w struct {
 		ID               string
@@ -211,8 +213,7 @@ func factsOf(raw json.RawMessage) (RowFacts, int64, error) {
 		IsOrganizer: w.IsOrganizer, HasSharedKeyPacket: present(w.SharedKeyPacket),
 		HasAddressKeyPacket: present(w.AddressKeyPacket), HasCalendarKeyPacket: present(w.CalendarKeyPacket),
 		HasAddressID: present(w.AddressID), HasSharedEventID: present(w.SharedEventID), RecurrenceID: w.RecurrenceID,
-		Parts: map[string]int{"shared_signed": 0, "shared_encrypted": 0, "calendar_signed": 0, "calendar_encrypted": 0,
-			"personal": len(w.PersonalEvents)},
+		Parts: map[string]int{"personal": len(w.PersonalEvents)},
 	}
 	for _, a := range w.Attendees {
 		f.Attendees = append(f.Attendees, struct {
@@ -220,12 +221,8 @@ func factsOf(raw json.RawMessage) (RowFacts, int64, error) {
 		}{a.Status})
 	}
 	kind := func(prefix string, parts []struct{ Type int }) {
-		for _, p := range parts {
-			if p.Type&1 != 0 { // bit 1: encrypted
-				f.Parts[prefix+"_encrypted"]++
-			} else {
-				f.Parts[prefix+"_signed"]++
-			}
+		for _, p := range parts { // Type: 0 clear, 1 encrypted, 2 signed, 3 encrypted and signed
+			f.Parts[prefix+"_"+partKinds[p.Type&3]]++
 		}
 	}
 	kind("shared", w.SharedEvents)

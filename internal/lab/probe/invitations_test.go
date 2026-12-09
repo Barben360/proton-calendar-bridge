@@ -68,6 +68,18 @@ func TestMailAccessReportsFieldsNotValues(t *testing.T) {
 	}
 }
 
+func TestMailAccessMeasuresWithoutRecorder(t *testing.T) {
+	t.Parallel()
+	f := labtest.NewFront(t, &labtest.Front{Replies: okMail()})
+	res, err := probe.MailAccess(t.Context(), resumed(t, f), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(res.MessageFields, ","), "Subject") || !res.AttachmentInfo || !res.SenderIsProton {
+		t.Errorf("without --record-dir: %+v", res)
+	}
+}
+
 func TestMailAccessInsufficientScope(t *testing.T) {
 	t.Parallel()
 	r := okMail()
@@ -122,7 +134,7 @@ func TestInvitationRowsFacts(t *testing.T) {
 		 {"ID":"e1","UID":"`+uid+`","CreateTime":100,"ModifyTime":2000,"IsOrganizer":0,
 		  "AddressKeyPacket":"AAAA","AddressID":"a1","SharedKeyPacket":null,"CalendarKeyPacket":null,"SharedEventID":"s1","RecurrenceID":null,
 		  "Attendees":[{"Status":3},{"Status":0}],
-		  "SharedEvents":[{"Type":2},{"Type":3}],"CalendarEvents":[{"Type":2}],"PersonalEvents":[{"Type":3}]},
+		  "SharedEvents":[{"Type":0},{"Type":2},{"Type":3}],"CalendarEvents":[{"Type":2}],"PersonalEvents":[{"Type":3}]},
 		 {"ID":"e2","UID":"uid-two@example.org","CreateTime":101,"ModifyTime":2001,"IsOrganizer":1,
 		  "SharedKeyPacket":"BBBB","CalendarKeyPacket":"CCCC","AddressKeyPacket":null,"AddressID":null,"RecurrenceID":1700000000,
 		  "Attendees":[],"SharedEvents":[{"Type":2}],"CalendarEvents":[{"Type":2},{"Type":3}],"PersonalEvents":[]},
@@ -148,12 +160,12 @@ func TestInvitationRowsFacts(t *testing.T) {
 	if len(a.Attendees) != 2 || a.Attendees[0].Status != 3 || a.Attendees[1].Status != 0 {
 		t.Errorf("e1 attendees = %+v", a.Attendees)
 	}
-	for k, want := range map[string]int{"shared_signed": 1, "shared_encrypted": 1, "calendar_signed": 1, "calendar_encrypted": 0, "personal": 1} {
+	for k, want := range map[string]int{"shared_clear": 1, "shared_signed": 1, "shared_encrypted_signed": 1, "shared_encrypted": 0, "calendar_signed": 1, "calendar_encrypted_signed": 0, "personal": 1} {
 		if a.Parts[k] != want {
 			t.Errorf("e1 parts[%s] = %d, want %d", k, a.Parts[k], want)
 		}
 	}
-	if b.Parts["calendar_encrypted"] != 1 || b.Parts["personal"] != 0 {
+	if b.Parts["calendar_encrypted_signed"] != 1 || b.Parts["personal"] != 0 {
 		t.Errorf("e2 parts = %v", b.Parts)
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{12}$`).MatchString(a.UID) || a.UID == b.UID {
