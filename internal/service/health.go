@@ -96,7 +96,7 @@ type Health struct {
 	// a verification for, still unanswered, by source.
 	HumanVerification []HumanVerification `json:"human_verification,omitempty"`
 	// ProtonAddsInvitations is Proton's "add invitations to the calendar"
-	// setting, as last read (at the key load and each settings refresh); nil
+	// setting, as last read (by Serve's pass: at the first good pass and every settingsRefresh); nil
 	// while unknown.
 	ProtonAddsInvitations *bool `json:"proton_adds_invitations,omitempty"`
 }
@@ -487,8 +487,10 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 
 // refreshInvites reads Proton's "add invitations to the calendar" setting
 // when it was never read or settingsRefresh has passed since: one Proton
-// call. A failure is logged at debug and keeps the last value (the next pass
-// tries again); it never fails the pass.
+// call, made by Serve's pass: at the first good pass, then every
+// settingsRefresh. A failure is logged at debug and keeps the last value; it
+// is not retried before the next settingsRefresh, and never fails the pass.
+// An answer without the key makes the value unknown (nil), never false.
 func (l *Local) refreshInvites(ctx context.Context, v *live) {
 	v.mu.Lock()
 	due := v.invitesAt.IsZero() || !l.o.Now().Before(v.invitesAt.Add(settingsRefresh))
@@ -502,14 +504,12 @@ func (l *Local) refreshInvites(ctx context.Context, v *live) {
 		adds = s.AutoImportInvite
 		return err
 	})
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.invitesAt = l.o.Now() // on a failure too: the next try is at the next settingsRefresh
 	if err != nil {
 		l.log().Debug("reading the calendar settings failed", "error", err)
 		return
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.invitesAt = l.o.Now()
-	if adds != nil {
-		v.invites = adds
-	}
+	v.invites = adds
 }
