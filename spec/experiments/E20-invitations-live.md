@@ -33,12 +33,12 @@ The scope lists the lab logins of 2026-11-12 (HUMAN-CHECKS step 2) were granted,
 
 The author plays both counterparties by hand in their own apps (a second free Proton account made only for this, "the Proton organizer", and an external Gmail mailbox, "the external organizer"). pcb and `pcb-lab` never log into either. Their addresses are in the local `~/.config/pcb-live/invitations.env` (`PCB_E20_PROTON_ORGANIZER`, `PCB_E20_EXTERNAL_ORGANIZER`; template `scripts/invitations.env.example`), never in the repository: this page and the report call them by role.
 
-**The author never opens the test account's inbox during the sitting.** Opening an invitation email makes the web app update the row itself, which would spoil what is measured. The author works in Settings (and, for 15.5 and 15.6, the Calendar view) only.
+**The author never opens the test account's inbox during the sitting.** Opening an invitation email makes the web app update the row itself, which would spoil what is measured. The author works in Settings, and opens the Calendar view only for the answer actions (15.1.5, 15.2.5, 15.5, 15.6).
 
 Each author action is timed in UTC. After each, the agent records two views of the test account:
 
 - the server's rows, with `pcb-lab probe invitation-rows`: per row modified since the action, a hashed UID (12 hex), which key packets are present, `AddressID`, `SharedEventID`, `IsOrganizer`, the attendee statuses, `RecurrenceID` and the part counts by card type. No content, no address;
-- pcb's rendered view of the same rows: `pcb sync`, then the served ICS through CalDAV. Recorded: whether ORGANIZER is present and whose (a role only), the account's own ATTENDEE `PARTSTAT`, `STATUS`, `SEQUENCE`.
+- pcb's rendered view of the same rows: the served ICS through CalDAV after the next `pcb serve` pass (it syncs every 30 s; `pcb sync` is a no-op while it runs). Recorded: whether ORGANIZER is present and whose (a role only), the account's own ATTENDEE `PARTSTAT`, `STATUS`, `SEQUENCE`.
 
 Probes, all resuming one saved `pcb-lab` session (the sitting's single `pcb-lab` login; probes are not logins):
 
