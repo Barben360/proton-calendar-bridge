@@ -53,6 +53,11 @@ type API interface {
 	// calls no network. Outside Serve it is {Serve: "stopped"}; while Serve
 	// waits for a login, {Serve: "waiting-for-login"}.
 	Health(ctx context.Context) (Health, error)
+	// Addresses is the account's enabled addresses, primary first (by
+	// Proton's Order), as Proton gives them (lower case). It calls no
+	// network: it answers from the unlocked keys, and is
+	// ErrWaitingForLogin before they load.
+	Addresses(ctx context.Context) ([]string, error)
 	// Events lists a calendar's cached events. It calls Proton only when the
 	// calendar is not in the cache, to tell "not synced yet" from "no such calendar".
 	Events(ctx context.Context, req EventsRequest) ([]Event, error)

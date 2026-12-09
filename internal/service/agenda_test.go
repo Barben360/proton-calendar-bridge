@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	gpa "github.com/ProtonMail/go-proton-api"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -924,5 +926,46 @@ func TestFreeBusyCountsAnUnreadableEventOnce(t *testing.T) {
 	}
 	if skipped != 1 {
 		t.Errorf("skipped %d, want 1 (one unreadable event, %d busy occurrences over several pages)", skipped, len(fb))
+	}
+}
+
+// Addresses lists the enabled addresses by Order: a disabled one is left
+// out, the primary is not first because it was created first.
+func TestEnabledAddressesByOrderWithoutDisabled(t *testing.T) {
+	t.Parallel()
+	got := service.EnabledAddresses([]gpa.Address{
+		{Email: "late@example.org", Order: 3, Status: gpa.AddressStatusEnabled},
+		{Email: "off@example.org", Order: 1, Status: gpa.AddressStatusDisabled},
+		{Email: "gone@example.org", Order: 2, Status: gpa.AddressStatusDeleting},
+		{Email: "first@example.org", Order: 4, Status: gpa.AddressStatusEnabled},
+	})
+	if want := []string{"late@example.org", "first@example.org"}; !slices.Equal(got, want) {
+		t.Errorf("EnabledAddresses = %v, want %v (by Order, enabled only)", got, want)
+	}
+}
+
+// Local.Addresses answers from the unlocked keys, by Order and not by
+// creation; ErrWaitingForLogin before they load.
+func TestAddressesFollowOrderAfterTheKeysLoad(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, "alias@example.org")
+		f.AddAddress(f.Username, "second@example.org")
+		f.SetAddressOrder(f.Username, "second@example.org", "alias@example.org")
+	})
+	if _, err := r.svc.Addresses(t.Context()); !errors.Is(err, service.ErrWaitingForLogin) {
+		t.Errorf("Addresses before the keys load = %v, want ErrWaitingForLogin", err)
+	}
+	r.start(t)
+	if _, _, err := r.svc.Objects(t.Context(), r.cal); err != nil { // a read loads the keys
+		t.Fatal(err)
+	}
+	got, err := r.svc.Addresses(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"second@example.org", "alias@example.org",
+		"pcbfake@proton.local", "second-pcbfake@proton.local"}; !slices.Equal(got, want) {
+		t.Errorf("Addresses = %v, want %v", got, want)
 	}
 }

@@ -5,10 +5,12 @@ package caldav_test
 import (
 	"encoding/xml"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/caldav"
+	"github.com/Barben360/proton-calendar-bridge/internal/service"
 )
 
 // expandProperty is an expand-property of props (raw DAV:property XML).
@@ -192,5 +194,43 @@ func testEveryResourceAdvertisesExpandProperty(t *testing.T, b urlBase) {
 		if _, ok := all.props[n(nsD, "supported-report-set")]; ok {
 			t.Errorf("%s: supported-report-set is in allprop", path)
 		}
+	}
+}
+
+// The principal serves the account's addresses as calendar-user-address-set
+// (RFC 6638 §2.4.1) on request: mailto: hrefs in the service's order, out of
+// allprop; before the keys load the property is a 404 in its propstat.
+func TestPrincipalCalendarUserAddressSet(t *testing.T) {
+	forBases(t, testPrincipalCalendarUserAddressSet)
+}
+
+func testPrincipalCalendarUserAddressSet(t *testing.T, b urlBase) {
+	t.Parallel()
+	ask := `<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-user-address-set/></D:prop></D:propfind>`
+	st := newStub()
+	st.addrs = []string{"primary@example.org", "alias@example.org"}
+	h := handler(st, caldav.Options{})
+	set := parseMS(t, do(h, "PROPFIND", b.principal, ask, "Depth", "0")).get(t, b.principal).prop(t, nsC, "calendar-user-address-set")
+	var got []string
+	for _, k := range set.Kids {
+		if k.XMLName != n(nsD, "href") {
+			t.Fatalf("calendar-user-address-set holds %v, want DAV:href", k.XMLName)
+		}
+		got = append(got, strings.TrimSpace(k.Text))
+	}
+	if want := []string{"mailto:primary@example.org", "mailto:alias@example.org"}; !slices.Equal(got, want) {
+		t.Errorf("hrefs = %v, want %v", got, want)
+	}
+	all := parseMS(t, do(h, "PROPFIND", b.principal, `<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`, "Depth", "0")).get(t, b.principal)
+	if _, ok := all.props[n(nsC, "calendar-user-address-set")]; ok {
+		t.Error("calendar-user-address-set is in allprop")
+	}
+
+	// Keys not loaded: a missing property, not a failed request.
+	st.addrs, st.addrErr = nil, service.ErrWaitingForLogin
+	rec := do(h, "PROPFIND", b.principal, ask, "Depth", "0")
+	ms := parseMS(t, rec)
+	if r := ms.get(t, b.principal); !r.missing[n(nsC, "calendar-user-address-set")] {
+		t.Errorf("want the property 404 in its propstat when Addresses fails:\n%s", rec.Body)
 	}
 }

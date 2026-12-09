@@ -267,6 +267,9 @@ type stub struct {
 	// (deleted between the two reads); uidErr fails ObjectsByUID alone.
 	vanished map[string]bool
 	uidErr   error
+	// addrs and addrErr answer Addresses (nil addrs and no error: none).
+	addrs   []string
+	addrErr error
 }
 
 // write is a PutObject or DeleteObject call the stub received.
@@ -356,6 +359,12 @@ func (s *stub) Collections(ctx context.Context) ([]service.Collection, error) {
 		return nil, err
 	}
 	return slices.Clone(s.colls), nil
+}
+
+func (s *stub) Addresses(ctx context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.addrs), s.addrErr
 }
 
 func (s *stub) Objects(ctx context.Context, calID string) ([]service.ObjectInfo, string, error) {

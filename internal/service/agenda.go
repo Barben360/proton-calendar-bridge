@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	gpa "github.com/ProtonMail/go-proton-api"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -500,6 +502,35 @@ func (l *Local) candidates(ctx context.Context, calendars []string, q agendaQuer
 		return cmp.Or(cmp.Compare(a.low, b.low), cmp.Compare(a.cal, b.cal), cmp.Compare(a.uid, b.uid))
 	})
 	return out, types, nil
+}
+
+// Addresses is the account's enabled addresses, by Order (the primary
+// first), from the unlocked keys; ErrWaitingForLogin before they load.
+func (l *Local) Addresses(ctx context.Context) ([]string, error) {
+	if l.closed.Load() {
+		return nil, errClosed()
+	}
+	if err := l.waitingErr(); err != nil {
+		return nil, err
+	}
+	l.r.kmu.RLock()
+	defer l.r.kmu.RUnlock()
+	if l.r.ks == nil {
+		return nil, &exitcode.Error{Code: exitcode.Blocked, Err: ErrWaitingForLogin, Hint: "run pcb login"}
+	}
+	return enabledAddresses(l.r.ks.u.Addresses), nil
+}
+
+// enabledAddresses is the emails of the enabled addresses of addrs, by Order.
+func enabledAddresses(addrs []gpa.Address) []string {
+	sorted := slices.SortedStableFunc(slices.Values(addrs), func(a, b gpa.Address) int { return cmp.Compare(a.Order, b.Order) })
+	out := []string{}
+	for _, a := range sorted {
+		if a.Status == gpa.AddressStatusEnabled {
+			out = append(out, a.Email)
+		}
+	}
+	return out
 }
 
 // ownAddresses reports whether an address is the account's: one of its

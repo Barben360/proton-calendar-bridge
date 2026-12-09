@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 )
@@ -106,6 +107,16 @@ func (res *resource) add(name xml.Name, inner string) {
 // addHref adds a property whose value is the href href.
 func (res *resource) addHref(name xml.Name, href string) {
 	res.props = append(res.props, liveProp{prop: prop{name: name, inner: hrefXML(href), hrefs: []string{href}}})
+}
+
+// addHrefs adds a hidden property (not in allprop, served on request) whose
+// value is the hrefs.
+func (res *resource) addHrefs(name xml.Name, hrefs []string) {
+	var inner strings.Builder
+	for _, h := range hrefs {
+		inner.WriteString(hrefXML(h))
+	}
+	res.props = append(res.props, liveProp{prop: prop{name: name, inner: inner.String(), hrefs: hrefs}, hidden: true})
 }
 
 func (res *resource) addHidden(name xml.Name, inner string) {
@@ -292,7 +303,7 @@ func (s *server) propfind(w http.ResponseWriter, r *http.Request, t target) {
 		return
 	}
 	ms := newMultistatus()
-	if !s.each(w, r, t, depth == "1", q.wants(caldav("calendar-data")), func(res *resource) { res.write(ms, q) }) {
+	if !s.each(w, r, t, depth == "1", q.wants(caldav("calendar-data")), q.wants(caldav("calendar-user-address-set")), func(res *resource) { res.write(ms, q) }) {
 		return
 	}
 	ms.send(w)
@@ -302,12 +313,24 @@ func (s *server) propfind(w http.ResponseWriter, r *http.Request, t target) {
 // members as PROPFIND Depth 1 lists them; an object carries calendar-data
 // when withData (a listed one up to the data cap, withData). False when it
 // answered a failure itself.
-func (s *server) each(w http.ResponseWriter, r *http.Request, t target, members, withData bool, emit func(*resource)) bool {
+func (s *server) each(w http.ResponseWriter, r *http.Request, t target, members, withData, addrs bool, emit func(*resource)) bool {
 	switch t.kind {
 	case kindRoot:
 		emit(rootResource(s.ns, s.own))
 	case kindPrincipal:
-		emit(s.ns.principalResource())
+		res := s.ns.principalResource()
+		if addrs {
+			// Not loaded (or any failure): the property stays missing, 404 in
+			// its propstat, never a failed request.
+			if list, err := s.api.Addresses(r.Context()); err == nil {
+				mails := make([]string, len(list))
+				for i, a := range list {
+					mails[i] = "mailto:" + a
+				}
+				res.addHrefs(caldav("calendar-user-address-set"), mails)
+			}
+		}
+		emit(res)
 	case kindHome:
 		// Even at Depth 0 the home set asks the service: while it has synced
 		// no calendar yet, the answer is 503, so Thunderbird's detection
