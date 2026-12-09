@@ -880,6 +880,16 @@ func (l *Local) serveLog() *slog.Logger {
 // a name of the client's, its alias. It returns the object's state and the
 // plan; the plan's Ops and Personal are empty when there is nothing to
 // send.
+//
+// A refreshed row whose key packets differ from its pin (changedPackets)
+// refuses a plan that sends parts (403 untrusted-key), nothing stored: the
+// sync passes store what Proton serves, the pin stays what was first seen.
+// A plan of alarms alone (Personal: PUT …/personal, an invitation's) is
+// exempt: it sends no part and encrypts nothing to the row's session key,
+// so a substituted packet learns nothing from it; Proton itself changes an
+// invitation's packets when the account answers it in Proton's web app
+// (E20, issue #134). The rows are then stored and the plan made again on
+// them, as for any write.
 func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
 	fresh, err := l.listRows(pre, w, in.UID)
 	if err != nil {
@@ -889,15 +899,68 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
-	if id, field := changedPackets(pins, fresh); id != "" {
-		// Not stored either: the sync passes store what Proton serves, the
-		// pin stays what was first seen.
-		w.log.Warn("refusing a write: a row's key packet changed since pcb first stored it", "calendar", w.calID, "row", id, "field", field)
+	changed, field := changedPackets(pins, fresh)
+	untrusted := func() (objectState, planned, error) {
+		w.log.Warn("refusing a write: a row's key packet changed since pcb first stored it", "calendar", w.calID, "row", changed, "field", field)
 		return objectState{}, planned{}, refusal(refused(RefuseUntrustedKey, "a key packet of the event changed since pcb read it"))
 	}
-	if err := l.storeRows(pre, w, in.UID, fresh); err != nil {
+	if changed == "" {
+		if err := l.storeRows(pre, w, in.UID, fresh); err != nil {
+			return objectState{}, planned{}, err
+		}
+	}
+	st, p, err := l.planPut(pre, w, name, in, cond)
+	if err != nil {
 		return objectState{}, planned{}, err
 	}
+	if changed != "" {
+		// Planned first on what the cache holds: a plan that sends parts
+		// is refused before anything of the refresh is stored.
+		if len(p.Ops) > 0 {
+			return untrusted()
+		}
+		if err := l.storeRows(pre, w, in.UID, fresh); err != nil {
+			return objectState{}, planned{}, err
+		}
+		if st, p, err = l.planPut(pre, w, name, in, cond); err != nil {
+			return objectState{}, planned{}, err
+		}
+		if len(p.Ops) > 0 {
+			return untrusted()
+		}
+	}
+	if len(p.Notes) > 0 {
+		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
+	}
+	if len(p.Ops) == 0 && len(p.Personal) == 0 {
+		return st, p, nil
+	}
+	if err := l.sendable(pre); err != nil {
+		return objectState{}, planned{}, err
+	}
+	if p.Created && st.hrefOf(in.UID) != name {
+		if !validName(name) {
+			return objectState{}, planned{}, refusal(refused(RefuseBadName, "the resource name cannot name an event"))
+		}
+		// Before the write: a create that reaches Proton is then served at
+		// the client's name, whatever happens to the answer. A UID served
+		// at its alternative name because of the alias this create moves
+		// keeps that name (ruling M4-R41). On ctx, not pre: once the
+		// budget allowed the send, the alias must be recorded.
+		keep := st.displacedBy(in.UID, name)
+		err := l.onWriter(func(db *cache.Cache, _ *served) error {
+			return l.cacheFail(db.PutAliasKeeping(ctx, w.calID, name, in.UID, keep))
+		})
+		if err != nil {
+			return objectState{}, planned{}, err
+		}
+	}
+	return st, p, nil
+}
+
+// planPut reads uid's object as the cache holds it, checks the name and the
+// precondition against it, and plans in over it.
+func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
 	st, err := l.read(pre, w, in.UID, name)
 	if err != nil {
 		return objectState{}, planned{}, err
@@ -934,32 +997,6 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	})
 	if err != nil {
 		return objectState{}, planned{}, err
-	}
-	if len(p.Notes) > 0 {
-		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
-	}
-	if len(p.Ops) == 0 && len(p.Personal) == 0 {
-		return st, p, nil
-	}
-	if err := l.sendable(pre); err != nil {
-		return objectState{}, planned{}, err
-	}
-	if p.Created && st.hrefOf(in.UID) != name {
-		if !validName(name) {
-			return objectState{}, planned{}, refusal(refused(RefuseBadName, "the resource name cannot name an event"))
-		}
-		// Before the write: a create that reaches Proton is then served at
-		// the client's name, whatever happens to the answer. A UID served
-		// at its alternative name because of the alias this create moves
-		// keeps that name (ruling M4-R41). On ctx, not pre: once the
-		// budget allowed the send, the alias must be recorded.
-		keep := st.displacedBy(in.UID, name)
-		err := l.onWriter(func(db *cache.Cache, _ *served) error {
-			return l.cacheFail(db.PutAliasKeeping(ctx, w.calID, name, in.UID, keep))
-		})
-		if err != nil {
-			return objectState{}, planned{}, err
-		}
 	}
 	return st, p, nil
 }
