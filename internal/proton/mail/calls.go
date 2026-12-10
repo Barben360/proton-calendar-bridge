@@ -583,25 +583,11 @@ func notSent(what string, err error) error {
 }
 
 // classify wraps a failed single-shot call: ErrAmbiguous when it may have
-// taken effect (as events' writes: a 5xx, an unexpected 2xx, a transport
-// failure once the request could have left), else the error as it is.
+// taken effect (api.MayHaveApplied, the rule of events' writes too), else
+// the error as it is.
 func classify(what string, err error) error {
-	if ambiguous(err) {
+	if api.MayHaveApplied(err) {
 		return fmt.Errorf("%s: %w: %w", what, ErrAmbiguous, err)
 	}
 	return fmt.Errorf("%s: %w", what, err)
-}
-
-// ambiguous is events' rule: not when nothing left (api.ErrNotSent) or
-// Proton answered a 3xx or 4xx (a 401 and a 429 are answered before
-// processing); yes for a 5xx, an unexpected 2xx and any other failure.
-func ambiguous(err error) bool {
-	if errors.Is(err, api.ErrNotSent) {
-		return false
-	}
-	var ae *api.Error
-	if errors.As(err, &ae) {
-		return ae.Status >= http.StatusInternalServerError || (ae.Status >= 200 && ae.Status < 300)
-	}
-	return true
 }

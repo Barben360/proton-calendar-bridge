@@ -37,7 +37,7 @@ func PutPersonal(ctx context.Context, c *api.Client, calID, eventID string, n No
 	}
 	path := "/calendar/v1/" + url.PathEscape(calID) + "/events/" + url.PathEscape(eventID) + "/personal"
 	if err := c.PutOnce(ctx, path, personalBody{Notifications: n, Color: color}, nil); err != nil {
-		if ambiguous(err) {
+		if api.MayHaveApplied(err) {
 			return fmt.Errorf("%w: %w", ErrAmbiguous, err)
 		}
 		return fmt.Errorf("writing an event's alarms: %w", err)

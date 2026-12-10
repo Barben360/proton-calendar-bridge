@@ -68,7 +68,7 @@ func eventPath(calID, eventID string) string {
 }
 
 func answerErr(what string, err error) error {
-	if ambiguous(err) {
+	if api.MayHaveApplied(err) {
 		return fmt.Errorf("%w: %w", ErrAmbiguous, err)
 	}
 	return fmt.Errorf("%s: %w", what, err)
