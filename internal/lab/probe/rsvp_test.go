@@ -14,6 +14,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/lab/session"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 )
 
@@ -172,5 +173,53 @@ func TestRSVPProbeStopsWhenTheReplyFails(t *testing.T) {
 	if res.Reply.Status != 422 || res.Reply.Code != 2001 || res.Attendee.Skipped == "" || len(r.f.Backend.AttendeeCalls()) != 0 {
 		t.Errorf("reply %+v, attendee %+v, %d attendee call(s); want the refusal and no status write",
 			res.Reply, res.Attendee, len(r.f.Backend.AttendeeCalls()))
+	}
+}
+
+// A draft whose send is refused (a 4xx: it definitely did not leave) is
+// deleted (design F5); one whose send is ambiguous (a 5xx) is kept, its
+// state recorded.
+func TestRSVPProbeDeletesTheDraftOfARefusedSend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		state  string
+	}{
+		{"refused", 422, "gone"},
+		{"ambiguous", 502, "draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRSVPRig(t, false)
+			var draftID string // the backends are pooled: other tests' messages may be in the mailbox
+			r.f.Mu.Lock()
+			r.f.Intercept = func(method, path string, _ []byte) (labtest.Reply, bool) {
+				if method == "POST" && strings.HasPrefix(path, "/mail/v4/messages/") && path != "/mail/v4/messages/send/direct" {
+					draftID = strings.TrimPrefix(path, "/mail/v4/messages/")
+					return labtest.R(tc.status, `{"Code":2001,"Error":"refused"}`), true
+				}
+				return labtest.Reply{}, false
+			}
+			r.f.Mu.Unlock()
+			res, err := probe.RSVP(t.Context(), r.s, nil, r.opts("drafts"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Reply.Status != tc.status || res.Attendee.Skipped == "" || len(r.f.Backend.SentMail()) != 0 || draftID == "" {
+				t.Fatalf("reply %+v, attendee %+v, %d sent, draft %q; want the failure and nothing else",
+					res.Reply, res.Attendee, len(r.f.Backend.SentMail()), draftID)
+			}
+			if res.DraftStateAfter != tc.state {
+				t.Errorf("draft state after = %q, want %q", res.DraftStateAfter, tc.state)
+			}
+			c, err := r.s.API(nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st, err := mail.DraftState(t.Context(), c, draftID); err != nil || st.String() != tc.state {
+				t.Errorf("the probe's draft reads %v (%v), want %s", st, err, tc.state)
+			}
+		})
 	}
 }

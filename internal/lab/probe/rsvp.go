@@ -219,7 +219,8 @@ func RSVP(ctx context.Context, s *session.Session, rec *record.Recorder, o RSVPO
 
 // sendByDraft sends msg by a draft: create, attach the ICS, send, then read
 // the draft's state. The answer is the first failed call's (its step in the
-// Note), else the send's. A draft whose ICS did not attach is deleted.
+// Note), else the send's. A draft whose ICS did not attach, or whose send
+// definitely failed, is deleted.
 func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, inv invitation, rcp mail.Recipient, msg mail.Message,
 	ok func() Answer) (Answer, string) {
 	failed := func(step string, err error) Answer {
@@ -244,6 +245,14 @@ func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, inv i
 	var a Answer
 	if err := mail.SendDraft(ctx, c, d, inv.kr, inv.organizer, rcp, msg); err != nil {
 		a = failed("sending the draft", err)
+		// Design F5: a send that definitely did not leave (nothing sent, or
+		// a 4xx) has its draft deleted; an ambiguous one keeps it, its state
+		// read below.
+		if definitelyNotSent(err) {
+			if derr := mail.DeleteDraft(ctx, c, d.ID); derr != nil {
+				a.Note += "; the draft is left: " + answerOf(derr).String()
+			}
+		}
 	} else {
 		a = ok()
 	}
@@ -255,6 +264,14 @@ func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, inv i
 		return a, "unknown: no answer"
 	}
 	return a, st.String()
+}
+
+// definitelyNotSent: the send failed before it could leave
+// (api.ErrNotSent) or Proton refused it with a 4xx.
+func definitelyNotSent(err error) bool {
+	var ae *api.Error
+	return errors.Is(err, api.ErrNotSent) ||
+		(errors.As(err, &ae) && ae.Status >= http.StatusBadRequest && ae.Status < http.StatusInternalServerError)
 }
 
 // readInvitation opens the row: the calendar's address (the attendee who
