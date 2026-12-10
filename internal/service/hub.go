@@ -507,7 +507,7 @@ func abandonedState(dir string, st store.State) bool {
 		return false
 	}
 	db := cache.Path(dir)
-	for _, p := range []string{filepath.Join(dir, "secrets.sealed"), filepath.Join(dir, "clients.json"), db, db + "-wal", db + "-shm"} {
+	for _, p := range []string{filepath.Join(dir, "secrets.sealed"), filepath.Join(dir, "answers.sealed"), filepath.Join(dir, "clients.json"), db, db + "-wal", db + "-shm"} {
 		if exists(p) {
 			return false
 		}

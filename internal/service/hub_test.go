@@ -1627,3 +1627,28 @@ func TestUnavailableDPAPIKeyIsNotANeedsLogin(t *testing.T) {
 		t.Errorf("Sync after the key opens again = %v", err)
 	}
 }
+
+func TestHubRemoveDeletesAnswers(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	dir := store.AccountDir(e.dirs.State, ra.Account)
+	answers := store.NewAnswers(dir, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	if err := answers.Update(t.Context(), func(l *store.AnswerLog) error {
+		l.Intents = append(l.Intents, store.AnswerIntent{ID: "i1", Step: store.StepPrepared})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(answers.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Remove(t.Context(), userA, service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(answers.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("answers.sealed remains after the account was removed: %v", err)
+	}
+}
