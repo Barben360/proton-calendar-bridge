@@ -13,7 +13,11 @@ When pcb answers an invitation for the account, in the design's order (the upgra
 
 ## Current conclusion
 
-**Not measured yet.** The probe and the fake are built and tested offline; the live run below is the controller's (Task 2 step 6).
+**Drafts carry pcb's REPLY; `send/direct` does not serve it as built.** Measured live 2026-12-10 on the test account, external organizer (Google Calendar), no new login:
+
+- By draft, the REPLY (clear scheme: the organizer has no published key) was sent (200/1000), the draft then read `sent`, the attendee status PUT answered 200/1000 and the row read back with the account's status 3. The organizer's calendar showed the account as accepted within a minute. Gmail applied the REPLY to the event; the message itself is not listed by a Gmail search.
+- `send/direct` in the shape the probe builds was refused 400/2060 "Invalid PGP packets"; as the design's order requires, the attendee status was then not written (`skipped`). pcb's sends use drafts (Task 4), so `send/direct` is not pursued.
+- Not measured: a Proton organizer's invitation (the upgrade path) and a PGP/MIME recipient; both need the author (step 2 below).
 
 ## Method
 
@@ -41,9 +45,14 @@ Shapes the fake assumes, which this run confirms or corrects:
 
 ## Results
 
-None yet.
+| Run | Answer | Transport | Scheme | `upgrade` | `reply` | `draft_state_after` | `attendee_put` | Row after | Organizer's calendar |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | accepted | drafts | clear | skipped (no `AddressKeyPacket`) | 200/1000 | sent | 200/1000 | statuses [3, 3], same key packets and parts | the account accepted |
+| 2 | tentative (same row) | direct | clear | skipped | 400/2060 "Invalid PGP packets" | (n/a) | skipped: reply not sent | unchanged, [3, 3] | unchanged, accepted |
 
-## Pending live run (Task 2 step 6, controller)
+Delivery of the organizer's invitations was unreliable on this run, which is outside pcb: of two invitations created in Google Calendar, neither was added by Proton within 30 minutes. One was added about 2 minutes after the organizer moved it (Google re-sent it), and the other was still missing 8 hours later, after the same move. E20 had seen every invitation added within a minute. Run 2 therefore answers the row of run 1 again.
+
+## Live run shape (Task 2 step 6, controller; step 2 still pending)
 
 On the test account only, no new login (the existing `pcb-lab` session is resumed), through `scripts/live/run.sh` (`live --lab …`). The shape:
 
