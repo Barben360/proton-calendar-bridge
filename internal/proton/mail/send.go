@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	gpa "github.com/ProtonMail/go-proton-api"
@@ -21,6 +20,11 @@ import (
 // may yet be sent by Proton: until then the outcome is unknown and the
 // draft is kept; from then on it is deleted and the reply not sent.
 const SendGrace = 15 * time.Minute
+
+// cleanupTimeout bounds the delete of a draft that was not sent, run
+// detached from the caller's cancellation: a caller that gave up must not
+// leave the draft behind.
+const cleanupTimeout = 30 * time.Second
 
 // Journal is the caller's durable record of a send. Each method returns
 // once the record is durable; Send makes no further call until it has.
@@ -55,11 +59,13 @@ func (o Outcome) String() string {
 }
 
 // Result is a send's outcome: the draft's ID once one exists, and the
-// failure behind an outcome other than Sent.
+// failure behind an outcome other than Sent. DraftLeft is set on NotSent
+// when the draft could not be deleted: it is still in the mailbox.
 type Result struct {
-	Outcome Outcome
-	DraftID string
-	Cause   error
+	Outcome   Outcome
+	DraftID   string
+	Cause     error
+	DraftLeft bool
 }
 
 // Send sends the REPLY m from from (kr: its unlocked keyring) to the
@@ -69,12 +75,14 @@ type Result struct {
 // before uploading the ICS; a journal failure deletes the draft. With a
 // draftID (a restart before the send) it reads the draft back: sent is
 // Sent, gone NotSent, and a draft without its ICS gets it. It then journals
-// j.Sending and calls SendDraft once. A definite refusal (api.ErrNotSent,
-// or a 4xx that is not session-wide) deletes the draft: NotSent. Any other
-// failure may have sent the email: the draft is read back at once
-// (Resolve, now() taken as the send's time). Any failure before the send
-// is NotSent, the draft deleted once its ID is known (a draft whose
-// creation was ambiguous is left behind). SendDraft is never called twice.
+// j.Sending and calls SendDraft once. A failure that cannot have sent the
+// email (api.MayHaveApplied false: not sent, a 3xx or 4xx, 429 and 401
+// included) deletes the draft: NotSent. Any other failure may have sent
+// it: the draft is read back at once (Resolve, now() taken just before the
+// send). Any failure before the send is NotSent, the draft deleted once its
+// ID is known (a draft whose creation was ambiguous is left behind). Every
+// delete runs even when ctx is cancelled (cleanupTimeout); one that fails
+// sets DraftLeft. SendDraft is never called twice.
 func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to string, r Recipient, m Message, draftID string, j Journal, now func() time.Time) Result {
 	var d Draft
 	if draftID == "" {
@@ -115,7 +123,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 	switch {
 	case err == nil:
 		return Result{Outcome: OutcomeSent, DraftID: d.ID}
-	case refused(ctx, err):
+	case !api.MayHaveApplied(err):
 		return abandon(ctx, c, d.ID, err)
 	}
 	res := Resolve(ctx, c, d.ID, sendAt, now())
@@ -125,25 +133,21 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 	return res
 }
 
-// refused reports a send that definitely did not leave: it never reached
-// Proton, or Proton refused it with a 4xx that is about this request (not
-// a 429 or the session).
-func refused(ctx context.Context, err error) bool {
-	if errors.Is(err, api.ErrNotSent) {
-		return true
-	}
-	var ae *api.Error
-	return errors.As(err, &ae) && ae.Status >= http.StatusBadRequest && ae.Status < http.StatusInternalServerError &&
-		!api.SessionWide(ctx, err)
-}
-
 // abandon deletes the draft of a reply that was not sent: NotSent, cause
-// first, the delete's failure joined (the draft is then left behind).
+// first. A delete that fails is joined to it and sets DraftLeft.
 func abandon(ctx context.Context, c *api.Client, draftID string, cause error) Result {
-	if err := DeleteDraft(ctx, c, draftID); err != nil {
-		cause = errors.Join(cause, err)
+	if err := deleteDetached(ctx, c, draftID); err != nil {
+		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: errors.Join(cause, err), DraftLeft: true}
 	}
 	return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: cause}
+}
+
+// deleteDetached is DeleteDraft run even when ctx is cancelled, within
+// cleanupTimeout.
+func deleteDetached(ctx context.Context, c *api.Client, draftID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	return DeleteDraft(ctx, c, draftID)
 }
 
 // errUnsent is the cause of a draft that still reads unsent within the
@@ -167,7 +171,7 @@ func Resolve(ctx context.Context, c *api.Client, draftID string, sendAt, now tim
 	case now.Before(sendAt.Add(SendGrace)):
 		return Result{Outcome: OutcomeUnknown, DraftID: draftID, Cause: errUnsent}
 	}
-	if err := DeleteDraft(ctx, c, draftID); err != nil {
+	if err := deleteDetached(ctx, c, draftID); err != nil {
 		return Result{Outcome: OutcomeUnknown, DraftID: draftID, Cause: err}
 	}
 	return Result{Outcome: OutcomeNotSent, DraftID: draftID,

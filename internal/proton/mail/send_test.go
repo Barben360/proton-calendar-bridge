@@ -158,70 +158,160 @@ func TestSendOnceOn5xx(t *testing.T) {
 	}
 }
 
-// A definite refusal (a 4xx about the request, or nothing sent) deletes the
-// draft: not sent. A 429 is about the session, not the request: read back.
+// A send that cannot have left (api.MayHaveApplied false: a 3xx or 4xx,
+// 429 and 401 included, or nothing sent) deletes the draft: not sent. The
+// delete runs even when the caller gave up.
 func TestSend4xxNotSentDeletesDraft(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	m := r.reply(t, clearAddr)
-	t.Run("422", func(t *testing.T) {
-		j := &journal{onDrafted: func(id string) { r.f.FailNext(http.MethodPost, msgPath(id), 422, 2001, 0) }}
-		before := len(r.tap.sent(http.MethodPut, "/mail/v4/messages/delete"))
-		res := r.send(t, t.Context(), clearAddr, m, "", j)
-		if res.Outcome != mail.OutcomeNotSent || res.DraftID == "" || res.Cause == nil {
-			t.Fatalf("Send = %+v, want not sent", res)
-		}
-		if n := len(r.tap.sent(http.MethodPost, msgPath(res.DraftID))); n != 1 {
-			t.Errorf("%d send requests, want 1", n)
-		}
-		if n := len(r.tap.sent(http.MethodPut, "/mail/v4/messages/delete")) - before; n != 1 {
-			t.Errorf("%d deletes, want 1", n)
-		}
-		if st := r.state(t, res.DraftID); st != mail.StateGone {
-			t.Errorf("draft %v, want deleted", st)
-		}
-	})
-	t.Run("not sent", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		j := &journal{}
-		var id string
-		j.onDrafted = func(d string) { id = d }
-		res := mail.Send(ctx, r.c, r.from, r.kr, clearAddr, r.lookup(t, clearAddr), m, "", sendingHook{j, cancel}, clock)
-		if res.Outcome != mail.OutcomeNotSent || res.DraftID != id {
-			t.Fatalf("Send (context gone before the send) = %+v, want not sent", res)
-		}
-		if n := len(r.tap.sent(http.MethodPost, msgPath(id))); n != 0 {
-			t.Errorf("%d send requests, want 0", n)
-		}
-		if n := len(r.tap.sent(http.MethodGet, msgPath(id))); n != 0 {
-			t.Errorf("%d reads of the draft, want 0 (a definite failure is not resolved)", n)
-		}
-	})
-	t.Run("429", func(t *testing.T) {
-		j := &journal{onDrafted: func(id string) { r.f.FailNext(http.MethodPost, msgPath(id), 429, 0, 30) }}
-		res := r.send(t, t.Context(), clearAddr, m, "", j)
-		if res.Outcome != mail.OutcomeUnknown {
-			t.Fatalf("Send = %+v, want unknown (read back, not deleted)", res)
-		}
-		if st := r.state(t, res.DraftID); st != mail.StateDraft {
-			t.Errorf("draft %v, want kept", st)
-		}
-	})
+	deletes := func() int { return len(r.tap.sent(http.MethodPut, "/mail/v4/messages/delete")) }
+	failSend := func(status, code int) func(context.CancelFunc, string) {
+		return func(_ context.CancelFunc, id string) { r.f.FailNext(http.MethodPost, msgPath(id), status, code, 0) }
+	}
+	for _, tc := range []struct {
+		name             string
+		drafted, sending func(cancel context.CancelFunc, id string)
+		sends, uploads   int
+	}{
+		{name: "422", drafted: failSend(422, 2001), sends: 1, uploads: 1},
+		{name: "429", drafted: failSend(429, 0), sends: 1, uploads: 1},
+		{name: "401", drafted: failSend(401, 401), sends: 1, uploads: 1}, // no refresh: the session ended
+		{name: "cancelled before the send", sending: func(cancel context.CancelFunc, _ string) { cancel() }, uploads: 1},
+		{name: "cancelled at Drafted", drafted: func(cancel context.CancelFunc, _ string) { cancel() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var id string
+			j := &journal{onDrafted: func(d string) {
+				id = d
+				if tc.drafted != nil {
+					tc.drafted(cancel, d)
+				}
+			}}
+			var jj mail.Journal = j
+			if tc.sending != nil {
+				jj = sendingHook{j, func() { tc.sending(cancel, id) }}
+			}
+			rcp := r.lookup(t, clearAddr)
+			d0, u0 := deletes(), len(r.tap.sent(http.MethodPost, "/mail/v4/attachments"))
+			res := mail.Send(ctx, r.c, r.from, r.kr, clearAddr, rcp, m, "", jj, clock)
+			if res.Outcome != mail.OutcomeNotSent || res.DraftID == "" || res.DraftID != id || res.Cause == nil || res.DraftLeft {
+				t.Fatalf("Send = %+v, want not sent, the draft deleted", res)
+			}
+			if n := len(r.tap.sent(http.MethodPost, msgPath(id))); n != tc.sends {
+				t.Errorf("%d send requests, want %d", n, tc.sends)
+			}
+			if n := len(r.tap.sent(http.MethodPost, "/mail/v4/attachments")) - u0; n != tc.uploads {
+				t.Errorf("%d uploads, want %d", n, tc.uploads)
+			}
+			if n := len(r.tap.sent(http.MethodGet, msgPath(id))); n != 0 {
+				t.Errorf("%d reads of the draft, want 0 (a definite failure is not resolved)", n)
+			}
+			if n := deletes() - d0; n != 1 {
+				t.Errorf("%d deletes, want 1", n)
+			}
+			if st := r.state(t, id); st != mail.StateGone {
+				t.Errorf("draft %v, want deleted", st)
+			}
+		})
+	}
 	if len(r.f.SentMail()) != 0 {
 		t.Errorf("sent = %+v, want none", r.f.SentMail())
 	}
 }
 
-// sendingHook is j with cancel called once Sending is recorded: the
-// caller's context ends right before the send.
+// A draft whose delete fails after a refused send is reported left behind.
+func TestSendRefusedDraftLeft(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	j := &journal{onDrafted: func(id string) {
+		r.f.FailNext(http.MethodPost, msgPath(id), 422, 2001, 0)
+		r.f.FailNext(http.MethodPut, "/mail/v4/messages/delete", 503, 0, 0)
+	}}
+	res := r.send(t, t.Context(), clearAddr, m, "", j)
+	if res.Outcome != mail.OutcomeNotSent || !res.DraftLeft || res.DraftID == "" {
+		t.Fatalf("Send = %+v, want not sent with the draft left", res)
+	}
+	if st := r.state(t, res.DraftID); st != mail.StateDraft {
+		t.Errorf("draft %v, want still there", st)
+	}
+}
+
+// A send that times out after Proton applied it reads back sent at once:
+// sent, one send request.
+func TestSendAmbiguousResolvedSentAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	var path string
+	var applied <-chan struct{}
+	j := &journal{onDrafted: func(id string) {
+		path = msgPath(id)
+		h := r.f.HoldNextLost(http.MethodPost, path)
+		r.tap.cutWhen(http.MethodPost, path, h.Reached()) // the answer never arrives
+		go func() { <-h.Reached(); h.Release() }()        // Proton applies it once the client gave up
+		applied = h.Done()
+	}}
+	r.tap.logTo(func(req string) { // the read-back waits until Proton has applied the send
+		if path != "" && req == http.MethodGet+" "+path {
+			wait(t, applied, "Proton applying the send")
+		}
+	})
+	res := r.send(t, t.Context(), clearAddr, m, "", j)
+	if res.Outcome != mail.OutcomeSent || res.Cause != nil || res.DraftLeft {
+		t.Fatalf("Send = %+v, want sent", res)
+	}
+	if n := len(r.tap.sent(http.MethodPost, path)); n != 1 {
+		t.Errorf("%d send requests, want 1", n)
+	}
+	if n := len(r.tap.sent(http.MethodGet, path)); n != 1 {
+		t.Errorf("%d reads of the draft, want 1", n)
+	}
+	if sent := r.f.SentMail(); len(sent) != 1 {
+		t.Errorf("sent = %+v, want one email", sent)
+	}
+}
+
+// The grace runs from just before the send: a clock that jumps by
+// SendGrace once the send request has gone out makes the immediate
+// read-back past the grace (deleted, not sent) only if sendAt was taken
+// before it.
+func TestSendAtTakenBeforeTheSend(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	var path string
+	j := &journal{onDrafted: func(id string) {
+		path = msgPath(id)
+		r.f.FailNext(http.MethodPost, path, 502, 0, 0)
+	}}
+	clk := func() time.Time {
+		if path != "" && len(r.tap.sent(http.MethodPost, path)) > 0 {
+			return now.Add(mail.SendGrace)
+		}
+		return now
+	}
+	res := mail.Send(t.Context(), r.c, r.from, r.kr, clearAddr, r.lookup(t, clearAddr), m, "", j, clk)
+	if res.Outcome != mail.OutcomeNotSent || res.DraftLeft {
+		t.Fatalf("Send = %+v, want not sent (the grace counted from before the send)", res)
+	}
+	if st := r.state(t, res.DraftID); st != mail.StateGone {
+		t.Errorf("draft %v, want deleted", st)
+	}
+}
+
+// sendingHook is j with after called once Sending is recorded.
 type sendingHook struct {
 	*journal
-	cancel context.CancelFunc
+	after func()
 }
 
 func (s sendingHook) Sending(ctx context.Context) error {
 	err := s.journal.Sending(ctx)
-	s.cancel()
+	s.after()
 	return err
 }
 
