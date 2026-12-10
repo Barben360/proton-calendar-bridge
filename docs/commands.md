@@ -28,6 +28,7 @@ Details: [security](security.md#log-in).
 | `pcb account list` | Every account: local ID, address, phase, CalDAV on or off, MCP off, read-only or read-write, last sync. `--json` adds `proton_adds_invitations`: Proton's own "add invitations to the calendar" setting as the last sync read it (`true` or `false`; `null` when not read yet). A pending add, stopped by a CAPTCHA, is listed too. |
 | `pcb account caldav on\|off` | The account's CalDAV switch. Off, its CalDAV clients are refused; its sync pauses only when MCP is off too. |
 | `pcb account mcp off\|read-only\|read-write` | What agents may do with the account, whatever their profile or token. Off, they do not see it, and its sync pauses only when CalDAV is off too. Read-only, they read it and every change is refused. Read-write, they do what their profile or token allows (the default; `pcb mcp`'s default profile allows everything). `on` means read-write. |
+| `pcb account answers on\|off` | The account's answers switch, off by default: on, the answers your calendar apps give to invitations are sent by email from your Proton address. Turning it on needs Proton to allow mail for the account (pcb asks Proton once, when you turn it on): without it the command fails with exit code 10, "Proton does not let pcb send email for this account", and the switch stays off. `pcb account list --json` shows it as `answers`. |
 | `pcb account restart` | Serves an account again after it stopped on an error (`pcb status` shows it as `account-stopped`). |
 | `pcb account remove [--yes]` | Signs the account out, then deletes its directory (its cache and CalDAV passwords too). |
 
@@ -92,7 +93,7 @@ On Windows there is no service: `pcb install` and every `pcb service` command ex
 
 With several accounts, a command about one account names it: `--account ADDRESS|LOCAL-ID`, or the environment variable `PCB_ACCOUNT`.
 
-This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...` and `account caldav|mcp|restart|remove`. `pcb login` takes no `--account`: the username chooses.
+This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...` and `account caldav|mcp|answers|restart|remove`. `pcb login` takes no `--account`: the username chooses.
 
 | Accounts | No account named | A selector that names no account |
 |---|---|---|

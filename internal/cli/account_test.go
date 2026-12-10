@@ -77,6 +77,7 @@ type accountRow struct {
 	CalDAV   bool       `json:"caldav"`
 	MCP      bool       `json:"mcp"`
 	MCPMode  string     `json:"mcp_mode"`
+	Answers  bool       `json:"answers"`
 	LastSync *time.Time `json:"last_sync"`
 }
 
@@ -885,5 +886,46 @@ func TestAccountListJSONProtonAddsInvitations(t *testing.T) {
 				t.Errorf("proton_adds_invitations = %s (present %v), want %s", got, ok, tc.want)
 			}
 		})
+	}
+}
+
+// pcb account answers on|off goes through the daemon's ctl route when one
+// answers, else the in-process Hub; the switch shows in the account list.
+func TestAccountAnswers(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	loginAs(t, r, userA, exitcode.OK)
+	r.want(exitcode.OK, "account", "answers", "on", "--json")
+	var info service.AccountInfo
+	mustUnmarshal(t, r.envelope().Data, &info)
+	if !info.Answers || info.Address != userA {
+		t.Errorf("answers on = %+v", info)
+	}
+	if list := accountList(t, r); len(list) != 1 || !list[0].Answers {
+		t.Errorf("account list after on = %+v, want answers true", list)
+	}
+	r.want(exitcode.OK, "account", "answers", "off")
+	if want := "Answers of " + userA; !strings.Contains(r.out.String(), want) || !strings.Contains(r.out.String(), "off") {
+		t.Errorf("answers off: stdout %q", r.out.String())
+	}
+	if list := accountList(t, r); len(list) != 1 || list[0].Answers {
+		t.Errorf("account list after off = %+v, want answers false", list)
+	}
+	r.want(exitcode.Usage, "account", "answers", "maybe", "--json")
+}
+
+func TestAccountAnswersThroughTheDaemon(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	hub := newStubHub(&stubAPI{statusPhase: "ready"}, &stubAPI{statusPhase: "ready"})
+	hub.accounts[0].address, hub.accounts[1].address = userA, userB
+	startDaemon(t, r, hub, nil)
+	noInProcess(t, r)
+	r.want(exitcode.OK, "account", "answers", "on", "--account", userB)
+	if list := accountList(t, r); len(list) != 2 || list[0].Answers || !list[1].Answers {
+		t.Errorf("the daemon's account list = %+v, want b's answers on, a's off", list)
+	}
+	if want := []string{"answers 00000001 on"}; !slices.Equal(hub.calls(), want) {
+		t.Errorf("Hub calls = %v, want %v", hub.calls(), want)
 	}
 }

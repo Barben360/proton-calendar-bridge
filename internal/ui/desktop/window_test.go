@@ -59,6 +59,12 @@ func (f *fakeActions) SetCalDAV(_ context.Context, id string, on bool) error {
 	}
 	return f.rec("caldav " + id + " off")
 }
+func (f *fakeActions) SetAnswers(_ context.Context, id string, on bool) error {
+	if on {
+		return f.rec("answers " + id + " on")
+	}
+	return f.rec("answers " + id + " off")
+}
 func (f *fakeActions) SetMCP(_ context.Context, id string, mode service.MCPMode) error {
 	return f.rec("mcp " + id + " " + string(mode))
 }

@@ -42,6 +42,7 @@ type Hub interface {
 	Remove(ctx context.Context, selector string, req service.LogoutRequest) (service.AccountInfo, error)
 	SetCalDAV(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
 	SetMCP(ctx context.Context, selector string, mode service.MCPMode) (service.AccountInfo, error)
+	SetAnswers(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
 	Restart(ctx context.Context, selector string) (service.AccountInfo, error)
 	Health(ctx context.Context, selector string) (service.Health, error)
 }
@@ -104,6 +105,7 @@ var routes = []route{
 	{"/v2/accounts/{id}/remove", http.MethodPost, "account remove", (*Server).remove},
 	{"/v2/accounts/{id}/caldav", http.MethodPost, "account caldav", (*Server).setCalDAV},
 	{"/v2/accounts/{id}/mcp", http.MethodPost, "account mcp", (*Server).setMCP},
+	{"/v2/accounts/{id}/answers", http.MethodPost, "account answers", (*Server).setAnswers},
 	{"/v2/accounts/{id}/restart", http.MethodPost, "account restart", (*Server).restart},
 }
 
@@ -467,6 +469,16 @@ func (s *Server) setCalDAV(ctx context.Context, id string, body []byte) (any, er
 		return nil, err
 	}
 	return s.Hub.SetCalDAV(ctx, id, on)
+}
+
+// setAnswers is POST /v2/accounts/{id}/answers: Hub.SetAnswers on the
+// body's "on", which must be given.
+func (s *Server) setAnswers(ctx context.Context, id string, body []byte) (any, error) {
+	on, err := switchBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return s.Hub.SetAnswers(ctx, id, on)
 }
 
 // setMCP is POST /v2/accounts/{id}/mcp: Hub.SetMCP on the body's "mode"

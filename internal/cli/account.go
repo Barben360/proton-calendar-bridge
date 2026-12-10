@@ -17,7 +17,7 @@ import (
 
 func (a *app) newAccount() *cobra.Command {
 	return Group("account", "The Proton accounts pcb holds (add one with pcb login)",
-		a.newAccountList(), a.newAccountCalDAV(), a.newAccountMCP(), a.newAccountRestart(), a.newAccountRemove())
+		a.newAccountList(), a.newAccountCalDAV(), a.newAccountMCP(), a.newAccountAnswers(), a.newAccountRestart(), a.newAccountRemove())
 }
 
 // accountEntry is one account of pcb account list: what the Hub says of
@@ -230,6 +230,29 @@ func (a *app) newAccountCalDAV() *cobra.Command {
 				},
 				local: func(ctx context.Context, h Hub, id string) (service.AccountInfo, error) {
 					return h.SetCalDAV(ctx, id, on)
+				},
+			}, arg, nil
+		})
+}
+
+func (a *app) newAccountAnswers() *cobra.Command {
+	return a.adapterSwitch("answers", "Answers", "on|off", "on or off",
+		"Turn on or off the answers to invitations: on, the replies the account's calendar apps give are sent by email (needs Proton to allow mail for the account; off by default)",
+		func(arg string) (accountChange, string, error) {
+			var on bool
+			switch arg {
+			case "on":
+				on = true
+			case "off":
+			default:
+				return accountChange{}, "", UsageError(fmt.Errorf("%q is neither on nor off", arg))
+			}
+			return accountChange{
+				daemon: func(ctx context.Context, c *ctl.Client, id string) (service.AccountInfo, error) {
+					return c.SetAnswers(ctx, id, on)
+				},
+				local: func(ctx context.Context, h Hub, id string) (service.AccountInfo, error) {
+					return h.SetAnswers(ctx, id, on)
 				},
 			}, arg, nil
 		})

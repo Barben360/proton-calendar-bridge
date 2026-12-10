@@ -578,6 +578,7 @@ func (h *Hub) info(a *hubAccount) AccountInfo {
 	info := AccountInfo{ID: a.id, Address: d.address, Pending: d.pending, CalDAV: switchOn(d.st.CalDAV)}
 	info.MCPMode = mcpMode(d.st)
 	info.MCP = info.MCPMode != MCPOff
+	info.Answers = d.st.Answers
 	h.mu.Lock()
 	if a.stopped != nil {
 		s := *a.stopped
@@ -1308,6 +1309,33 @@ func (h *Hub) SetMCP(ctx context.Context, selector string, mode MCPMode) (Accoun
 		on := mode != MCPOff
 		s.MCP, s.MCPReadOnly = &on, mode == MCPReadOnly
 	})
+}
+
+// SetAnswers sets the account's answers switch, in its state.json. Turning
+// it on needs the account signed in and Proton to allow mail (one call to
+// the mail settings, never the login's scope list): without mail it is a
+// MustAct, with a Proton answer that is neither yes nor no it is Blocked,
+// and either way nothing is written. Turning it off needs no call and
+// writes at once.
+func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (AccountInfo, error) {
+	if on {
+		a, err := h.pick(selector)
+		if err != nil {
+			return AccountInfo{}, err
+		}
+		ok, err := a.local.MailAvailable(ctx)
+		switch {
+		case err != nil:
+			var ee *exitcode.Error
+			if errors.As(err, &ee) {
+				return AccountInfo{}, err
+			}
+			return AccountInfo{}, blocked("could not ask Proton whether it lets pcb send email: "+err.Error(), "try again")
+		case !ok:
+			return AccountInfo{}, mustAct("Proton does not let pcb send email for this account", "answering invitations stays off")
+		}
+	}
+	return h.setSwitch(ctx, selector, "answers", func(s *store.State) { s.Answers = on })
 }
 
 // setSwitch writes an adapter switch (set) of the account into its

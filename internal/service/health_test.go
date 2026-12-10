@@ -15,6 +15,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 	"github.com/Barben360/proton-calendar-bridge/internal/syncer"
 )
@@ -525,6 +526,54 @@ func TestHealthCarriesProtonAddsInvitations(t *testing.T) {
 	s.next(t, false)
 	if got := e.health(t).ProtonAddsInvitations; got != nil {
 		t.Errorf("after an answer without the key: %v, want nil", *got)
+	}
+	s.stop(t)
+}
+
+// Serve's pass reads whether Proton allows mail, with the "add
+// invitations" setting: at the first good pass and every settingsRefresh.
+func TestHealthMailAvailable(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.f.AddCalendar(e.f.Username, protontest.Calendar{Name: "Work"})
+	e.signIn(t)
+	s := e.serve(t)
+	s.next(t, true)
+	if got := e.health(t).MailAvailable; got == nil || !*got {
+		t.Fatalf("after the first pass with mail allowed: %v, want true", got)
+	}
+	e.f.DenyMail(true)
+	e.clk.advance(10*time.Minute + time.Second)
+	s.next(t, false)
+	if got := e.health(t).MailAvailable; got == nil || *got {
+		t.Errorf("after the refresh with mail denied: %v, want false", got)
+	}
+	s.stop(t)
+}
+
+// AnswersOn is the account's switch in its state.json.
+func TestHealthAnswersOn(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.f.AddCalendar(e.f.Username, protontest.Calendar{Name: "Work"})
+	e.signIn(t)
+	s := e.serve(t)
+	s.next(t, true)
+	if e.health(t).AnswersOn {
+		t.Fatal("a new account: AnswersOn true")
+	}
+	set := func(on bool) {
+		if err := store.UpdateState(e.dirs.State, func(st *store.State) error { st.Answers = on; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true)
+	if !e.health(t).AnswersOn {
+		t.Error("switch on: AnswersOn false")
+	}
+	set(false)
+	if e.health(t).AnswersOn {
+		t.Error("switch off: AnswersOn true")
 	}
 	s.stop(t)
 }

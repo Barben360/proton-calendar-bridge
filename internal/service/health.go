@@ -14,6 +14,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/syncer"
 )
@@ -99,6 +100,11 @@ type Health struct {
 	// setting, as last read (by Serve's pass: at the first good pass and every settingsRefresh); nil
 	// while unknown.
 	ProtonAddsInvitations *bool `json:"proton_adds_invitations,omitempty"`
+	// MailAvailable is whether Proton lets the session use mail, as last
+	// read (with ProtonAddsInvitations); nil while unknown.
+	MailAvailable *bool `json:"mail_available,omitempty"`
+	// AnswersOn is the account's answers switch.
+	AnswersOn bool `json:"answers_on,omitempty"`
 }
 
 // PassHealth is the last sync pass. OK is true for a pass that got through
@@ -267,6 +273,9 @@ type live struct {
 	// read, nil while unknown; invitesAt is when it was last read.
 	invites   *bool
 	invitesAt time.Time
+	// mailOK is whether Proton lets the session use mail, as last read with
+	// invites, nil while unknown.
+	mailOK *bool
 }
 
 func newLive(now time.Time, active time.Duration) *live {
@@ -437,8 +446,15 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 		adds := *v.invites
 		h.ProtonAddsInvitations = &adds
 	}
+	if v.mailOK != nil {
+		ok := *v.mailOK
+		h.MailAvailable = &ok
+	}
 	v.mu.Unlock()
 
+	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
+		h.AnswersOn = st.Answers
+	}
 	h.Render = l.RenderCounts()
 	if h.Render.KeysErrors == nil {
 		h.Render.KeysErrors = []string{}
@@ -498,18 +514,48 @@ func (l *Local) refreshInvites(ctx context.Context, v *live) {
 	if !due {
 		return
 	}
-	var adds *bool
+	var (
+		adds    *bool
+		mailOK  *bool
+		mailErr error
+	)
 	err := l.withSession(ctx, func(ctx context.Context, c *api.Client, _ store.Account) error {
 		s, err := calendar.UserSettings(ctx, c)
 		adds = s.AutoImportInvite
+		// The mail answer is read beside it, on the same schedule; the
+		// two keep their last value on their own failures.
+		if ok, merr := mail.MailAvailable(ctx, c); merr != nil {
+			mailErr = merr
+		} else {
+			mailOK = &ok
+		}
 		return err
 	})
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.invitesAt = l.o.Now() // on a failure too: the next try is at the next settingsRefresh
+	if mailOK != nil {
+		v.mailOK = mailOK
+	} else if mailErr != nil {
+		l.log().Debug("asking whether Proton allows mail failed", "error", mailErr)
+	}
 	if err != nil {
 		l.log().Debug("reading the calendar settings failed", "error", err)
 		return
 	}
 	v.invites = adds
+}
+
+// MailAvailable asks Proton whether it lets the account's session use mail
+// (one call, GET /mail/v4/settings): the gate of the answers switch. false
+// with no error is Proton saying no; an error is any other answer, or the
+// session's (a signed-out account is a MustAct, run pcb login).
+func (l *Local) MailAvailable(ctx context.Context) (bool, error) {
+	var ok bool
+	err := l.withSession(ctx, func(ctx context.Context, c *api.Client, _ store.Account) error {
+		var err error
+		ok, err = mail.MailAvailable(ctx, c)
+		return err
+	})
+	return ok, err
 }

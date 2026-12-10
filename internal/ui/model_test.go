@@ -600,6 +600,7 @@ func refused(t *testing.T, act ui.Actions) {
 		"Remove":      act.Remove(context.Background(), "a"),
 		"SetCalDAV":   act.SetCalDAV(context.Background(), "a", true),
 		"SetMCP":      act.SetMCP(context.Background(), "a", service.MCPReadWrite),
+		"SetAnswers":  act.SetAnswers(context.Background(), "a", true),
 		"Password":    func() error { _, err := act.Password(context.Background(), "a"); return err }(),
 		"NewPassword": func() error { _, err := act.NewPassword(context.Background(), "a"); return err }(),
 	} {
@@ -630,5 +631,20 @@ func TestBuildCarriesProtonInvitationSetting(t *testing.T) {
 		if got == nil || *got != want {
 			t.Errorf("setting %v read as %v", want, got)
 		}
+	}
+}
+
+func TestBuildCarriesAnswersAndMail(t *testing.T) {
+	a := ready("a", time.Minute, 300)
+	v := ui.Build(status(a), now).Accounts[0]
+	if v.Answers || v.MailAvailable != nil {
+		t.Errorf("defaults = answers %v, mail %v; want off and unknown", v.Answers, v.MailAvailable)
+	}
+	no := false
+	b := ready("a", time.Minute, 300)
+	b.Answers, b.Health.MailAvailable = true, &no
+	v = ui.Build(status(b), now).Accounts[0]
+	if !v.Answers || v.MailAvailable == nil || *v.MailAvailable {
+		t.Errorf("answers %v, mail %v; want on and false", v.Answers, v.MailAvailable)
 	}
 }

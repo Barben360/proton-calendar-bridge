@@ -224,7 +224,8 @@ type LoginResult struct {
 // CalDAV and MCP are the account's adapter switches (its serve loop runs
 // while either is on); MCPMode is the MCP switch in full, MCP being
 // MCPMode != MCPOff. Stopped is set while its serve loop is parked on an
-// error a login cannot fix.
+// error a login cannot fix. Answers is the answers switch: whether pcb
+// sends the replies the account's calendar apps give to invitations.
 type AccountInfo struct {
 	ID      string    `json:"id"`
 	Address string    `json:"address"`
@@ -233,6 +234,7 @@ type AccountInfo struct {
 	CalDAV  bool      `json:"caldav"`
 	MCP     bool      `json:"mcp"`
 	MCPMode MCPMode   `json:"mcp_mode"`
+	Answers bool      `json:"answers"`
 	Stopped *StopInfo `json:"stopped,omitempty"`
 }
 
