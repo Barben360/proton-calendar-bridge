@@ -30,6 +30,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/caldav"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
 // waitLimit bounds a wait for Serve: past it the test fails, never hangs.
@@ -1174,5 +1175,75 @@ func TestCalDAVAlarmOnAnUpgradedProtonInvitation(t *testing.T) {
 	}
 	if got := r.body(t, href); !strings.Contains(got, "TRIGGER:-PT15M\r\n") {
 		t.Errorf("the GET after the write lacks the reminder:\n%s", got)
+	}
+}
+
+// With the answers switch on, the attendees of an event the account
+// organises are served with SCHEDULE-AGENT=CLIENT. Thunderbird PUTs the
+// body back as it read it: the parameter is never stored, so no part of the
+// sync call holds it, and the next GET serves it exactly once per ATTENDEE.
+func TestScheduleAgentEchoNotStored(t *testing.T) {
+	t.Parallel()
+	const uid = "org-7f3a@example.org"
+	var cal string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600, Color: green,
+			Card: card(uid, "Planning", base, "ORGANIZER;CN=Me:mailto:pcbfake@proton.local",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=ta:mailto:a@example.org",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tb:mailto:b@example.org")})
+	})
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	href := objPath(cal, uid)
+	perAttendee := func(body string) {
+		t.Helper()
+		n := 0
+		for _, l := range strings.Split(body, "\r\n") {
+			if strings.HasPrefix(l, "ATTENDEE") {
+				n++
+				if c := strings.Count(l, "SCHEDULE-AGENT=CLIENT"); c != 1 {
+					t.Errorf("the ATTENDEE line %q carries SCHEDULE-AGENT=CLIENT %d times, want once", l, c)
+				}
+			}
+		}
+		if n != 2 {
+			t.Errorf("%d ATTENDEE lines, want 2:\n%s", n, body)
+		}
+	}
+	served := r.body(t, href)
+	perAttendee(served)
+
+	edited := strings.Replace(served, "SUMMARY:Planning", "SUMMARY:Planning v2", 1)
+	wantStatus(t, r.put(href, edited, "If-Match", r.etag(t, href)), http.StatusNoContent)
+	calls := r.f.SyncCalls()
+	if len(calls) != 1 || len(calls[0].Body.Events) != 1 || calls[0].Body.Events[0].Event == nil {
+		t.Fatalf("sync calls %+v, want one update", calls)
+	}
+	ev := calls[0].Body.Events[0].Event
+	if len(ev.AttendeesEventContent) == 0 {
+		t.Fatal("the sync call carries no attendees part: the check below would hold for any write")
+	}
+	// The clear parts can be read here; the encrypted ones (the attendees')
+	// only through what Proton serves back, below.
+	for _, p := range append(append([]protontest.SyncPart{}, ev.SharedEventContent...), ev.CalendarEventContent...) {
+		if strings.Contains(strings.ToUpper(p.Data), "SCHEDULE-AGENT") {
+			t.Errorf("a stored part holds SCHEDULE-AGENT:\n%s", p.Data)
+		}
+	}
+	after := r.body(t, href)
+	if !strings.Contains(after, "SUMMARY:Planning v2") {
+		t.Fatalf("the edit was not served:\n%s", after)
+	}
+	perAttendee(after)
+
+	// Nothing of it was stored: with the switch off, the same object serves
+	// no SCHEDULE-AGENT at all.
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if off := r.body(t, href); strings.Contains(off, "SCHEDULE-AGENT") {
+		t.Errorf("the parameter was stored; served with the switch off:\n%s", off)
 	}
 }

@@ -329,3 +329,6 @@ func (h *stubHub) Serve(ctx context.Context, o service.HubServeOptions) error {
 	}
 	return a.api.Serve(ctx, so)
 }
+
+// AnswersOn is off: the stub holds no switch.
+func (h *stubHub) AnswersOn(string) bool { return false }

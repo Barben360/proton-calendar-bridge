@@ -707,7 +707,7 @@ func (l *Local) plan(w *write, g cache.Group, fn func(Group, *calendar.Access) (
 
 // etagNow is the object's ETag under the calendar's keys as held now.
 func (l *Local) etagNow(w *write, g cache.Group) (string, error) {
-	ck := l.r.calKeys(w.calID)
+	ck := l.servedKeys(w.calID)
 	if ck == nil {
 		return "", errKeysDropped()
 	}

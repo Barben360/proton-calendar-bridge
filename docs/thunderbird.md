@@ -169,6 +169,15 @@ An invitation is an event someone else organises with attendees: its organizer i
 - Thunderbird's acknowledgement of a reminder (`X-MOZ-LASTACK`) is not kept on an invitation (storing it would mean writing the organizer's event), so a reminder you dismissed in Thunderbird may show again after the next sync.
 - **When the organizer changes the meeting (moves it, edits it), Proton drops the reminders you set on it**, and Thunderbird shows it without them after the next sync. Set them again after each change. pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132.
 
+### Answering invitations from Thunderbird
+
+With the account's **answers** switch on (`pcb account answers on`, off by default, needs Proton to allow mail), pcb tells Thunderbird that the account takes part in scheduling, so Thunderbird lets you accept, decline or mark an invitation tentative:
+
+- It works only on the account's own URL, `/dav/<local-id>/` (the one `pcb account` shows, and the one to give Thunderbird). pcb advertises scheduling (`calendar-auto-schedule` in the `DAV` header of `OPTIONS`) only there: on the older compatibility URLs the password chooses the account, which `OPTIONS` does not carry, so Thunderbird sees no scheduling and a participation status you change there is ignored as before.
+- On the events you organise, every attendee is served with `SCHEDULE-AGENT=CLIENT` (added when the event is read, never stored), so that Thunderbird does not try to send their invitations itself. Your events and invitations are otherwise served as before.
+- Turning the switch on or off changes every event's ETag and the calendars' sync tokens: Thunderbird downloads the calendars again, which is expected.
+- Thunderbird reads what a server advertises when it starts and again every 30 minutes: after turning the switch on or off, restart Thunderbird to see it at once, or wait.
+
 ### When Thunderbird disables a calendar
 
 For a calendar without offline support, Thunderbird shows a generic error after a refused write and then **disables the calendar** until you enable it again. With offline support it keeps the change locally and retries it silently.

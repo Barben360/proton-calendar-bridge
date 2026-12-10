@@ -151,7 +151,14 @@ func forBases(t *testing.T, test func(t *testing.T, b urlBase)) {
 // oneAccount is a service.Router of one account, stubID, whose API is api:
 // a request on the compatibility URLs or on stubID's is checked by
 // api.CheckClient, one on another account's is refused (401).
-type oneAccount struct{ api service.API }
+type oneAccount struct {
+	api service.API
+	// answers is the switch of stubID, which OPTIONS advertises.
+	answers bool
+}
+
+// AnswersOn is the switch of stubID alone.
+func (o oneAccount) AnswersOn(id string) bool { return o.answers && id == stubID }
 
 func (o oneAccount) Route(ctx context.Context, accountID, password, remote string) (service.API, string, time.Duration, error) {
 	if accountID != "" && accountID != stubID {
@@ -165,12 +172,12 @@ func (o oneAccount) Route(ctx context.Context, accountID, password, remote strin
 
 // handler is caldav.Handler on api as the one account.
 func handler(api service.API, o caldav.Options) http.Handler {
-	return caldav.Handler(oneAccount{api}, o)
+	return caldav.Handler(oneAccount{api: api}, o)
 }
 
 // handlerWithDataCap is caldav.HandlerWithDataCap on api as the one account.
 func handlerWithDataCap(api service.API, o caldav.Options, n int) http.Handler {
-	return caldav.HandlerWithDataCap(oneAccount{api}, o, n)
+	return caldav.HandlerWithDataCap(oneAccount{api: api}, o, n)
 }
 
 // calPath is a calendar's collection URL on the compatibility URLs.

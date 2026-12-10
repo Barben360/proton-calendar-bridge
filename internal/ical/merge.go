@@ -359,3 +359,25 @@ func MarkIntegrity(ev *Component, unverified bool) {
 		ev.addProp(Property{Name: integrityProp, Value: "unverified"})
 	}
 }
+
+// ScheduleAgentClient sets SCHEDULE-AGENT=CLIENT on every ATTENDEE of ev,
+// replacing any SCHEDULE-AGENT it carried, so the parameter appears exactly
+// once per line. It is a render-time marker (phase 2): the attendees a
+// calendar app receives tell it that the server sends nothing for them. It
+// is never stored.
+func ScheduleAgentClient(ev *Component) {
+	for i, it := range ev.Items {
+		if it.Comp != nil || !strings.EqualFold(it.Prop.Name, "ATTENDEE") {
+			continue
+		}
+		var kept []string
+		for _, p := range splitParams(it.Prop.Params) {
+			if k, _, ok := strings.Cut(p, "="); ok && strings.EqualFold(k, "SCHEDULE-AGENT") {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		kept = append(kept, "SCHEDULE-AGENT=CLIENT")
+		ev.Items[i].Prop.Params = ";" + strings.Join(kept, ";")
+	}
+}

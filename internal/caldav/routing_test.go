@@ -563,12 +563,16 @@ func TestMultigetHrefsOfAnotherNamespaceAre404(t *testing.T) {
 	}
 }
 
+func (liar) AnswersOn(string) bool { return false }
+
 // failingRouter is a Router that cannot answer.
 type failingRouter struct{}
 
 func (failingRouter) Route(context.Context, string, string, string) (service.API, string, time.Duration, error) {
 	return nil, "", 0, errors.New("the hub is closed")
 }
+
+func (failingRouter) AnswersOn(string) bool { return false }
 
 // A Router that cannot answer is a 503 with Retry-After, never a 401 that
 // would make Thunderbird ask for the password again.
@@ -594,4 +598,72 @@ func TestWarningsNameTheAccount(t *testing.T) {
 			t.Errorf("%s: the warning does not name the account:\n%s", b.name, logs.String())
 		}
 	}
+}
+
+// OPTIONS advertises calendar-auto-schedule on the URLs of an account whose
+// answers switch is on, and nowhere else: not off, not on the compatibility
+// URLs (the password chooses the account there, and OPTIONS carries none),
+// not on another account's URLs. It answers 200 without credentials.
+func TestOptionsAutoScheduleOnlyWhenOn(t *testing.T) {
+	t.Parallel()
+	const other = "ffffffff"
+	on := caldav.Handler(oneAccount{api: newStub(), answers: true}, caldav.Options{})
+	off := caldav.Handler(oneAccount{api: newStub()}, caldav.Options{})
+	const want = davHeader + ", calendar-auto-schedule"
+	for _, tc := range []struct {
+		name string
+		h    http.Handler
+		path string
+		dav  string
+	}{
+		{"account root, on", on, account.root, want},
+		{"account home, on", on, account.home, want},
+		{"account object, on", on, account.objPath(workID, plainUID), want},
+		{"account home, off", off, account.home, davHeader},
+		{"compatibility root, on", on, compat.root, davHeader},
+		{"compatibility home, on", on, compat.home, davHeader},
+		{"well-known, on", on, "/.well-known/caldav", davHeader},
+		{"another account, on", on, "/dav/" + other + "/calendars/me/", davHeader},
+		{"unknown path, on", on, "/nowhere", davHeader},
+	} {
+		rec := serve(tc.h, call("OPTIONS", tc.path, ""))
+		wantStatus(t, rec, http.StatusOK)
+		if got := rec.Header().Get("DAV"); got != tc.dav {
+			t.Errorf("%s: OPTIONS %s answered DAV %q, want %q", tc.name, tc.path, got, tc.dav)
+		}
+	}
+}
+
+// On a Hub of two accounts, OPTIONS follows the switch of the account the
+// URL names (turned on through Hub.SetAnswers, as the CLI does), and of no
+// other: not the other account's URLs, not the compatibility ones, not an
+// unknown ID's.
+func TestHubOptionsFollowTheAccountsSwitch(t *testing.T) {
+	t.Parallel()
+	r := newHubRig(t)
+	dav := func(path string) string {
+		rec := r.as("", "", "OPTIONS", path, "")
+		wantStatus(t, rec, http.StatusOK)
+		return rec.Header().Get("DAV")
+	}
+	const scheduling = davHeader + ", calendar-auto-schedule"
+	paths := map[string]string{"a": space(r.a).home, "b": space(r.b).home, "compatibility": home, "unknown": "/dav/ffffffff/calendars/me/"}
+	check := func(when string, want map[string]string) {
+		t.Helper()
+		for who, p := range paths {
+			if got := dav(p); got != want[who] {
+				t.Errorf("%s: OPTIONS on %s's URL answered DAV %q, want %q", when, who, got, want[who])
+			}
+		}
+	}
+	plain := map[string]string{"a": davHeader, "b": davHeader, "compatibility": davHeader, "unknown": davHeader}
+	check("switch off", plain)
+	if _, err := r.hub.SetAnswers(t.Context(), r.a, true); err != nil {
+		t.Fatal(err)
+	}
+	check("a's switch on", map[string]string{"a": scheduling, "b": davHeader, "compatibility": davHeader, "unknown": davHeader})
+	if _, err := r.hub.SetAnswers(t.Context(), r.a, false); err != nil {
+		t.Fatal(err)
+	}
+	check("a's switch off again", plain)
 }

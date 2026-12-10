@@ -334,7 +334,7 @@ func (l *Local) Collections(ctx context.Context) ([]Collection, error) {
 				out = append(out, coll)
 				continue
 			}
-			ck := l.r.calKeys(c.ID)
+			ck := l.servedKeys(c.ID)
 			if ck == nil {
 				return errKeysDropped()
 			}
@@ -386,7 +386,7 @@ func (l *Local) calendarRead(ctx context.Context, calID string, fn func(*cache.C
 		return err
 	}
 	return l.withCache(func(db *cache.Cache) error {
-		ck := l.r.calKeys(calID)
+		ck := l.servedKeys(calID)
 		if ck == nil {
 			return errKeysDropped()
 		}
@@ -532,7 +532,7 @@ func (l *Local) objects(ctx context.Context, calID string, pick func(nameIndex) 
 	if ks == nil || ks.cals[calID] == nil {
 		return nil, errKeysDropped()
 	}
-	ck := ks.cals[calID]
+	ck := ks.cals[calID].view(l.answersOn())
 	out := make([]Object, len(uids))
 	for i, uid := range uids {
 		g := groups[i]

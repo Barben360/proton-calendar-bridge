@@ -19,6 +19,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/cards"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
@@ -101,6 +102,34 @@ type calKeys struct {
 	settings         []byte
 	hash, gen        string
 	partDay, fullDay json.RawMessage
+	// answers is whether this is the view served while the account's answers
+	// switch is on (answersView): its settings carry the switch, so a flip
+	// changes every ETag and the token generation (ruling M3-R11).
+	answers bool
+	// on is the answers view of these keys; nil on the view itself.
+	on *calKeys
+}
+
+// answersMark is what the switch adds to the settings.
+const answersMark = "\x00answers"
+
+// withAnswers sets ck's answers view: the same keys, its settings marked
+// with the switch, so its ETags, CTag and token generation are other ones.
+func withAnswers(calID string, ck *calKeys) *calKeys {
+	v := *ck
+	v.settings = append(slices.Clone(ck.settings), answersMark...)
+	v.hash, v.gen, v.answers, v.on = settingsHash(v.settings), tokenGen(calID, v.settings), true, nil
+	ck.on = &v
+	return ck
+}
+
+// view is the keys as served with the answers switch on or off. Health.
+// MailAvailable is not an input: only the switch is.
+func (ck *calKeys) view(on bool) *calKeys {
+	if on && ck.on != nil {
+		return ck.on
+	}
+	return ck
 }
 
 // newCalKeys builds calendar calID's keys from its unlocked access and the
@@ -122,8 +151,8 @@ func newCalKeys(calID string, a *calendar.Access, addrTags []string) *calKeys {
 		CalendarKeys, AddressKeys []string
 		Writable                  bool
 	}{partDay, fullDay, calTags, addrTags, a.Writable()})
-	return &calKeys{access: a, gate: a.Gate(a.Type), settings: settings, hash: settingsHash(settings), gen: tokenGen(calID, settings),
-		partDay: partDay, fullDay: fullDay}
+	return withAnswers(calID, &calKeys{access: a, gate: a.Gate(a.Type), settings: settings, hash: settingsHash(settings), gen: tokenGen(calID, settings),
+		partDay: partDay, fullDay: fullDay})
 }
 
 // keyTag names a key ID with whether it unlocked (ruling M3-R16): a key
@@ -160,7 +189,7 @@ func addressKeyTags(u *keys.Unlocked) []string {
 }
 
 func failedCalKeys(calID string, typ calendar.Type, reason string) *calKeys {
-	return &calKeys{err: reason, gate: (*calendar.Access)(nil).Gate(typ), settings: keysUnavailable, hash: settingsHash(keysUnavailable), gen: tokenGen(calID, keysUnavailable)}
+	return withAnswers(calID, &calKeys{err: reason, gate: (*calendar.Access)(nil).Gate(typ), settings: keysUnavailable, hash: settingsHash(keysUnavailable), gen: tokenGen(calID, keysUnavailable)})
 }
 
 // tokenGen is the generation part of calendar calID's sync tokens: 8 hex of
@@ -249,6 +278,24 @@ func (r *renderer) calKeys(id string) *calKeys {
 		return nil
 	}
 	return r.ks.cals[id]
+}
+
+// servedKeys is calendar id's keys as CalDAV serves them: the view of the
+// account's answers switch as state.json holds it now (read at each call,
+// so a flip is served at once and no ETag of the other state is reused). An
+// unreadable state.json reads as off.
+func (l *Local) servedKeys(id string) *calKeys {
+	ck := l.r.calKeys(id)
+	if ck == nil {
+		return nil
+	}
+	return ck.view(l.answersOn())
+}
+
+// answersOn is the account's answers switch (state.json).
+func (l *Local) answersOn() bool {
+	st, err := store.LoadState(l.o.Dirs.State)
+	return err == nil && st.Answers
 }
 
 // acquire returns the generation and the keys, counting the caller as a
@@ -562,6 +609,18 @@ func (l *Local) decryptRow(row *cache.StoredRow, ks *keyState, ck *calKeys) (ev 
 		statuses[a.Token] = a.Status
 	}
 	ical.ApplyRow(&ev, opened.Color, statuses)
+	if ck.answers {
+		// Organised by the account: the attendees are told the server sends
+		// nothing for them (rendered, never stored).
+		org, _ := ev.Get("ORGANIZER")
+		email := strings.TrimSpace(org.Value)
+		if len(email) >= 7 && strings.EqualFold(email[:7], "mailto:") {
+			email = strings.TrimSpace(email[7:])
+		}
+		if _, mine := ks.own[strings.ToLower(email)]; mine && email != "" {
+			ical.ScheduleAgentClient(&ev)
+		}
+	}
 	ical.MarkIntegrity(&ev, unverified)
 	return ev, unverified, dropped, true
 }
