@@ -944,3 +944,107 @@ func TestGET5xxRetryAfterTooLongFails(t *testing.T) {
 		t.Fatalf("requests=%d sleeps=%v, want one request and no wait", n.Load(), s.d)
 	}
 }
+
+// PostOnce is PutOnce's policy for a POST: a 5xx is returned at once, never
+// sent again, whatever the next answer would be.
+func TestPostOnceNeverRetries(t *testing.T) {
+	var n atomic.Int32
+	var methods []string
+	var mu sync.Mutex
+	c, s := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		methods = append(methods, r.Method)
+		mu.Unlock()
+		if n.Add(1) == 1 {
+			reply(w, 502, `{"Code":0,"Error":"bad gateway"}`)
+			return
+		}
+		reply(w, 200, `{"Code":1000}`)
+	}, api.Options{})
+	err := c.PostOnce(t.Context(), "/p", map[string]int{"a": 1}, nil)
+	var ae *api.Error
+	if !errors.As(err, &ae) || ae.Status != 502 || errors.Is(err, api.ErrNotSent) {
+		t.Fatalf("err = %v, want the 502 (not ErrNotSent)", err)
+	}
+	if n.Load() != 1 || len(s.d) != 0 {
+		t.Errorf("requests=%d sleeps=%v, want one request and no wait", n.Load(), s.d)
+	}
+	if len(methods) != 1 || methods[0] != http.MethodPost {
+		t.Errorf("methods = %v, want one POST", methods)
+	}
+	// A 429 is returned at once too, its Retry-After kept for the caller.
+	n.Store(0)
+	c2, s2 := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		w.Header().Set("Retry-After", "3")
+		reply(w, 429, `{"Code":0,"Error":"slow"}`)
+	}, api.Options{})
+	err = c2.PostOnce(t.Context(), "/p", map[string]int{"a": 1}, nil)
+	if !errors.As(err, &ae) || ae.Status != 429 || ae.RetryAfter != 3*time.Second || n.Load() != 1 || len(s2.d) != 0 {
+		t.Errorf("429: err=%v requests=%d sleeps=%v, want it returned at once", err, n.Load(), s2.d)
+	}
+}
+
+// PostMultipartOnce sends the fields and the files as given, in one
+// multipart/form-data POST, and keeps the single-shot policy.
+func TestPostMultipartOnceFields(t *testing.T) {
+	type gotFile struct {
+		name, ctype string
+		data        []byte
+	}
+	var fields map[string][]string
+	files := map[string]gotFile{}
+	var ctype string
+	var n atomic.Int32
+	c, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		ctype = r.Header.Get("Content-Type")
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			reply(w, 400, `{"Code":2001,"Error":"not multipart"}`)
+			return
+		}
+		fields = r.MultipartForm.Value
+		for k, fhs := range r.MultipartForm.File {
+			f, _ := fhs[0].Open()
+			b, _ := io.ReadAll(f)
+			_ = f.Close()
+			files[k] = gotFile{fhs[0].Filename, fhs[0].Header.Get("Content-Type"), b}
+		}
+		reply(w, 200, `{"Code":1000,"Attachment":{"ID":"a1"}}`)
+	}, api.Options{})
+	var out struct{ Attachment struct{ ID string } }
+	err := c.PostMultipartOnce(t.Context(), "/mail/v4/attachments",
+		map[string]string{"MessageID": "m1", "Filename": "invite.ics", "ContentID": ""},
+		[]api.FilePart{
+			{Field: "KeyPackets", Name: "blob", ContentType: "application/octet-stream", Data: []byte{1, 2, 3}},
+			{Field: "DataPacket", Name: "blob", ContentType: "text/x-test", Data: []byte("data\r\n")},
+		}, &out)
+	if err != nil {
+		t.Fatalf("PostMultipartOnce: %v", err)
+	}
+	if out.Attachment.ID != "a1" || n.Load() != 1 {
+		t.Errorf("out = %+v, requests %d", out, n.Load())
+	}
+	if !strings.HasPrefix(ctype, "multipart/form-data; boundary=") {
+		t.Errorf("Content-Type = %q", ctype)
+	}
+	want := map[string][]string{"MessageID": {"m1"}, "Filename": {"invite.ics"}, "ContentID": {""}}
+	if fmt.Sprint(fields) != fmt.Sprint(want) {
+		t.Errorf("fields = %v, want %v", fields, want)
+	}
+	if f := files["KeyPackets"]; f.name != "blob" || f.ctype != "application/octet-stream" || !bytes.Equal(f.data, []byte{1, 2, 3}) {
+		t.Errorf("KeyPackets = %+v", f)
+	}
+	if f := files["DataPacket"]; f.ctype != "text/x-test" || string(f.data) != "data\r\n" {
+		t.Errorf("DataPacket = %+v", f)
+	}
+	// Not retried on a 5xx either.
+	n.Store(0)
+	c2, _ := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		reply(w, 503, `{"Code":0,"Error":"down"}`)
+	}, api.Options{})
+	if err := c2.PostMultipartOnce(t.Context(), "/p", nil, nil, nil); err == nil || n.Load() != 1 {
+		t.Errorf("503: err=%v requests=%d, want one request and the error", err, n.Load())
+	}
+}

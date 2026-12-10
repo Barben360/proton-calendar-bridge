@@ -65,6 +65,7 @@ type Options struct {
 type Local struct {
 	o       Options
 	secrets *store.Secrets
+	answers *store.Answers // answers.sealed: the answers in progress and their activity
 	mgr     *gpa.Manager
 
 	clients *access.Store               // CalDAV app passwords, <state>/clients.json, sealed by o.Sealer; survives logout (ruling M3-R17)
@@ -189,6 +190,7 @@ func NewLocal(o Options) (*Local, error) {
 	l := &Local{
 		o:       o,
 		secrets: store.NewSecrets(o.Dirs.State, o.Sealer),
+		answers: store.NewAnswers(o.Dirs.State, o.Sealer),
 		mgr:     auth.NewManager(o.Config.Proton.BaseURL, o.Config.Proton.AppVersion),
 		clients: access.NewStore(o.Dirs.State, o.Now),
 		limiter: o.Limiter,
@@ -422,6 +424,11 @@ func (l *Local) Logout(ctx context.Context, req LogoutRequest) (LogoutResult, er
 				return LogoutResult{}, storeError(werr, l.keyFile())
 			}
 		}
+	}
+	// The answers in progress go with the session they were made under: a
+	// reply is never sent from a later login.
+	if werr := l.answers.Wipe(wipe); werr != nil {
+		return LogoutResult{}, storeError(werr, l.keyFile())
 	}
 	unlockSync, held := l.logoutSyncLock()
 	err = cache.Remove(cache.Path(l.o.Dirs.State))

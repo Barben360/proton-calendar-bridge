@@ -147,27 +147,7 @@ func WriteMatrix(ctx context.Context, s *session.Session, o MatrixOptions) (Matr
 			Hint: "create a calendar named \"pcb-lab\" in the web app of the test account and pass its ID"}
 	}
 
-	el := &countingElevator{inner: s.Elevator(c, o.Username, o.Password)}
-	user, addrs, err := keys.Fetch(ctx, c)
-	if err != nil {
-		return MatrixResult{}, err
-	}
-	salts, err := keys.FetchSalts(ctx, c, el)
-	if err != nil {
-		if errors.Is(err, auth.ErrBadCredentials) {
-			return MatrixResult{}, &exitcode.Error{Code: exitcode.MustAct, Err: err, Hint: "PCB_LAB_PASSWORD must be the test account's password"}
-		}
-		return MatrixResult{}, err
-	}
-	pass, err := keys.DeriveKeyPass(user, addrs, salts, o.Password)
-	if errors.Is(err, keys.ErrKeysLocked) {
-		return MatrixResult{}, &exitcode.Error{Code: exitcode.MustAct, Err: err, Hint: "PCB_LAB_PASSWORD must be the test account's password"}
-	}
-	if err != nil {
-		return MatrixResult{}, err
-	}
-	unl, err := keys.Unlock(user, addrs, pass)
-	clear(pass)
+	unl, unlocks, err := unlockKeys(ctx, s, c, o.Username, o.Password)
 	if err != nil {
 		return MatrixResult{}, err
 	}
@@ -192,7 +172,7 @@ func WriteMatrix(ctx context.Context, s *session.Session, o MatrixOptions) (Matr
 		signer: acc.Signer, primary: acc.Primary, calKR: acc.KR, addrs: unl.AddrKRs, own: ownKeys(unl),
 	}
 	res := MatrixResult{RunID: run, UIDPrefix: m.prefix, Scope: "read without the locked scope"}
-	if el.unlocks > 0 {
+	if unlocks > 0 {
 		res.Scope = "read after an SRP unlock of this session (no new session)"
 	}
 	for _, cs := range matrixCases {
@@ -222,6 +202,39 @@ func WriteMatrix(ctx context.Context, s *session.Session, o MatrixOptions) (Matr
 	res.Stopped, res.RateLimited = m.stopped, m.rateLimited
 	res.Writes = m.writes
 	return res, nil
+}
+
+// unlockKeys unlocks the account's keys in memory with password: the key
+// salts are read with the locked scope gained by an SRP proof on this
+// session when Proton asks for it (no login). unlocks counts those
+// elevations. A wrong password is exitcode.MustAct. The caller closes the
+// keys.
+func unlockKeys(ctx context.Context, s *session.Session, c *api.Client, username string, password []byte) (*keys.Unlocked, int, error) {
+	el := &countingElevator{inner: s.Elevator(c, username, password)}
+	user, addrs, err := keys.Fetch(ctx, c)
+	if err != nil {
+		return nil, 0, err
+	}
+	salts, err := keys.FetchSalts(ctx, c, el)
+	if err != nil {
+		if errors.Is(err, auth.ErrBadCredentials) {
+			return nil, el.unlocks, &exitcode.Error{Code: exitcode.MustAct, Err: err, Hint: "PCB_LAB_PASSWORD must be the test account's password"}
+		}
+		return nil, el.unlocks, err
+	}
+	pass, err := keys.DeriveKeyPass(user, addrs, salts, password)
+	if errors.Is(err, keys.ErrKeysLocked) {
+		return nil, el.unlocks, &exitcode.Error{Code: exitcode.MustAct, Err: err, Hint: "PCB_LAB_PASSWORD must be the test account's password"}
+	}
+	if err != nil {
+		return nil, el.unlocks, err
+	}
+	unl, err := keys.Unlock(user, addrs, pass)
+	clear(pass)
+	if err != nil {
+		return nil, el.unlocks, err
+	}
+	return unl, el.unlocks, nil
 }
 
 func runID() (string, error) {

@@ -55,3 +55,38 @@ func TestSessionWide(t *testing.T) {
 		t.Error("a done context: SessionWide = false, want true")
 	}
 }
+
+// MayHaveApplied is the not-sent / unknown split exactly-once rests on:
+// each row turns red if its branch flips, the status bounds included.
+func TestMayHaveApplied(t *testing.T) {
+	t.Parallel()
+	pe := func(status int) error { return &api.Error{Method: "POST", Path: "/p", Status: status} }
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"not sent", fmt.Errorf("POST /p: %w", api.ErrNotSent), false},
+		{"not sent wins over a 5xx it wraps", fmt.Errorf("%w: %w", pe(502), api.ErrNotSent), false},
+		{"session ended (401)", fmt.Errorf("POST /p: %w: %w", api.ErrSessionEnded, pe(401)), false},
+		{"3xx", pe(302), false},
+		{"300", pe(300), false},
+		{"400", pe(400), false},
+		{"422", pe(422), false},
+		{"429", pe(429), false},
+		{"499", pe(499), false},
+		{"500", pe(500), true},
+		{"502 wrapped", fmt.Errorf("sending: %w", pe(502)), true},
+		{"599", pe(599), true},
+		{"200 with a bad code", pe(200), true},
+		{"299", pe(299), true},
+		{"199", pe(199), false},
+		{"transport failure", errors.New("read: connection reset"), true},
+		{"timeout", netErr{}, true},
+		{"caller cancelled", fmt.Errorf("POST /p: %w", context.Canceled), true},
+	} {
+		if got := api.MayHaveApplied(tc.err); got != tc.want {
+			t.Errorf("%s: MayHaveApplied = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

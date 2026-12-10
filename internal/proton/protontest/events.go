@@ -74,6 +74,8 @@ type eventRec struct {
 	// after each edit and kept, so a row reads the same until edited; a
 	// written row's are the ones sent.
 	parts map[string]any
+	// attUpdate is the newest UpdateTime each attendee row accepted (by ID).
+	attUpdate map[string]int64
 }
 
 // columns are a row's plaintext fields: a seeded row's from its Event, a
@@ -335,6 +337,10 @@ func (f *Fake) serveEvents(w http.ResponseWriter, r *http.Request, u *userCalend
 		f.serveSync(w, r, cal)
 	case r.Method == http.MethodPut && len(segs) == 4 && segs[1] == "events" && segs[3] == "personal":
 		f.servePersonal(w, r, cal, s, segs[2])
+	case r.Method == http.MethodPut && len(segs) == 4 && segs[1] == "events" && segs[3] == "upgrade":
+		f.serveUpgrade(w, r, cal, s, segs[2])
+	case r.Method == http.MethodPut && len(segs) == 5 && segs[1] == "events" && segs[3] == "attendees":
+		f.serveAttendee(w, r, cal, s, segs[2], segs[4])
 	case r.Method != http.MethodGet:
 		reply(w, http.StatusBadRequest, 2000, "fake: route not implemented")
 	case len(segs) == 2 && segs[1] == "events":

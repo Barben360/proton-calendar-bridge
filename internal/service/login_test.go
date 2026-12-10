@@ -1769,3 +1769,24 @@ func TestLoginKeepsTheCalDAVSwitch(t *testing.T) {
 		t.Errorf("CalDAV = %v after logout, want false", st.CalDAV)
 	}
 }
+
+// The answers in progress belong to the session: a logout removes them, so a
+// later login never sends a reply recorded under this one.
+func TestLogoutWipesAnswers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	answers := store.NewAnswers(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	if err := answers.Update(t.Context(), func(l *store.AnswerLog) error {
+		l.Intents = append(l.Intents, store.AnswerIntent{ID: "i1", Step: store.StepPrepared})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(answers.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("answers.sealed remains after logout: %v", err)
+	}
+}

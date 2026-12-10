@@ -14,6 +14,8 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/lab/labtest"
 	"github.com/Barben360/proton-calendar-bridge/internal/lab/session"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 )
 
 // labEnv logs into the fake and points the CLI at it; it returns the state dir.
@@ -272,4 +274,86 @@ func TestProbeMailAccessJSON(t *testing.T) {
 		data["auth_scopes"].(map[string]any)["status"] != float64(200) {
 		t.Errorf("session scopes in data = %v", data)
 	}
+}
+
+// invitation-rsvp writes and sends email: without --yes it is a bad
+// invocation and makes no request at all.
+func TestInvitationRSVPNeedsYes(t *testing.T) {
+	f := labtest.NewFront(t, &labtest.Front{})
+	dir := labEnv(t, f, "")
+	t.Setenv("PCB_LAB_USERNAME", labtest.User)
+	t.Setenv("PCB_LAB_PASSWORD", labtest.Pass)
+	f.Mu.Lock()
+	before := f.Requests
+	f.Mu.Unlock()
+	for _, args := range [][]string{
+		{"--calendar", "c1", "--event", "e1", "--answer", "accepted", "--transport", "drafts"},
+		{"--calendar", "c1", "--event", "e1", "--answer", "maybe", "--transport", "drafts", "--yes"},
+		{"--calendar", "c1", "--event", "e1", "--answer", "accepted", "--transport", "smtp", "--yes"},
+		{"--event", "e1", "--answer", "accepted", "--transport", "direct", "--yes"},
+	} {
+		code, env := run(t, append([]string{"probe", "invitation-rsvp", "--state-dir", dir}, args...)...)
+		if code != exitcode.Usage || env["ok"] != false {
+			t.Errorf("%v: code %d, envelope %v; want Usage", args, code, env)
+		}
+	}
+	if code, _ := run(t, "probe", "invitation-rsvp", "--calendar", "c1", "--event", "e1", "--answer", "accepted",
+		"--transport", "drafts", "--yes"); code != exitcode.Usage {
+		t.Errorf("without --state-dir: code %d, want Usage", code)
+	}
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.Requests != before {
+		t.Errorf("%d request(s) made by refused invocations", f.Requests-before)
+	}
+}
+
+// With --yes it answers the invitation and prints each step.
+func TestInvitationRSVPRuns(t *testing.T) {
+	f := labtest.NewFront(t, &labtest.Front{})
+	cal := f.Backend.AddCalendar(labtest.User, protontest.Calendar{Name: "Personal"})
+	dir := labEnv(t, f, "")
+	t.Setenv("PCB_LAB_USERNAME", labtest.User)
+	t.Setenv("PCB_LAB_PASSWORD", labtest.Pass)
+	ev := f.Backend.AddEvent(cal, protontest.Event{UID: "cli-rsvp@example.test", Start: 1797000000, End: 1797003600,
+		Card: "DTSTAMP:20261201T000000Z\r\nDTSTART:20261218T090000Z\r\nDTEND:20261218T100000Z\r\nSUMMARY:S\r\n" +
+			"ORGANIZER:mailto:o@example.test\r\nATTENDEE;X-PM-TOKEN=tok;PARTSTAT=NEEDS-ACTION:mailto:" + labEmail(t, f, dir)})
+	code, env := run(t, "probe", "invitation-rsvp", "--state-dir", dir, "--calendar", cal, "--event", ev,
+		"--answer", "declined", "--transport", "drafts", "--yes")
+	if code != exitcode.OK || env["ok"] != true {
+		t.Fatalf("code %d, envelope %v", code, env)
+	}
+	d := env["data"].(map[string]any)
+	if d["draft_state_after"] != "sent" || d["attendee_put"].(map[string]any)["code"] != float64(1000) ||
+		d["upgrade"].(map[string]any)["skipped"] == nil {
+		t.Errorf("data = %v", d)
+	}
+	if calls := f.Backend.AttendeeCalls(); len(calls) != 1 || calls[0].Status != 2 {
+		t.Errorf("attendee calls = %+v, want declined (2)", calls)
+	}
+}
+
+// labEmail is the lab user's first address, read on the saved session.
+func labEmail(t *testing.T, f *labtest.Front, dir string) string {
+	t.Helper()
+	s, err := session.Resume(t.Context(), session.Options{BaseURL: f.URL, StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c, err := s.API(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, addrs, err := keys.Fetch(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if strings.HasPrefix(a.Email, labtest.User+"@") {
+			return a.Email
+		}
+	}
+	t.Fatal("no lab address")
+	return ""
 }
