@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -28,10 +30,14 @@ type seen struct {
 	body         []byte
 }
 
-// tap records every request the client sends.
+// tap records every request the client sends. When set, log is told
+// "METHOD /path" of each, and a request named in cuts is given up once its
+// channel closes, as a client's timeout would (the caller's context alive).
 type tap struct {
 	mu   sync.Mutex
 	reqs []seen
+	log  func(string)
+	cuts map[string]<-chan struct{}
 }
 
 func (tp *tap) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -42,8 +48,45 @@ func (tp *tap) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	tp.mu.Lock()
 	tp.reqs = append(tp.reqs, seen{r.Method, r.URL.Path, body})
+	log, cut := tp.log, tp.cuts[r.Method+" "+r.URL.Path]
 	tp.mu.Unlock()
-	return http.DefaultTransport.RoundTrip(r)
+	if log != nil {
+		log(r.Method + " " + r.URL.Path)
+	}
+	if cut == nil {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		select {
+		case <-cut:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	resp, err := http.DefaultTransport.RoundTrip(r.WithContext(ctx))
+	if err != nil && r.Context().Err() == nil {
+		return nil, fmt.Errorf("tap: %w", os.ErrDeadlineExceeded)
+	}
+	return resp, err
+}
+
+// cutWhen gives up on the next requests to method and path once ch closes.
+func (tp *tap) cutWhen(method, path string, ch <-chan struct{}) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	if tp.cuts == nil {
+		tp.cuts = map[string]<-chan struct{}{}
+	}
+	tp.cuts[method+" "+path] = ch
+}
+
+// logTo makes the tap tell log of each request from now on.
+func (tp *tap) logTo(log func(string)) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	tp.log = log
 }
 
 // sent returns the requests to method and path, in order.

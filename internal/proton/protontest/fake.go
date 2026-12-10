@@ -352,15 +352,21 @@ func (f *Fake) StallNextFor(username, method, path string, bound time.Duration) 
 	f.stalls[key] = append(f.stalls[key], stall{bound: bound})
 }
 
-// Hold is a request held by HoldNext.
+// Hold is a request held by HoldNext or HoldNextLost.
 type Hold struct {
 	reached chan struct{}
 	release chan struct{}
+	done    chan struct{}
 	once    sync.Once
+	lost    bool // HoldNextLost: served once released, after the client gave up
 }
 
 // Reached is closed once the held request has arrived and waits.
 func (h *Hold) Reached() <-chan struct{} { return h.reached }
+
+// Done is closed once the fake is through with the held request: answered,
+// dropped because the client gave up, or (HoldNextLost) served.
+func (h *Hold) Done() <-chan struct{} { return h.done }
 
 // Release lets the held request be answered as usual. Safe to call twice.
 func (h *Hold) Release() { h.once.Do(func() { close(h.release) }) }
@@ -370,7 +376,22 @@ func (h *Hold) Release() { h.once.Do(func() { close(h.release) }) }
 // timer decides when it ends, and Reached says when it has arrived, so a
 // test needs no deadline race.
 func (f *Fake) HoldNext(method, path string) *Hold {
-	h := &Hold{reached: make(chan struct{}), release: make(chan struct{})}
+	return f.hold(method, path, false)
+}
+
+// HoldNextLost makes the next request to method and path (exact) a call
+// whose answer is lost: it waits until both the client gave up and Release
+// is called, then is served as usual, its answer dropped. A write that took
+// effect at Proton although the client saw only a timeout.
+func (f *Fake) HoldNextLost(method, path string) *Hold {
+	return f.hold(method, path, true)
+}
+
+func (f *Fake) hold(method, path string, lost bool) *Hold {
+	h := &Hold{reached: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{}), lost: lost}
+	if lost {
+		f.t.Cleanup(h.Release) // before the server's close, which waits for it
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := userRoute{"", method + " " + path}
@@ -383,6 +404,13 @@ type stall struct {
 	bound time.Duration
 	hold  *Hold
 }
+
+// dropWriter is the answer to a request whose client gave up: discarded.
+type dropWriter struct{ header http.Header }
+
+func (d *dropWriter) Header() http.Header         { return d.header }
+func (d *dropWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (d *dropWriter) WriteHeader(int)             {}
 
 // SetCaptcha makes later logins answer the CAPTCHA challenge token, like
 // Options.Captcha; "" stops challenging.
@@ -599,6 +627,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		// The server notices a client that gave up only once the body is
 		// read: read it now, and serve it again after the stall.
 		if stall.hold != nil {
+			defer close(stall.hold.done)
 			close(stall.hold.reached) // arrived, whether or not the body reads
 		}
 		body, err := io.ReadAll(r.Body)
@@ -615,11 +644,20 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			defer t.Stop()
 			timer = t.C
 		}
-		select {
-		case <-r.Context().Done(): // the client gave up: nothing to answer
-			return
-		case <-timer:
-		case <-release:
+		switch {
+		case stall.hold != nil && stall.hold.lost:
+			<-r.Context().Done() // the client gave up
+			<-release
+			// Served all the same, nobody reading the answer.
+			r = r.WithContext(context.WithoutCancel(r.Context()))
+			w = &dropWriter{header: http.Header{}}
+		default:
+			select {
+			case <-r.Context().Done(): // the client gave up: nothing to answer
+				return
+			case <-timer:
+			case <-release:
+			}
 		}
 	}
 	f.mu.Lock()
