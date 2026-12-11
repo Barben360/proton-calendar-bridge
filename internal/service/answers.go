@@ -636,7 +636,7 @@ func (l *Local) alarmsReplaced(ctx context.Context, calID, uid string, writes []
 }
 
 func (l *Local) activity(in store.AnswerIntent, kind store.ActivityKind, detail string) *store.ActivityEntry {
-	return &store.ActivityEntry{At: l.o.Now(), Kind: kind, Title: in.Title, Counterparty: in.To, Detail: detail}
+	return &store.ActivityEntry{At: l.o.Now(), Kind: kind, Title: in.Title, Counterparty: in.To, Detail: detail, Answer: in.Answer, Emailed: !in.NoReply}
 }
 
 // answerCall runs op on the session of account (Serve's), and returns op's

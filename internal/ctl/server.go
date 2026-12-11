@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,7 @@ type Hub interface {
 	SetCalDAV(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
 	SetMCP(ctx context.Context, selector string, mode service.MCPMode) (service.AccountInfo, error)
 	SetAnswers(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
+	Answers(ctx context.Context, selector string) (service.AnswersView, error)
 	Restart(ctx context.Context, selector string) (service.AccountInfo, error)
 	Health(ctx context.Context, selector string) (service.Health, error)
 }
@@ -105,6 +107,7 @@ var routes = []route{
 	{"/v2/accounts/{id}/remove", http.MethodPost, "account remove", (*Server).remove},
 	{"/v2/accounts/{id}/caldav", http.MethodPost, "account caldav", (*Server).setCalDAV},
 	{"/v2/accounts/{id}/mcp", http.MethodPost, "account mcp", (*Server).setMCP},
+	{"/v2/accounts/{id}/answers", http.MethodGet, "account answers", (*Server).answers},
 	{"/v2/accounts/{id}/answers", http.MethodPost, "account answers", (*Server).setAnswers},
 	{"/v2/accounts/{id}/restart", http.MethodPost, "account restart", (*Server).restart},
 }
@@ -192,8 +195,19 @@ func (s *Server) Handler() http.Handler {
 // by answer, for the envelope's 405), and a 404 for the rest.
 func (s *Server) init() {
 	s.mux = http.NewServeMux()
+	// One handler per pattern: a path may take several methods.
+	byPattern := map[string][]route{}
 	for _, rt := range routes {
-		s.mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, r *http.Request) { s.answer(w, r, rt) })
+		byPattern[rt.pattern] = append(byPattern[rt.pattern], rt)
+	}
+	for pattern, rts := range byPattern {
+		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			rt := rts[0] // a method none takes is refused by the first (405)
+			if i := slices.IndexFunc(rts, func(x route) bool { return x.method == r.Method }); i >= 0 {
+				rt = rts[i]
+			}
+			s.answer(w, r, rt)
+		})
 	}
 	if s.MCP != nil {
 		s.mux.HandleFunc(mcpPath, func(w http.ResponseWriter, r *http.Request) {
@@ -469,6 +483,11 @@ func (s *Server) setCalDAV(ctx context.Context, id string, body []byte) (any, er
 		return nil, err
 	}
 	return s.Hub.SetCalDAV(ctx, id, on)
+}
+
+// answers is GET /v2/accounts/{id}/answers: Hub.Answers.
+func (s *Server) answers(ctx context.Context, id string, _ []byte) (any, error) {
+	return s.Hub.Answers(ctx, id)
 }
 
 // setAnswers is POST /v2/accounts/{id}/answers: Hub.SetAnswers on the

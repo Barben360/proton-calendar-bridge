@@ -105,6 +105,9 @@ type Health struct {
 	MailAvailable *bool `json:"mail_available,omitempty"`
 	// AnswersOn is the account's answers switch.
 	AnswersOn bool `json:"answers_on,omitempty"`
+	// Answers are the answers not finished that raise an alert, one each
+	// (PendingAnswer); read from the account's sealed log.
+	Answers []PendingAnswer `json:"answers_pending,omitempty"`
 }
 
 // PassHealth is the last sync pass. OK is true for a pass that got through
@@ -455,6 +458,9 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
 		h.AnswersOn = st.Answers
 	}
+	if log, err := l.answers.Load(); err == nil {
+		h.Answers = pendingAnswers(log)
+	} // else the log cannot be read: its own alert (keyring, key) says so
 	h.Render = l.RenderCounts()
 	if h.Render.KeysErrors == nil {
 		h.Render.KeysErrors = []string{}

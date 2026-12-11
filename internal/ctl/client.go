@@ -196,6 +196,16 @@ func (c *Client) SetAnswers(ctx context.Context, accountID string, on bool) (ser
 	return res, err
 }
 
+// Answers is the account's answers switch and its activity (Hub.Answers);
+// accountID is a selector.
+func (c *Client) Answers(ctx context.Context, accountID string) (service.AnswersView, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	var res service.AnswersView
+	err := c.do(ctx, http.MethodGet, accountRoute(accountID, "answers"), nil, &res)
+	return res, err
+}
+
 // SetMCP sets the account's MCP mode (Hub.SetMCP).
 func (c *Client) SetMCP(ctx context.Context, accountID string, mode service.MCPMode) (service.AccountInfo, error) {
 	var res service.AccountInfo

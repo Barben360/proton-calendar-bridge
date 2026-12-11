@@ -26,6 +26,8 @@ type stubAccount struct {
 	mcpOff      bool
 	mcpReadOnly bool
 	answers     bool
+	view        service.AnswersView // what Answers shows, its switch aside
+	viewErr     error
 }
 
 // stubHub is a cli.Hub over stub services, one per account, choosing among
@@ -236,6 +238,19 @@ func (h *stubHub) SetAnswers(_ context.Context, sel string, on bool) (service.Ac
 	a.answers = on
 	h.mu.Unlock()
 	return h.info(a), nil
+}
+
+func (h *stubHub) Answers(_ context.Context, sel string) (service.AnswersView, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return service.AnswersView{}, err
+	}
+	h.record("answers-view " + a.id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v := a.view
+	v.On = a.answers
+	return v, a.viewErr
 }
 
 func (h *stubHub) SetMCP(_ context.Context, sel string, mode service.MCPMode) (service.AccountInfo, error) {

@@ -1,0 +1,213 @@
+package service
+
+// What an account's answers look like from outside: the switch, the
+// activity log in words, and the answers still waiting (Health.Answers,
+// which the alerts are made from). Titles and addresses come from other
+// people: whatever is shown as text goes through Display.
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
+)
+
+// PendingAnswer is an answer that is not finished: Stage is
+// StageOutcomeUnknown while its email may or may not have left, and
+// StageNotRecorded once it left (or none was to) and Proton does not hold
+// the answer yet. Title and Counterparty are as stored: the alerts clean
+// them. Since is when the answer was given, NextTry when pcb tries again.
+// NoReply is an answer that sends no email.
+type PendingAnswer struct {
+	Title        string    `json:"title"`
+	Counterparty string    `json:"counterparty"`
+	Stage        string    `json:"stage"`
+	NoReply      bool      `json:"no_reply,omitempty"`
+	Since        time.Time `json:"since"`
+	NextTry      time.Time `json:"next_try"`
+}
+
+// PendingAnswer.Stage's values.
+const (
+	StageOutcomeUnknown = "outcome-unknown"
+	StageNotRecorded    = "not-recorded"
+)
+
+// pendingAnswers lists the unfinished answers of log that raise an alert,
+// oldest first, one per answer. An answer at "sent" whose row already shows
+// its status has only reminders or exception rows left: no alert.
+func pendingAnswers(log store.AnswerLog) []PendingAnswer {
+	var out []PendingAnswer
+	for _, in := range log.Intents {
+		p := PendingAnswer{Title: in.Title, Counterparty: in.To, NoReply: in.NoReply, Since: in.Created, NextTry: in.NextTry}
+		switch {
+		case in.Step == store.StepSending:
+			p.Stage = StageOutcomeUnknown
+		case in.Step == store.StepSent && in.Previous != mail.Answer(in.Answer).Status():
+			p.Stage = StageNotRecorded
+		default:
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// AnswersView is what pcb account answers shows: the switch, whether Proton
+// lets pcb send email (nil: not known, as outside Serve), the address the
+// replies are sent from, and the activity, newest first.
+type AnswersView struct {
+	On            bool           `json:"on"`
+	MailAvailable *bool          `json:"mail_available"`
+	From          string         `json:"from"`
+	Activity      []ActivityView `json:"activity"`
+}
+
+// ActivityView is one entry of the activity. Title and Counterparty are as
+// stored; Text says what happened in one clean line.
+type ActivityView struct {
+	At           time.Time `json:"at"`
+	Kind         string    `json:"kind"`
+	Title        string    `json:"title"`
+	Counterparty string    `json:"counterparty"`
+	Text         string    `json:"text"`
+}
+
+// AnswersView is the account's AnswersView. A sealed log that cannot be read
+// is an error, never an empty activity.
+func (l *Local) AnswersView(context.Context) (AnswersView, error) {
+	if l.closed.Load() {
+		return AnswersView{}, errClosed()
+	}
+	st, err := store.LoadState(l.o.Dirs.State)
+	if err != nil {
+		return AnswersView{}, stateError(err)
+	}
+	log, err := l.answers.Load()
+	if err != nil {
+		return AnswersView{}, storeError(err, l.keyFile())
+	}
+	out := AnswersView{On: st.Answers, From: st.Address, Activity: make([]ActivityView, 0, len(log.Activity))}
+	if v := l.liveState(); v != nil {
+		v.mu.Lock()
+		if v.mailOK != nil {
+			ok := *v.mailOK
+			out.MailAvailable = &ok
+		}
+		v.mu.Unlock()
+	}
+	for _, e := range slices.Backward(log.Activity) {
+		out.Activity = append(out.Activity, ActivityView{At: e.At, Kind: string(e.Kind), Title: e.Title, Counterparty: e.Counterparty, Text: ActivityText(e)})
+	}
+	return out, nil
+}
+
+// noTitle stands for a title that is empty once cleaned.
+const noTitle = "(no title)"
+
+// maxShown is how many runes of a title or an address Display keeps.
+const maxShown = 80
+
+// Display is s as pcb prints text other people wrote: one line, with no
+// control character (C0, DEL, C1) and no direction-changing one, cut at
+// maxShown runes with an ellipsis; "" when nothing is left.
+func Display(s string) string {
+	s = clean(s)
+	if utf8.RuneCountInString(s) <= maxShown {
+		return s
+	}
+	return string([]rune(s)[:maxShown]) + "…"
+}
+
+// DisplayTitle is Display of an event's title, or noTitle when it is empty.
+func DisplayTitle(s string) string {
+	if s = Display(s); s != "" {
+		return s
+	}
+	return noTitle
+}
+
+// clean makes s one line: line breaks and tabs become spaces, other control
+// and direction-changing characters go, and runs of spaces become one.
+func clean(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t' || r == '\v' || r == '\f' || r == '\u0085' || r == '\u2028' || r == '\u2029':
+			b.WriteByte(' ')
+		case unicode.IsControl(r), isBidi(r):
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// isBidi is the formatting characters that change the direction of text:
+// the marks, the embeddings and overrides, the isolates.
+func isBidi(r rune) bool {
+	return r == '\u061c' || r == '\u200e' || r == '\u200f' || '\u202a' <= r && r <= '\u202e' || '\u2066' <= r && r <= '\u2069'
+}
+
+// ActivityText is e in one line, true of what happened: "Kickoff: "accepted"
+// sent to bob@partner.org". An entry written before it held the answer says
+// "the answer" in its place, and nothing about an email it cannot tell of.
+func ActivityText(e store.ActivityEntry) string {
+	title, to := DisplayTitle(e.Title), Display(e.Counterparty)
+	answer := "the answer"
+	if e.Answer != "" {
+		answer = `"` + Display(e.Answer) + `"`
+	}
+	toWho := ""
+	if to != "" {
+		toWho = " to " + to
+	}
+	why := ""
+	if d := clean(e.Detail); d != "" {
+		why = " (" + d + ")"
+	}
+	var text string
+	switch e.Kind {
+	case store.ActivityReplySent:
+		if e.Answer == "" {
+			answer = "reply"
+		}
+		text = answer + " sent" + toWho
+	case store.ActivityReplyNotSent:
+		switch {
+		case e.Answer != "" && !e.Emailed:
+			text = answer + " was not recorded" + why // no email was to leave
+		case e.Answer == "":
+			text = "reply not sent" + toWho + why
+		default:
+			text = answer + " not sent" + toWho + why
+		}
+	case store.ActivityReplyOutcomeUnknown:
+		text = answer + " may have been sent" + toWho + why
+	case store.ActivityStatusPending:
+		switch {
+		case e.Answer != "" && e.Emailed:
+			text = answer + " sent" + toWho + "; Proton has not recorded it yet" + why
+		default:
+			text = "Proton has not recorded " + answer + " yet" + why
+		}
+	case store.ActivityStatusRecorded:
+		text = answer + " recorded in Proton"
+		if d := clean(e.Detail); d != "" {
+			text += "; " + d
+		}
+	case store.ActivityAnswerDropped:
+		text = answer + " dropped"
+		if d := clean(e.Detail); d != "" {
+			text += ": " + d
+		}
+	default:
+		text = clean(string(e.Kind)) + why
+	}
+	return title + ": " + text
+}

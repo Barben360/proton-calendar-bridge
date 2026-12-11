@@ -94,6 +94,11 @@ type ActivityEntry struct {
 	At                          time.Time
 	Kind                        ActivityKind
 	Title, Counterparty, Detail string
+	// Answer is what was answered (accepted | tentative | declined), and
+	// Emailed whether the answer sends an email (no NoReply). An entry
+	// written before they were kept has neither: it cannot say.
+	Answer  string
+	Emailed bool
 }
 
 // AnswerLog is the content of answers.sealed. Activity is oldest first.

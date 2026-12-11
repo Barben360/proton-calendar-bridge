@@ -62,9 +62,10 @@ type stubHub struct {
 	logoutFor  []string
 	removed    []string
 	restarted  []string
-	caldav     []string // "selector=on|off"
-	mcp        []string // "selector=on|off"
-	answers    []string // "selector=on|off"
+	caldav     []string                       // "selector=on|off"
+	mcp        []string                       // "selector=on|off"
+	answers    []string                       // "selector=on|off"
+	views      map[string]service.AnswersView // by account ID
 }
 
 // newHub is a hub of one account, idA, whose login is st.
@@ -190,6 +191,16 @@ func (h *stubHub) SetAnswers(_ context.Context, selector string, on bool) (servi
 		i.Answers = on
 	}
 	return i, err
+}
+
+func (h *stubHub) Answers(_ context.Context, selector string) (service.AnswersView, error) {
+	i, err := h.find(selector)
+	if err != nil {
+		return service.AnswersView{}, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.views[i.ID], nil
 }
 
 func (h *stubHub) SetMCP(_ context.Context, selector string, mode service.MCPMode) (service.AccountInfo, error) {
@@ -1464,5 +1475,36 @@ func TestCtlSetAnswers(t *testing.T) {
 		if resp, _ := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/answers", strings.NewReader(body)); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("body %q: HTTP %d, want 400", body, resp.StatusCode)
 		}
+	}
+}
+
+// The answers' view crosses the socket as the Hub gave it, by ID and by
+// address, the same path taking the switch (GET reads, POST sets); an
+// unknown account is a command error.
+func TestCtlAnswers(t *testing.T) {
+	t.Parallel()
+	hub := newHub(service.Status{Phase: "ready"})
+	at := time.Date(2026, 12, 9, 9, 12, 0, 0, time.UTC)
+	hub.views = map[string]service.AnswersView{idA: {On: true, MailAvailable: ptr(true), From: addrA,
+		Activity: []service.ActivityView{{At: at, Kind: "reply-sent", Title: "Kickoff", Counterparty: "bob@partner.org", Text: `Kickoff: "accepted" sent to bob@partner.org`}}}}
+	s := serve(t, &ctl.Server{Hub: hub, Daemon: daemon()})
+	c := dial(t, s.path)
+	for _, sel := range []string{idA, addrA} {
+		got, err := c.Answers(t.Context(), sel)
+		if err != nil || !got.On || got.MailAvailable == nil || !*got.MailAvailable || got.From != addrA || len(got.Activity) != 1 ||
+			got.Activity[0].Text != `Kickoff: "accepted" sent to bob@partner.org` || !got.Activity[0].At.Equal(at) {
+			t.Fatalf("Answers(%s) = %+v, %v", sel, got, err)
+		}
+	}
+	if _, err := c.Answers(t.Context(), "nobody"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("unknown account: %v, want exit 2", err)
+	}
+	// Setting the switch on the same path still works.
+	if info, err := c.SetAnswers(t.Context(), idA, true); err != nil || !info.Answers {
+		t.Errorf("SetAnswers beside the GET = %+v, %v", info, err)
+	}
+	// Any other method is refused with 405.
+	if resp, _ := raw(t, s.path, http.MethodPut, "/v2/accounts/"+idA+"/answers", strings.NewReader(`{}`)); resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("PUT: HTTP %d, want 405", resp.StatusCode)
 	}
 }
