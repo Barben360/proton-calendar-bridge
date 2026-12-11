@@ -1374,7 +1374,7 @@ writes (PUT, DELETE) since M4.
   `TestAnswerRefreshFailsSendsNothing`, `TestAnswerLookupLeavesTheCalendarFree`,
   `TestAnswerToAnEventChangedMeanwhileIs412`, `TestAnswerSurvivesAnUnrelatedChange`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
   `TestAnswerSeriesResetsExceptionRows`, `TestAnswerQueuedWhenSwitchedOffSendsNothing`].
-- Unfinished answers (design §6.4; `internal/service/answers.go`, `answerLoop`). During
+- Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
   `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
   next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.
   Each try first reads the event's rows again from Proton, then goes on from the recorded step:

@@ -1,0 +1,1391 @@
+package service_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
+	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
+	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
+)
+
+// The unfinished answers: what pcb does on its own after a restart, a lost
+// send or a failed status write. The worker's timer is the test's (waits and
+// tick), its clock the rig's.
+
+// idle waits until the worker has nothing more to do now and returns how
+// long it then waits for (0: no answer is unfinished).
+func (a *answerRig) idle(t *testing.T) time.Duration {
+	t.Helper()
+	select {
+	case d := <-a.waits:
+		return d
+	case <-time.After(waitLimit):
+		t.Fatal("the worker of the unfinished answers never came to rest")
+		return 0
+	}
+}
+
+// untilIdle is idle until the worker waits for want.
+func (a *answerRig) untilIdle(t *testing.T, want time.Duration) {
+	t.Helper()
+	for a.idle(t) != want {
+	}
+}
+
+// after moves the clock by d, ends the worker's wait and returns the wait it
+// then asks for.
+func (a *answerRig) after(t *testing.T, d time.Duration) time.Duration {
+	t.Helper()
+	a.clk.advance(d)
+	select {
+	case a.tick <- time.Time{}:
+	case <-time.After(waitLimit):
+		t.Fatal("the worker of the unfinished answers does not wait for its timer")
+	}
+	return a.idle(t)
+}
+
+// status is the account's status on the row id, as Proton holds it.
+func (a *answerRig) status(t *testing.T, id string) int {
+	t.Helper()
+	for _, row := range a.proton(t, invUID) {
+		var f struct {
+			Attendees []struct {
+				ID, Token string
+				Status    int
+			}
+		}
+		if err := json.Unmarshal(row.Raw, &f); err != nil {
+			t.Fatal(err)
+		}
+		for _, at := range f.Attendees {
+			if row.ID == id && at.Token == "tokme" {
+				return at.Status
+			}
+		}
+	}
+	t.Fatalf("no row %s with the account on it", id)
+	return 0
+}
+
+// elsewhere answers the row id in Proton's web app.
+func (a *answerRig) elsewhere(t *testing.T, id string, status int) {
+	t.Helper()
+	a.clk.advance(time.Second)
+	for _, row := range a.proton(t, invUID) {
+		var f struct{ Attendees []struct{ ID, Token string } }
+		if err := json.Unmarshal(row.Raw, &f); err != nil {
+			t.Fatal(err)
+		}
+		for _, at := range f.Attendees {
+			if row.ID == id && at.Token == "tokme" {
+				if err := events.PutAttendeeStatus(t.Context(), a.pc, a.cal, id, at.ID, status, a.clk.Now().Unix()); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+	}
+	t.Fatalf("no row %s with the account on it", id)
+}
+
+// draft is the state of the draft id, read by the web app (a login of its
+// own: the rig's pc reads calendars only).
+func (a *answerRig) draft(t *testing.T, id string) mail.State {
+	t.Helper()
+	c := api.New(a.f.Login(t, a.f.Username), api.Options{BaseURL: a.f.URL})
+	st, err := mail.DraftState(t.Context(), c, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func (a *answerRig) deletes() int { return a.f.Calls(http.MethodPut, "/mail/v4/messages/delete") }
+
+// lastDetail is the detail of the newest activity entry.
+func (a *answerRig) lastDetail(t *testing.T) string {
+	t.Helper()
+	log := a.answerLog(t)
+	if len(log.Activity) == 0 {
+		t.Fatal("no activity")
+	}
+	return log.Activity[len(log.Activity)-1].Detail
+}
+
+// failing answers the requests pick names with status, whatever Proton says.
+func failing(status int, pick func(*http.Request) bool) func(*http.Request) (*http.Response, error) {
+	return func(req *http.Request) (*http.Response, error) {
+		if pick(req) {
+			return protonSays(req, status, 0), nil
+		}
+		return nil, nil
+	}
+}
+
+func isStatus(req *http.Request) bool {
+	return req.Method == http.MethodPut && strings.Contains(req.URL.Path, "/attendees/")
+}
+
+func isPersonal(req *http.Request) bool {
+	return req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/personal")
+}
+
+func isUpgrade(req *http.Request) bool {
+	return req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/upgrade")
+}
+
+func isNewDraft(req *http.Request) bool {
+	return req.Method == http.MethodPost && req.URL.Path == "/mail/v4/messages"
+}
+
+func isUpload(req *http.Request) bool {
+	return req.Method == http.MethodPost && req.URL.Path == "/mail/v4/attachments"
+}
+
+func isDraftRead(req *http.Request) bool {
+	id, ok := strings.CutPrefix(req.URL.Path, "/mail/v4/messages/")
+	return ok && req.Method == http.MethodGet && !strings.Contains(id, "/")
+}
+
+// pendingStatus accepts the invitation by PUT body (nil: as served) while
+// Proton fails the status writes: the email left, the status waits. It
+// returns once the worker waits for the first try.
+func (a *answerRig) pendingStatus(t *testing.T, body []byte) {
+	t.Helper()
+	if body == nil {
+		body = partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+	}
+	a.hook(nil, failing(http.StatusServiceUnavailable, isStatus))
+	wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+}
+
+// stop ends the rig's Serve and closes its service.
+func (a *answerRig) stop(t *testing.T) {
+	t.Helper()
+	a.s.cancel()
+	err := <-a.s.done
+	a.s.done <- err // for the rig's cleanup
+	if err := a.svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// restart serves again with a new service on the same directories, its
+// requests going through and its log of writes empty.
+func (a *answerRig) restart(t *testing.T) {
+	t.Helper()
+	a.reopen(t)
+	a.hook(nil, nil)
+	a.mu.Lock()
+	a.writes = nil
+	a.mu.Unlock()
+	a.wire()
+	a.run(t)
+}
+
+// killedAt accepts the invitation and kills pcb at the first request at
+// picks: it reaches Proton or not, no later one does, and answers.sealed
+// stays as it was at that moment. It returns the intent left.
+func (a *answerRig) killedAt(t *testing.T, reached bool, at func(*http.Request) bool) store.AnswerIntent {
+	t.Helper()
+	var (
+		mu   sync.Mutex
+		dead bool
+		left []byte
+	)
+	body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+	a.tr.set(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case dead:
+		case !at(req):
+			return a.roundTrip(req, send)
+		default:
+			dead = true
+			var err error
+			if left, err = os.ReadFile(a.answers().Path); err != nil {
+				t.Errorf("answers.sealed when killed: %v", err)
+			}
+			if reached {
+				if res, err := send(); err == nil {
+					_ = res.Body.Close()
+				}
+			}
+		}
+		return nil, errReset
+	})
+	a.putDAV(t, body)
+	a.stop(t)
+	if !dead {
+		t.Fatal("precondition: the request to die at was never made")
+	}
+	if err := os.WriteFile(a.answers().Path, left, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := a.answerLog(t)
+	if len(log.Intents) != 1 {
+		t.Fatalf("intents %+v when killed, want one", log.Intents)
+	}
+	return log.Intents[0]
+}
+
+// Review Focus 1: the send times out and leaves later. The client is told
+// 504; 30 s later pcb finds the email sent, records the status, and sends
+// nothing again, then or when the client repeats its PUT.
+func TestAnswerTimedOutSendCompletesLater(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.svc.SetAnswerSendBudget(3 * time.Second)
+	var hold *protontest.Hold
+	a.hook(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		hold = a.f.HoldNextLost(http.MethodPost, req.URL.Path)
+		return send()
+	}, nil)
+	body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+	wantAnswer(t, a.putDAV(t, body), http.StatusGatewayTimeout, "reply-outcome-unknown")
+	a.wantNothingRecorded(t)
+	a.untilIdle(t, 30*time.Second)
+
+	hold.Release()
+	await(t, hold.Done(), "the late send")
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("the worker waits %v more, want nothing left", d)
+	}
+	if st := a.status(t, id); st != events.StatusAccepted {
+		t.Errorf("status %d, want accepted", st)
+	}
+	a.wantLog(t, "", store.ActivityReplyOutcomeUnknown, store.ActivityReplySent, store.ActivityStatusRecorded)
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "ACCEPTED", "ACCEPTED")), http.StatusNoContent, "")
+	wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+	if n := len(a.f.SentMail()); n != 1 || !slices.Equal(a.statuses(), []int{3}) {
+		t.Errorf("%d emails, statuses %v; want one of each", n, a.statuses())
+	}
+}
+
+// pcb dies at each step of an answer, and the next start takes it from
+// there: at most one email in all, never one for a draft that reads sent.
+func TestRestartResumesEachStep(t *testing.T) {
+	t.Parallel()
+	resumed := []store.ActivityKind{store.ActivityReplySent, store.ActivityStatusRecorded}
+	for _, tc := range []struct {
+		name    string
+		at      func(*http.Request) bool
+		reached bool
+		step    store.AnswerStep
+		emails  int
+		status  int
+		writes  []string // after the restart
+		left    store.AnswerStep
+		log     []store.ActivityKind
+	}{
+		{"prepared", isUpgrade, false, store.StepPrepared, 1, 3, []string{"upgrade", "send", "attendees"}, "", resumed},
+		{"prepared, the upgrade applied", isUpgrade, true, store.StepPrepared, 1, 3, []string{"send", "attendees"}, "", resumed},
+		{"upgraded", isNewDraft, false, store.StepUpgraded, 1, 3, []string{"send", "attendees"}, "", resumed},
+		{"upgraded, a draft made", isNewDraft, true, store.StepUpgraded, 1, 3, []string{"send", "attendees"}, "", resumed},
+		{"drafted", isUpload, false, store.StepDrafted, 1, 3, []string{"send", "attendees"}, "", resumed},
+		{"drafted, its ICS uploaded", isUpload, true, store.StepDrafted, 1, 3, []string{"send", "attendees"}, "", resumed},
+		{"sending, sent", isSend, true, store.StepSending, 1, 3, []string{"attendees"}, "", resumed},
+		{"sending, not sent", isSend, false, store.StepSending, 0, 0, nil, store.StepSending, nil},
+		{"sent", isStatus, false, store.StepSent, 1, 3, []string{"attendees"}, "", resumed},
+		{"sent, the status applied", isStatus, true, store.StepSent, 1, 3, nil, "", resumed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id, autoAdded))
+			in := a.killedAt(t, tc.reached, tc.at)
+			if in.Step != tc.step {
+				t.Fatalf("precondition: killed at %s, want %s", in.Step, tc.step)
+			}
+			a.restart(t)
+			wait := a.idle(t)
+			sent := a.f.SentMail()
+			if len(sent) != tc.emails {
+				t.Fatalf("%d emails, want %d", len(sent), tc.emails)
+			}
+			if in.DraftID != "" && len(sent) == 1 && sent[0].DraftID != in.DraftID {
+				t.Error("the email left from another draft than the one recorded")
+			}
+			if o := a.order(); !slices.Equal(o, tc.writes) {
+				t.Errorf("writes after the restart %v, want %v", o, tc.writes)
+			}
+			if st := a.status(t, id); st != tc.status {
+				t.Errorf("status %d, want %d", st, tc.status)
+			}
+			got := a.wantLog(t, tc.left, tc.log...)
+			if tc.left == "" {
+				if wait != 0 {
+					t.Errorf("the worker waits %v, want nothing left", wait)
+				}
+				contains(t, "the next GET", a.get(t), "PARTSTAT=ACCEPTED:mailto:"+answerMe)
+				return
+			}
+			if wait != 2*time.Minute || got.Attempts != 1 || !got.NextTry.Equal(a.clk.Now().Add(wait)) {
+				t.Errorf("waits %v, intent %+v; want its second try in 2 min", wait, got)
+			}
+			if a.draft(t, in.DraftID) != mail.StateDraft || a.deletes() != 0 {
+				t.Error("the draft of a send that may yet leave was touched")
+			}
+		})
+	}
+}
+
+// A status Proton keeps refusing is tried again after 30 s, 2 min, 10 min,
+// then every hour, never before, and the activity names it once.
+func TestBackoffSchedule(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.pendingStatus(t, nil)
+	tries := func() int { return len(a.order()) - 2 } // the send and the answer's own try aside
+	waits := []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour, time.Hour, time.Hour}
+	for i, w := range waits[:5] {
+		if d := a.after(t, w-time.Second); tries() != i || d != time.Second {
+			t.Fatalf("%d tries a second before the %dth is due, waits %v; want %d and 1 s", tries(), i+1, d, i)
+		}
+		if d := a.after(t, time.Second); tries() != i+1 || d != waits[i+1] {
+			t.Fatalf("%d tries once the %dth is due, then waits %v; want %d and %v", tries(), i+1, d, i+1, waits[i+1])
+		}
+	}
+	if in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending); in.Attempts != 5 {
+		t.Errorf("%d attempts recorded, want 5", in.Attempts)
+	}
+	a.hook(nil, nil)
+	if d := a.after(t, time.Hour); d != 0 {
+		t.Errorf("waits %v once recorded, want nothing left", d)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+	if n := len(a.f.SentMail()); n != 1 || !slices.Equal(a.statuses(), []int{3}) {
+		t.Errorf("%d emails, statuses %v; want one, accepted", n, a.statuses())
+	}
+}
+
+// What ends an answer whose email left and whose status waits: the status is
+// not written, and the activity says why.
+func testRetryDropped(t *testing.T, reason string, change func(t *testing.T, a *answerRig, id string)) (*answerRig, string) {
+	t.Helper()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.pendingStatus(t, nil)
+	change(t, a, id)
+	a.hook(nil, nil)
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if o := a.order(); !slices.Equal(o, []string{"send", "attendees"}) {
+		t.Errorf("writes %v, want none after the answer's own", o)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityAnswerDropped)
+	if got := a.lastDetail(t); !strings.Contains(got, reason) || !strings.Contains(got, "the reply had left") {
+		t.Errorf("dropped as %q, want %q and that the reply had left", got, reason)
+	}
+	return a, id
+}
+
+// Review Focus 3: the organizer changed the event while the status waited.
+// The answer was to the older version: it is not written on the new one.
+func TestRetryDroppedWhenOrganizerUpdates(t *testing.T) {
+	t.Parallel()
+	testRetryDropped(t, "the organizer changed the event", func(t *testing.T, a *answerRig, id string) {
+		e := invitation()
+		e.Card = strings.Replace(e.Card, "SEQUENCE:1", "SEQUENCE:2", 1)
+		a.f.UpdateEvent(a.cal, id, e)
+		a.wantNothingRecorded(t)
+	})
+}
+
+func TestRetryDroppedWhenEventEnds(t *testing.T) {
+	t.Parallel()
+	testRetryDropped(t, "the event has ended", func(_ *testing.T, a *answerRig, _ string) {
+		a.clk.advance(time.Unix(base+3600, 0).Sub(a.clk.Now()) - 30*time.Second)
+	})
+}
+
+func TestRetryDroppedWhenRowGone(t *testing.T) {
+	t.Parallel()
+	testRetryDropped(t, "the invitation is gone", func(_ *testing.T, a *answerRig, id string) {
+		a.f.DeleteEvent(a.cal, id)
+	})
+}
+
+// The whole calendar is gone, as a sync pass found.
+func TestRetryDroppedWhenCalendarGone(t *testing.T) {
+	t.Parallel()
+	testRetryDropped(t, "the invitation is gone", func(t *testing.T, a *answerRig, _ string) {
+		a.f.RemoveCalendar(a.f.Username, a.cal)
+		a.s.next(t, false)
+	})
+}
+
+// The organizer took the account off the event without a new SEQUENCE.
+func TestRetryDroppedWhenNoLongerInvited(t *testing.T) {
+	t.Parallel()
+	testRetryDropped(t, "no longer invited", func(_ *testing.T, a *answerRig, id string) {
+		e := invitation()
+		e.Card = strings.Replace(e.Card, "\r\n"+meAttendee("NEEDS-ACTION"), "", 1)
+		a.f.UpdateEvent(a.cal, id, e)
+	})
+}
+
+// A newer answer given in Proton's web app is never overwritten.
+func TestRetryDroppedWhenAnsweredElsewhere(t *testing.T) {
+	t.Parallel()
+	a, id := testRetryDropped(t, "answered elsewhere", func(t *testing.T, a *answerRig, id string) {
+		a.elsewhere(t, id, events.StatusDeclined)
+	})
+	if st := a.status(t, id); st != events.StatusDeclined {
+		t.Errorf("status %d, want the web app's declined", st)
+	}
+}
+
+// What an answer dropped before its email is known to have left does with
+// its draft, and what it tells: deleted while nothing can have left, kept
+// within the grace of a send, deleted past it.
+func TestDroppedAnswerAndItsDraft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		at      func(*http.Request) bool
+		reached bool
+		wait    time.Duration // before the restart
+		draft   mail.State    // 0: none was made
+		says    string
+	}{
+		{"prepared", isUpgrade, false, 0, 0, "no reply was sent"},
+		{"drafted", isUpload, false, 0, mail.StateGone, "no reply was sent"},
+		{"sending, within the grace", isSend, false, 0, mail.StateDraft, "the reply may have left"},
+		{"sending, past the grace", isSend, false, mail.SendGrace, mail.StateGone, "no reply was sent"},
+		{"sending, sent", isSend, true, 0, mail.StateSent, "the reply had left"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id, autoAdded))
+			in := a.killedAt(t, tc.reached, tc.at)
+			emails := len(a.f.SentMail())
+			e := invitation()
+			e.Card = strings.Replace(e.Card, "SEQUENCE:1", "SEQUENCE:2", 1)
+			a.f.UpdateEvent(a.cal, id, e)
+			a.clk.advance(tc.wait)
+			a.restart(t)
+			if d := a.idle(t); d != 0 {
+				t.Errorf("waits %v, want nothing left", d)
+			}
+			a.wantLog(t, "", store.ActivityAnswerDropped)
+			if got := a.lastDetail(t); !strings.Contains(got, "the organizer changed the event") || !strings.Contains(got, tc.says) {
+				t.Errorf("dropped as %q, want the organizer's change and %q", got, tc.says)
+			}
+			if tc.draft != 0 && a.draft(t, in.DraftID) != tc.draft {
+				t.Errorf("the draft reads %v, want %v", a.draft(t, in.DraftID), tc.draft)
+			}
+			if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != emails {
+				t.Errorf("writes %v, %d emails; want none more", o, len(a.f.SentMail()))
+			}
+		})
+	}
+}
+
+// A read that fails says nothing about the event: the answer waits, at any
+// step, even when the event is in fact gone.
+func TestFailedReadNeverDrops(t *testing.T) {
+	t.Parallel()
+	for _, step := range []struct {
+		name string
+		at   func(*http.Request) bool
+		step store.AnswerStep
+	}{{"prepared", isUpgrade, store.StepPrepared}, {"drafted", isUpload, store.StepDrafted}, {"sending", isSend, store.StepSending}, {"sent", isStatus, store.StepSent}} {
+		for _, why := range []string{"offline", "5xx", "refused"} {
+			t.Run(step.name+", "+why, func(t *testing.T) {
+				t.Parallel()
+				var id string
+				a := newAnswerRig(t, seedInvitation(&id, autoAdded))
+				a.killedAt(t, false, step.at)
+				a.f.DeleteEvent(a.cal, id)
+				a.reopen(t)
+				a.wire()
+				a.hook(nil, func(req *http.Request) (*http.Response, error) {
+					switch {
+					case !a.isReadBack(req):
+						return nil, nil
+					case why == "offline":
+						return nil, errReset
+					case why == "5xx":
+						return protonSays(req, http.StatusBadGateway, 0), nil
+					}
+					return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+				})
+				a.run(t)
+				if d := a.idle(t); d != 2*time.Minute {
+					t.Errorf("waits %v, want 2 min", d)
+				}
+				var log []store.ActivityKind
+				if step.step == store.StepSent {
+					log = append(log, store.ActivityReplySent)
+				}
+				if in := a.wantLog(t, step.step, log...); in.Attempts != 1 {
+					t.Errorf("%d attempts, want 1", in.Attempts)
+				}
+				if a.deletes() != 0 {
+					t.Error("a draft was deleted")
+				}
+				a.hook(nil, nil) // Proton shows it gone
+				if d := a.after(t, 2*time.Minute); d != 0 {
+					t.Errorf("waits %v, want nothing left", d)
+				}
+				a.wantLog(t, "", append(log, store.ActivityAnswerDropped)...)
+			})
+		}
+	}
+}
+
+// The account is signed out by Proton while a status waits: nothing is
+// dropped.
+func TestSignedOutNeverDrops(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.pendingStatus(t, nil)
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		return protonSays(req, http.StatusUnauthorized, 401), nil
+	})
+	a.after(t, 30*time.Second)
+	if in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending); in.Sequence != 1 {
+		t.Errorf("intent %+v", in)
+	}
+}
+
+// A state.json that cannot be read is not a switch turned off.
+func TestUnreadableStateNeverDrops(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.pendingStatus(t, nil)
+	path := filepath.Join(a.dirs.State, "state.json")
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.hook(nil, nil)
+	if d := a.after(t, 30*time.Second); d != 30*time.Second {
+		t.Errorf("waits %v, want 30 s: nothing could be recorded, and it must not spin", d)
+	}
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending)
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+}
+
+// A draft that cannot be read when the answer resumes is neither sent nor
+// given up: the next try sends it, once.
+func TestResumeDraftUnreadableBacksOff(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	in := a.killedAt(t, false, isUpload)
+	a.reopen(t)
+	a.wire()
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if isDraftRead(req) {
+			return protonSays(req, http.StatusForbidden, 9101), nil
+		}
+		return nil, nil
+	})
+	a.run(t)
+	if d := a.idle(t); d != 2*time.Minute {
+		t.Errorf("waits %v, want 2 min", d)
+	}
+	a.wantLog(t, store.StepDrafted)
+	if st := a.draft(t, in.DraftID); st != mail.StateDraft {
+		t.Fatalf("the draft reads %v, want it kept", st)
+	}
+	a.hook(nil, nil)
+	if d := a.after(t, 2*time.Minute); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if sent := a.f.SentMail(); len(sent) != 1 || sent[0].DraftID != in.DraftID {
+		t.Errorf("sent %+v, want the draft once", sent)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusRecorded)
+}
+
+// What fails before the email leaves waits too, while nothing says it can
+// never work; then one email leaves.
+func TestResumeBeforeTheEmailBacksOff(t *testing.T) {
+	t.Parallel()
+	for name, pick := range map[string]func(*http.Request) bool{"the organizer's keys": isLookup, "the upgrade": isUpgrade} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, seedInvitation(nil, autoAdded))
+			a.killedAt(t, false, isUpgrade)
+			a.reopen(t)
+			a.wire()
+			a.hook(nil, failing(http.StatusServiceUnavailable, pick))
+			a.run(t)
+			if d := a.idle(t); d != 2*time.Minute {
+				t.Errorf("waits %v, want 2 min", d)
+			}
+			if log := a.answerLog(t); len(log.Intents) != 1 || len(log.Activity) != 0 {
+				t.Fatalf("log %+v, want the intent alone", log)
+			}
+			a.hook(nil, nil)
+			if d := a.after(t, 2*time.Minute); d != 0 {
+				t.Errorf("waits %v, want nothing left", d)
+			}
+			if n := len(a.f.SentMail()); n != 1 || len(a.f.AttendeeCalls()) != 1 {
+				t.Errorf("%d emails, want 1", n)
+			}
+		})
+	}
+}
+
+// The upgrade or the send that Proton refuses for good ends the answer as a
+// PUT's would: reply not sent, nothing recorded.
+func TestResumeRefusedForGood(t *testing.T) {
+	t.Parallel()
+	for name, pick := range map[string]func(*http.Request) bool{"the upgrade": isUpgrade, "the send": isSend} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, seedInvitation(nil, autoAdded))
+			a.killedAt(t, false, isUpgrade)
+			a.reopen(t)
+			a.wire()
+			refuse := failing(http.StatusUnprocessableEntity, pick)
+			a.hook(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+				if res, _ := refuse(req); res != nil {
+					return res, nil
+				}
+				return send()
+			}, refuse)
+			a.run(t)
+			if d := a.idle(t); d != 0 {
+				t.Errorf("waits %v, want nothing left", d)
+			}
+			a.wantNothingRecorded(t)
+			a.wantLog(t, "", store.ActivityReplyNotSent)
+		})
+	}
+}
+
+// The same answer was given in Proton's web app, which told the organizer:
+// pcb sends no second email, deletes its draft and finishes.
+func TestResumeSameAnswerGivenElsewhereSendsNothing(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	in := a.killedAt(t, false, isUpload)
+	a.elsewhere(t, id, events.StatusAccepted)
+	a.restart(t)
+	if d := a.idle(t); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+		t.Errorf("writes %v, %d emails; want none", o, len(a.f.SentMail()))
+	}
+	if st := a.draft(t, in.DraftID); st != mail.StateGone {
+		t.Errorf("the draft reads %v, want it deleted", st)
+	}
+	a.wantLog(t, "", store.ActivityStatusRecorded)
+}
+
+// The invited address's key is no longer unlocked: pcb cannot sign for it,
+// so nothing is sent and the answer ends.
+func TestResumeFromAKeylessAddressIsDropped(t *testing.T) {
+	t.Parallel()
+	const alias = "alias@proton.local"
+	var id string
+	a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+		f.AddKeylessAddress(f.Username, alias)
+		e := invitation()
+		e.Card = strings.ReplaceAll(e.Card, answerMe, alias)
+		id = f.AddEvent(cal, e)
+	})
+	a.untilIdle(t, 0)
+	in := store.AnswerIntent{ID: "earlier", CalendarID: a.cal, EventID: id, UID: invUID, Answer: "accepted", Sequence: 1,
+		From: alias, To: answerBoss, Title: "Board review", Step: store.StepPrepared, Created: a.clk.Now(), NextTry: a.clk.Now()}
+	if err := a.answers().Update(t.Context(), func(log *store.AnswerLog) error { log.Intents = append(log.Intents, in); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if d := a.after(t, 0); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if o := a.order(); len(o) != 0 || a.f.Calls(http.MethodPost, "/mail/v4/messages") != 0 {
+		t.Errorf("writes %v, want none and no draft", o)
+	}
+	a.wantLog(t, "", store.ActivityAnswerDropped)
+	if got := a.lastDetail(t); !strings.Contains(got, "key is not unlocked") {
+		t.Errorf("dropped as %q", got)
+	}
+}
+
+// A send that never completes: while Proton may still send it (15 minutes)
+// the draft stays; from then on it is deleted and the answer ends, unsent.
+func TestResolveNotSentAfterGrace(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	in := a.killedAt(t, false, isSend)
+	a.restart(t)
+	if d := a.idle(t); d != 2*time.Minute { // the try at the start
+		t.Fatalf("waits %v, want 2 min", d)
+	}
+	for _, w := range []time.Duration{2 * time.Minute, 10 * time.Minute} {
+		if d := a.after(t, w); d == 0 || a.deletes() != 0 || a.draft(t, in.DraftID) != mail.StateDraft {
+			t.Fatalf("waits %v, %d deletes within the grace; want the draft kept", d, a.deletes())
+		}
+	}
+	a.wantLog(t, store.StepSending)
+	if d := a.after(t, time.Hour); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if a.deletes() != 1 || a.draft(t, in.DraftID) != mail.StateGone {
+		t.Errorf("%d deletes, the draft reads %v; want it deleted", a.deletes(), a.draft(t, in.DraftID))
+	}
+	a.wantNothingRecorded(t)
+	if n := len(a.f.SentMail()); n != 0 || len(a.order()) != 0 {
+		t.Errorf("%d emails, writes %v; want none", n, a.order())
+	}
+	a.wantLog(t, "", store.ActivityReplyNotSent)
+}
+
+// An intent outlives its own success, its removal having failed, and the
+// person then answers in Proton's web app: with another answer, or back to
+// the one before pcb's. Neither is overwritten.
+func TestRecordedAnswerLeftBehindOverwritesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		webApp  int
+		process string
+	}{
+		{"another answer, after a restart", events.StatusTentative, "restarted"},
+		{"another answer", events.StatusTentative, "same"},
+		{"the answer before pcb's", events.StatusAccepted, "same"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id, func(e *protontest.Event) {
+				e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"), meAttendee("ACCEPTED"), 1)
+			}))
+			path := a.answers().Path
+			var left []byte
+			a.hook(nil, func(req *http.Request) (*http.Response, error) {
+				switch {
+				case isStatus(req):
+					var err error
+					if left, err = os.ReadFile(path); err != nil {
+						t.Errorf("answers.sealed: %v", err)
+					}
+				case left != nil && a.isReadBack(req): // the removal that follows fails
+					if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return nil, nil
+			})
+			wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "ACCEPTED", "DECLINED")), http.StatusNoContent, "")
+			if st := a.status(t, id); st != events.StatusDeclined {
+				t.Fatalf("precondition: status %d, want declined", st)
+			}
+			a.hook(nil, nil)
+			if tc.process == "restarted" {
+				a.stop(t)
+			} else {
+				a.untilIdle(t, time.Hour) // answers.sealed cannot be read
+			}
+			if err := os.WriteFile(path, left, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a.elsewhere(t, id, tc.webApp)
+			if tc.process == "restarted" {
+				a.restart(t)
+				a.untilIdle(t, 0)
+			} else if d := a.after(t, 30*time.Second); d != 0 {
+				t.Errorf("waits %v, want nothing left", d)
+			}
+			if st := a.status(t, id); st != tc.webApp {
+				t.Errorf("status %d, want the web app's %d", st, tc.webApp)
+			}
+			if log := a.answerLog(t); len(log.Intents) != 0 {
+				t.Errorf("intents left: %+v", log.Intents)
+			}
+			if n := len(a.f.SentMail()); n != 1 {
+				t.Errorf("%d emails, want 1", n)
+			}
+		})
+	}
+}
+
+// The occurrences of a series still to be reset when the status is tried
+// again: one the organizer removed does not hold the answer up, and one the
+// person answered since in Proton's web app keeps that answer.
+func TestRetriedResetsFollowTheRows(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"removed", "answered elsewhere", "unchanged"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			var master, exception string
+			a := newAnswerRig(t, series(&master, &exception))
+			a.hook(nil, failing(http.StatusServiceUnavailable, func(req *http.Request) bool {
+				return isStatus(req) && strings.Contains(req.URL.Path, strings.TrimRight(exception, "="))
+			}))
+			wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+			a.untilIdle(t, 30*time.Second)
+			want := events.StatusNeedsAction
+			switch what {
+			case "removed":
+				a.f.DeleteEvent(a.cal, exception)
+			case "answered elsewhere":
+				want = events.StatusDeclined
+				a.elsewhere(t, exception, want)
+			}
+			a.hook(nil, nil)
+			if d := a.after(t, 30*time.Second); d != 0 {
+				t.Errorf("waits %v, want nothing left", d)
+			}
+			a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+			if st := a.status(t, master); st != events.StatusAccepted {
+				t.Errorf("the series' status %d, want accepted", st)
+			}
+			if what != "removed" && a.status(t, exception) != want {
+				t.Errorf("the occurrence's status %d, want %d", a.status(t, exception), want)
+			}
+		})
+	}
+}
+
+// The person changes the reminders while their answer's status waits: the
+// last ones stay, whether the save comes between two tries or during one.
+func TestAlarmsChangedWhileAnAnswerIsPendingWin(t *testing.T) {
+	t.Parallel()
+	for _, during := range []bool{false, true} {
+		t.Run(map[bool]string{false: "between two tries", true: "during a try"}[during], func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, protontest.Options{}, seedInvitation(nil))
+			blocked := make(chan struct{}, 8)
+			r.svc.OnWriteWait(func(string) { blocked <- struct{}{} })
+			a := startAnswerRig(t, r)
+			served := a.get(t)
+			a.pendingStatus(t, edit(t, partstat(t, served, "NEEDS-ACTION", "ACCEPTED"), "TRIGGER:-PT30M", "TRIGGER:-PT10M"))
+			newer := edit(t, served, "TRIGGER:-PT30M", "TRIGGER:-PT5M")
+			if during {
+				writing, release := make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				a.hook(nil, func(req *http.Request) (*http.Response, error) {
+					if isPersonal(req) {
+						once.Do(func() { close(writing); <-release })
+					}
+					return nil, nil
+				})
+				var wg sync.WaitGroup
+				var rec *httptest.ResponseRecorder
+				wg.Go(func() { rec = a.putDAV(t, newer) })
+				await(t, writing, "the reminders' write")
+				a.clk.advance(30 * time.Second)
+				a.tick <- time.Time{}
+				await(t, blocked, "the retried answer to wait for the calendar")
+				close(release)
+				wg.Wait()
+				wantAnswer(t, rec, http.StatusNoContent, "")
+			} else {
+				a.hook(nil, nil)
+				wantAnswer(t, a.putDAV(t, newer), http.StatusNoContent, "")
+				if in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending); len(in.Alarms) != 0 {
+					t.Errorf("alarms %+v kept, want none: newer ones are written", in.Alarms)
+				}
+				a.clk.advance(30 * time.Second)
+				a.tick <- time.Time{}
+			}
+			a.untilIdle(t, 0)
+			contains(t, "the next GET", a.get(t), "TRIGGER:-PT5M\r\n", "PARTSTAT=ACCEPTED:mailto:"+answerMe)
+			a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+		})
+	}
+}
+
+// The event's colour changes while an answer with new reminders waits its
+// turn, is being sent, or waits for a retry: the reminders are written with
+// the colour the event has by then.
+func TestAnswerKeepsAColourChangedMeanwhile(t *testing.T) {
+	t.Parallel()
+	const pink = "#EC3E7C"
+	for _, when := range []string{"queued", "queued behind the same answer", "during the send", "before a retry"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id))
+			body := edit(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"), "TRIGGER:-PT30M", "TRIGGER:-PT10M")
+			recolour := func(partstat string) {
+				e := invitation()
+				e.Color = pink
+				e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"), meAttendee(partstat), 1)
+				a.f.UpdateEvent(a.cal, id, e)
+			}
+			switch when {
+			case "queued":
+				a.queued(t, 1, body)(func() { recolour("NEEDS-ACTION") })
+			case "queued behind the same answer":
+				a.queued(t, 1, body)(func() { recolour("ACCEPTED") })
+			case "during the send":
+				a.hook(func(_ *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+					recolour("NEEDS-ACTION")
+					return send()
+				}, nil)
+				wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+			case "before a retry":
+				a.pendingStatus(t, body)
+				recolour("NEEDS-ACTION")
+				a.hook(nil, nil)
+				a.after(t, 30*time.Second)
+			}
+			c := a.f.PersonalCalls()
+			if len(c) != 1 || string(c[0].Body["Color"]) != `"`+pink+`"` {
+				t.Errorf("personal calls %+v, want one with the new colour", c)
+			}
+			contains(t, "the next GET", a.get(t), "TRIGGER:-PT10M\r\n")
+		})
+	}
+}
+
+// One answer that cannot go on, its calendar unreadable or its event one
+// that crashes pcb, does not hold up the next.
+func TestStuckAnswerDoesNotBlockTheOthers(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"unreadable", "a panic", "a busy calendar"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			var first, second string
+			r := newRig(t, protontest.Options{}, seedInvitation(&first))
+			other := r.f.AddCalendar(r.f.Username, protontest.Calendar{Name: "Other"})
+			seedInvitation(&second)(r.f, other)
+			var armed, panicked atomic.Bool
+			r.svc.SetWriteFault(func(stage string) error {
+				if what == "a panic" && stage == "refresh" && armed.Load() && panicked.CompareAndSwap(false, true) {
+					panic("an event pcb does not expect")
+				}
+				return nil
+			})
+			a := startAnswerRig(t, r)
+			if what == "a busy calendar" {
+				a.svc.SetPreSendBudget(5 * time.Second)
+			}
+			a.pendingStatus(t, nil)
+			otherURL := caldavURL("", answerID, other, invUID+".ics")
+			served := a.do(t.Context(), http.MethodGet, otherURL, nil).Body.Bytes()
+			wantAnswer(t, a.do(t.Context(), http.MethodPut, otherURL, partstat(t, served, "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+			a.untilIdle(t, 30*time.Second)
+			a.hook(nil, func(req *http.Request) (*http.Response, error) {
+				if what == "unreadable" && a.isReadBack(req) {
+					return nil, errReset
+				}
+				return nil, nil
+			})
+			if what == "a busy calendar" {
+				unlock, err := a.svc.LockCalendar(t.Context(), a.cal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer unlock()
+				// Its step needs the calendar first: before the email.
+				if err := a.answers().Update(t.Context(), func(log *store.AnswerLog) error { log.Intents[0].Step = store.StepSending; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			armed.Store(true)
+			if d := a.after(t, 30*time.Second); d != 2*time.Minute {
+				t.Errorf("waits %v, want 2 min for the stuck one", d)
+			}
+			log := a.answerLog(t)
+			if len(log.Intents) != 1 || log.Intents[0].CalendarID != a.cal || log.Intents[0].Attempts != 1 {
+				t.Errorf("intents %+v, want the stuck one alone", log.Intents)
+			}
+			if c := a.f.AttendeeCalls(); len(c) != 1 || c[0].EventID != second {
+				t.Errorf("attendee calls %+v, want the other calendar's", c)
+			}
+		})
+	}
+}
+
+// With nothing unfinished the worker sleeps: it looks once at Serve's start,
+// and a sync pass does not stir it.
+func TestNoUnfinishedAnswerNoWork(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	if d := a.idle(t); d != 0 {
+		t.Errorf("waits %v with nothing to do, want 0 (no timer)", d)
+	}
+	a.s.next(t, false)
+	a.s.next(t, false)
+	select {
+	case d := <-a.waits:
+		t.Errorf("the worker looked again, then waits %v", d)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Serve ends while a resumed answer is at Proton: the call is cut, Serve
+// waits for the worker's end, and the answer keeps its step for the next
+// start.
+func TestServeEndsItsAnswerWorker(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.pendingStatus(t, nil)
+	calling := make(chan struct{})
+	var once sync.Once
+	var ended atomic.Bool
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if !isStatus(req) {
+			return nil, nil
+		}
+		once.Do(func() { close(calling) })
+		<-req.Context().Done()
+		time.Sleep(200 * time.Millisecond) // a Serve that does not wait is back first
+		ended.Store(true)
+		return nil, req.Context().Err()
+	})
+	a.clk.advance(30 * time.Second)
+	a.tick <- time.Time{}
+	await(t, calling, "the retried status write")
+	began := time.Now()
+	a.stop(t)
+	if !ended.Load() {
+		t.Error("Serve returned while its worker was still at a call")
+	}
+	if d := time.Since(began); d > 5*time.Second {
+		t.Errorf("Serve took %v to end", d)
+	}
+	if in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending); in.Attempts != 0 {
+		t.Errorf("%d attempts, want the cut one not counted", in.Attempts)
+	}
+	a.restart(t)
+	a.untilIdle(t, 0)
+	if st := a.status(t, id); st != events.StatusAccepted || len(a.f.SentMail()) != 1 {
+		t.Errorf("status %d, %d emails after the next start; want accepted, one", st, len(a.f.SentMail()))
+	}
+}
+
+// An answer still waiting for its turn when the switch is turned off sends
+// nothing: 412, the client reads the event again.
+func TestAnswerQueuedWhenSwitchedOffSendsNothing(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	codes := a.queued(t, 1, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))(func() {
+		if err := store.UpdateState(a.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !slices.Equal(codes, []int{http.StatusPreconditionFailed}) {
+		t.Errorf("answered %v, want 412", codes)
+	}
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+		t.Errorf("writes %v, want none", o)
+	}
+	a.wantLog(t, "")
+}
+
+// The switch was turned off while pcb did not serve the account, and
+// something left its answers there: the next start drops them.
+func TestRestartWithTheSwitchOffDrops(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	in := a.killedAt(t, false, isUpload)
+	if err := store.UpdateState(a.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	a.restart(t)
+	if d := a.idle(t); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	a.wantLog(t, "", store.ActivityAnswerDropped)
+	if got := a.lastDetail(t); !strings.Contains(got, "turned off") {
+		t.Errorf("dropped as %q, want the switch named", got)
+	}
+	if a.draft(t, in.DraftID) != mail.StateGone || len(a.order()) != 0 {
+		t.Errorf("the draft reads %v, writes %v; want it deleted and nothing sent", a.draft(t, in.DraftID), a.order())
+	}
+}
+
+// answerHub is a Hub that serves one account with the answers switch on and
+// two invitations, inv@x and inv2@x, in one calendar.
+type answerHub struct {
+	*hubEnv
+	h       *service.Hub
+	id, cal string
+	tr      *transport
+	stop    func() error
+}
+
+func newAnswerHub(t *testing.T) *answerHub {
+	t.Helper()
+	a := &answerHub{hubEnv: newHubEnv(t), tr: &transport{}}
+	a.f = protontest.New(t, protontest.Options{Now: a.clk.Now})
+	a.cfg.Proton.BaseURL = a.f.URL
+	a.http = &http.Client{Timeout: 30 * time.Second, Transport: a.tr}
+	a.sleep = func(ctx context.Context, d time.Duration) error {
+		if d < 10*time.Second { // a retry; the sync loop's own waits last until the test ends
+			return ctx.Err()
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	a.cal = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Work"})
+	seedInvitation(nil)(a.f, a.cal)
+	seedInvitation(nil, func(e *protontest.Event) {
+		e.UID = "inv2@x"
+		e.Card = strings.Replace(e.Card, "UID:"+invUID, "UID:inv2@x", 1)
+	})(a.f, a.cal)
+	a.h = a.open(t)
+	a.h.AlsoOnOpen(func(l *service.Local) {
+		l.SetAnswerTimer(func(time.Duration) <-chan time.Time { return nil })
+	})
+	a.h.SkipSRP(func(username string) (api.Tokens, string) { return a.f.Login(t, username), a.f.UserID(username) })
+	a.h.AlsoOnOpen(func(l *service.Local) {
+		l.SetAnswerTimer(func(time.Duration) <-chan time.Time { return nil })
+	})
+	res, err := a.h.Login(t.Context(), service.LoginRequest{Username: a.f.Username, Password: a.f.Password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.id = res.Account
+	if _, err := a.h.SetAnswers(t.Context(), a.id, true); err != nil {
+		t.Fatal(err)
+	}
+	r := newServeRig(a.h)
+	_, a.stop = r.serve(t, r.options(true))
+	r.waitPassed(t, a.id, 0)
+	return a
+}
+
+func (a *answerHub) accept(t *testing.T, uid string) error {
+	t.Helper()
+	l := a.h.LocalOf(a.id)
+	objs, err := l.ObjectsByUID(t.Context(), a.cal, []string{uid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = l.PutObject(service.WithAccountURL(t.Context()), a.cal, uid+".ics", partstat(t, objs[0].Data, "NEEDS-ACTION", "ACCEPTED"), service.Precondition{})
+	return err
+}
+
+func (a *answerHub) log(t *testing.T) store.AnswerLog {
+	t.Helper()
+	log, err := store.NewAnswers(store.AccountDir(a.dirs.State, a.id), &seal.KeyFile{Path: a.cfg.Secrets.KeyFile}).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return log
+}
+
+// Turning the switch off ends every unfinished answer, each named once in
+// the activity, with no call to Proton when no draft is left; served or not.
+func TestSwitchOffDropsPending(t *testing.T) {
+	t.Parallel()
+	for _, serving := range []bool{true, false} {
+		t.Run(map[bool]string{true: "serving", false: "not serving"}[serving], func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerHub(t)
+			a.tr.set(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+				if isStatus(req) {
+					return protonSays(req, http.StatusServiceUnavailable, 0), nil
+				}
+				return send()
+			})
+			for _, uid := range []string{invUID, "inv2@x"} {
+				if err := a.accept(t, uid); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if log := a.log(t); len(log.Intents) != 2 {
+				t.Fatalf("precondition: intents %+v, want two", log.Intents)
+			}
+			if !serving {
+				if err := a.stop(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var calls atomic.Int32
+			a.tr.set(func(_ *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+				calls.Add(1)
+				return send()
+			})
+			info, err := a.h.SetAnswers(t.Context(), a.id, false)
+			if err != nil || info.Answers {
+				t.Fatalf("SetAnswers off = %+v, %v", info, err)
+			}
+			log := a.log(t)
+			if len(log.Intents) != 0 {
+				t.Errorf("intents left: %+v", log.Intents)
+			}
+			dropped := 0
+			for _, e := range log.Activity {
+				if e.Kind == store.ActivityAnswerDropped {
+					dropped++
+					if !strings.Contains(e.Detail, "turned off") || !strings.Contains(e.Detail, "the reply had left") {
+						t.Errorf("dropped as %q, want the switch named and that the reply had left", e.Detail)
+					}
+				}
+			}
+			if dropped != 2 || len(log.Activity) != 6 { // each: sent, pending, dropped
+				t.Errorf("%d dropped of activity %+v, want 2 of 6", dropped, log.Activity)
+			}
+			if n := calls.Load(); n != 0 {
+				t.Errorf("%d calls to Proton, want none", n)
+			}
+		})
+	}
+}
+
+// The switch is turned off while a reply is being sent: the call waits until
+// that answer is wholly recorded, and leaves nothing unfinished.
+func TestSwitchOffLetsInFlightFinish(t *testing.T) {
+	t.Parallel()
+	a := newAnswerHub(t)
+	sending, release := make(chan struct{}), make(chan struct{})
+	a.tr.set(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		if isSend(req) {
+			close(sending)
+			<-release
+		}
+		return send()
+	})
+	answered := make(chan error, 1)
+	go func() { answered <- a.accept(t, invUID) }()
+	await(t, sending, "the send")
+	// A client that gives up meanwhile changes nothing: the drop still runs.
+	ctx, cancel := context.WithCancel(t.Context())
+	off := make(chan error, 1)
+	go func() {
+		_, err := a.h.SetAnswers(ctx, a.id, false)
+		off <- err
+	}()
+	for deadline := time.Now().Add(waitLimit); ; time.Sleep(5 * time.Millisecond) {
+		st, err := store.LoadState(store.AccountDir(a.dirs.State, a.id))
+		if err == nil && !st.Answers {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the switch never reads off")
+		}
+	}
+	cancel()
+	select {
+	case err := <-off:
+		off <- err
+		t.Errorf("SetAnswers returned %v while the reply was being sent", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if log := a.log(t); len(log.Intents) != 1 {
+		t.Errorf("intents %+v during the send, want the one in flight", log.Intents)
+	}
+	close(release)
+	if err := <-answered; err != nil {
+		t.Errorf("the answer in flight = %v, want it done", err)
+	}
+	if err := <-off; err != nil {
+		t.Errorf("SetAnswers = %v", err)
+	}
+	if n := len(a.f.SentMail()); n != 1 {
+		t.Errorf("%d emails, want 1", n)
+	}
+	if c := a.f.AttendeeCalls(); len(c) != 1 || c[0].Status != events.StatusAccepted {
+		t.Errorf("attendee calls %+v, want accepted", c)
+	}
+	if log := a.log(t); len(log.Intents) != 0 || len(log.Activity) != 1 || log.Activity[0].Kind != store.ActivityReplySent {
+		t.Errorf("log %+v, want the reply sent and nothing left", log)
+	}
+}
+
+// The status landed, the reminders did not, and the person then goes back,
+// in Proton's web app, to the answer they had before: the retry sees a newer
+// answer, not its own undone, and leaves it.
+func TestRetryKeepsTheAnswerGivenBackElsewhere(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id, func(e *protontest.Event) {
+		e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"), meAttendee("ACCEPTED"), 1)
+	}))
+	body := edit(t, partstat(t, a.get(t), "ACCEPTED", "DECLINED"), "TRIGGER:-PT30M", "TRIGGER:-PT10M")
+	a.hook(nil, failing(http.StatusServiceUnavailable, isPersonal))
+	wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+	if st := a.status(t, id); st != events.StatusDeclined {
+		t.Fatalf("precondition: status %d, want declined", st)
+	}
+	a.elsewhere(t, id, events.StatusAccepted)
+	a.hook(nil, nil)
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if st := a.status(t, id); st != events.StatusAccepted {
+		t.Errorf("status %d, want the web app's accepted", st)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityAnswerDropped)
+}
+
+// Unfinished answers that cannot be ended do not keep the switch on: it is
+// off, and the error says what is left.
+func TestSwitchOffThatCannotDropSaysSo(t *testing.T) {
+	t.Parallel()
+	a := newAnswerHub(t)
+	if err := a.stop(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.AccountDir(a.dirs.State, a.id), "answers.sealed")
+	if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := a.h.SetAnswers(t.Context(), a.id, false)
+	if exitcode.From(err) != exitcode.Blocked || !strings.Contains(err.Error(), "unfinished answers could not be ended") {
+		t.Errorf("SetAnswers off = %v, want Blocked, naming the unfinished answers", err)
+	}
+	if st, serr := store.LoadState(store.AccountDir(a.dirs.State, a.id)); serr != nil || st.Answers || info.Answers {
+		t.Errorf("the switch reads on (%v), want off", serr)
+	}
+}
+
+// The invitation has another organizer by the time the answer resumes, its
+// SEQUENCE unchanged: the reply was for the first one, nobody gets it.
+func TestResumeToAnotherOrganizerIsDropped(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	in := a.killedAt(t, false, isUpload)
+	e := invitation()
+	e.Card = strings.ReplaceAll(e.Card, answerBoss, "deputy@example.org")
+	a.f.UpdateEvent(a.cal, id, e)
+	a.restart(t)
+	if d := a.idle(t); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 || a.draft(t, in.DraftID) != mail.StateGone {
+		t.Errorf("writes %v, %d emails, the draft reads %v; want nothing sent, the draft deleted", o, len(a.f.SentMail()), a.draft(t, in.DraftID))
+	}
+	a.wantLog(t, "", store.ActivityAnswerDropped)
+	if got := a.lastDetail(t); !strings.Contains(got, "the organizer changed the event") {
+		t.Errorf("dropped as %q", got)
+	}
+}
