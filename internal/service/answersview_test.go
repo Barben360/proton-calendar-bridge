@@ -681,3 +681,47 @@ func TestAnswersViewDroppedWhenTheRowIsGoneOrChanged(t *testing.T) {
 		})
 	}
 }
+
+// The email never left and the status was never written when the organizer
+// changes the event: the entry does not suggest pcb wrote anything.
+func TestAnswersViewDroppedNeverWrittenWhenChanged(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.killedAt(t, false, isUpload)
+	e := invitation()
+	e.Card = strings.Replace(e.Card, "SEQUENCE:1", "SEQUENCE:2", 1)
+	a.f.UpdateEvent(a.cal, id, e)
+	a.restart(t)
+	a.idle(t)
+	v := a.view(t)
+	if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "accepted" dropped: the organizer changed the event; no reply was sent` {
+		t.Fatalf("activity = %v", texts(v))
+	}
+}
+
+// Acknowledged but unread, then seen on the next try (reminders still
+// failing), then the switch is turned off: Proton is known to hold the status.
+func TestAnswersViewUnseenThenSeenThenOff(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	cut := a.cutReadBack()
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if isPersonal(req) {
+			return protonSays(req, http.StatusServiceUnavailable, 0), nil
+		}
+		return cut(req)
+	})
+	wantAnswer(t, a.putDAV(t, a.reminders(t)), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+	a.hook(nil, failing(http.StatusServiceUnavailable, isPersonal))
+	a.after(t, 30*time.Second)
+	if err := store.UpdateState(a.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	a.after(t, 30*time.Second)
+	v := a.view(t)
+	if len(v.Activity) == 0 || !strings.HasPrefix(v.Activity[0].Text, `Board review: "accepted" recorded in Proton; anything still waiting was dropped: `) {
+		t.Fatalf("activity = %v", texts(v))
+	}
+}

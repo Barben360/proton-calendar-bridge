@@ -373,7 +373,9 @@ func (l *Local) dropEntry(in store.AnswerIntent, reason, reply string) *store.Ac
 	case dropElsewhere:
 		e.Held = store.HeldNo
 	case dropGone, dropUninvited, dropChanged:
-		e.Held = store.HeldUnknown
+		if e.Held == store.HeldYes { // what pcb never wrote stays "not held"
+			e.Held = store.HeldUnknown
+		}
 	}
 	return e
 }

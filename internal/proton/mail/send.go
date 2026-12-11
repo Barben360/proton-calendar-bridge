@@ -142,7 +142,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 }
 
 // abandon deletes the draft of a reply that was not sent: NotSent, cause
-// first. A delete that fails is joined to it and sets DraftLeft.
+// first. A delete that fails sets DraftLeft and is kept apart, in DeleteErr.
 func abandon(ctx context.Context, c *api.Client, draftID string, cause error) Result {
 	if err := deleteDetached(ctx, c, draftID); err != nil {
 		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: cause, DraftLeft: true, DeleteErr: err}
