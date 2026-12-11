@@ -70,10 +70,12 @@ type Local struct {
 	// answerMu is held by the one answer to an invitation in progress
 	// (answers.go): a one-slot semaphore, so that waiting for it ends with
 	// the waiter's ctx. It is taken before a calendar's lock (cals), never
-	// while holding one. It guards answerSettled and answerRate.
+	// while holding one. It guards answerSettled, answerRate and answerDone.
 	answerMu      chan struct{}
-	answerSettled chan struct{} // closed, and replaced, each time an intent is removed
-	answerRate    answerRate    // the replies of the last hour
+	answerSettled chan struct{}                   // closed, and replaced, each time an intent is removed
+	answerRate    answerRate                      // the replies of the last hour
+	answerDone    map[string]*store.ActivityEntry // the intents (by ID) wholly recorded at Proton that answers.sealed still holds, with the entry their removal adds (may be nil)
+	answerWake    chan struct{}                   // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
 	mgr           *gpa.Manager
 
 	clients *access.Store               // CalDAV app passwords, <state>/clients.json, sealed by o.Sealer; survives logout (ruling M3-R17)
@@ -139,6 +141,7 @@ type Local struct {
 	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
 	writeFault    func(stage string) error
 	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one
+	answerTick    func(d time.Duration) <-chan time.Time // replaces answerLoop's timer
 	humanHook     func()                                 // runs once a needs-login mark is decided, before its write
 	keyPassHook   func([]byte)                           // sees a login's key passphrase before it is sealed
 	skipSRP       func(username string) *auth.Pending    // replaces Login's SRP step when set
@@ -207,6 +210,8 @@ func NewLocal(o Options) (*Local, error) {
 
 		answerMu:      make(chan struct{}, 1),
 		answerSettled: make(chan struct{}),
+		answerDone:    map[string]*store.ActivityEntry{},
+		answerWake:    make(chan struct{}, 1),
 
 		touching:     map[string]bool{},
 		touchTimeout: defaultTouchTimeout,

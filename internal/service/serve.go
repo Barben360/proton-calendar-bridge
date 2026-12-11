@@ -214,6 +214,7 @@ func (l *Local) serveOn(ctx context.Context, o ServeOptions, interval time.Durat
 		l.unlisted.CompareAndSwap(db, nil)
 		_ = db.Close()
 	}()
+	defer l.startAnswers(pctx)() // its end comes first: it uses the handle
 	if o.Ready != nil && !o.WaitForLogin {
 		o.Ready()
 	}

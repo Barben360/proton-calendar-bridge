@@ -60,7 +60,7 @@ func (o Outcome) String() string {
 
 // Result is a send's outcome: the draft's ID once one exists, and the
 // failure behind an outcome other than Sent. DraftLeft is set on NotSent
-// when the draft could not be deleted: it is still in the mailbox.
+// when the draft was not deleted: it is still in the mailbox.
 type Result struct {
 	Outcome   Outcome
 	DraftID   string
@@ -74,13 +74,17 @@ type Result struct {
 // With draftID "" it creates the draft and journals its ID (j.Drafted)
 // before uploading the ICS; a journal failure deletes the draft. With a
 // draftID (a restart before the send) it reads the draft back: sent is
-// Sent, gone NotSent, and a draft without its ICS gets it. It then journals
+// Sent, gone NotSent, and a draft without its ICS gets it. A draft that
+// could not be read is left as it is: NotSent, the Cause wrapping
+// ErrDraftUnread and DraftLeft set, and the same Send may be tried again
+// later. It then journals
 // j.Sending and calls SendDraft once. A failure that cannot have sent the
 // email (api.MayHaveApplied false: not sent, a 3xx or 4xx, 429 and 401
 // included) deletes the draft: NotSent. Any other failure may have sent
 // it: the draft is read back at once (Resolve, now() taken just before the
-// send). Any failure before the send is NotSent, the draft deleted once its
-// ID is known (a draft whose creation was ambiguous is left behind). Every
+// send). Any other failure before the send is NotSent, the draft deleted
+// once its ID is known (a draft whose creation was ambiguous is left
+// behind). Every
 // delete runs even when ctx is cancelled (cleanupTimeout); one that fails
 // sets DraftLeft. SendDraft is never called twice.
 func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to string, r Recipient, m Message, draftID string, j Journal, now func() time.Time) Result {
@@ -100,6 +104,8 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 		)
 		d, st, err = LoadDraft(ctx, c, kr, draftID)
 		switch {
+		case errors.Is(err, ErrDraftUnread):
+			return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: err, DraftLeft: true}
 		case err != nil:
 			// Never sent: Sending was not journalled, or Send would not be
 			// called with this draft.

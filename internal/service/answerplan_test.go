@@ -420,7 +420,7 @@ func TestAnswerOccurrenceRefused(t *testing.T) {
 func TestAnswerSeriesResetsExceptions(t *testing.T) {
 	g := group(t, seriesInvitation(0, map[int]int{22: 0, 29: 3})...)
 	a := wantAnswer(t, planAnswer(t, g, seriesAnswerBody("ACCEPTED", 22, "ACCEPTED", 29, "ACCEPTED")))
-	want := []AttendeeRef{{EventID: "row-x22", AttendeeID: "att-me-22"}, {EventID: "row-x29", AttendeeID: "att-me-29"}}
+	want := []AttendeeRef{{EventID: "row-x22", AttendeeID: "att-me-22"}, {EventID: "row-x29", AttendeeID: "att-me-29", Previous: 3}}
 	if !slices.Equal(a.Exceptions, want) {
 		t.Errorf("Exceptions = %v, want %v", a.Exceptions, want)
 	}

@@ -179,8 +179,8 @@ pcb sends email in one case only: with an account's **answers** switch on (`pcb 
 - **Encryption.** pcb asks Proton for the organizer's keys, as Proton Mail does: the email is end-to-end encrypted to a Proton address, or to another address Proton knows a key for. Otherwise it leaves unencrypted, as a reply from Proton's apps would.
 - **Your Proton contacts are not read.** A key you pinned for an organizer there, or an "encrypt" or "sign" setting, is not applied: a reply Proton Mail would have encrypted with such a key can leave unencrypted.
 - **Proton Mail's "sign external messages" setting is not read** either.
-- **Your mailbox.** pcb reads no message but the reply it wrote itself, to learn whether it left. The one change it makes besides sending is deleting its own draft when that draft was not sent. The sent reply stays in your Sent folder.
-- **Each answer is sent once.** pcb writes down every step of an answer, sealed, in the account's `answers.sealed` before taking it, and never sends an email that may already have left. This does not hold if you restore an older copy of `answers.sealed` (a backup of the state directory, a snapshot): pcb then no longer knows what it sent since.
+- **Your mailbox.** pcb reads no message but the reply it wrote itself, to learn whether it left. The one change it makes besides sending is deleting its own draft when that draft was not sent, or when you turn the switch off before it was. A draft Proton may still be sending is left alone for 15 minutes. The sent reply stays in your Sent folder.
+- **Each answer is sent once.** pcb writes down every step of an answer, sealed, in the account's `answers.sealed` before taking it, and never sends an email that may already have left. `pcb serve` finishes after a restart what was left unfinished, from these steps: an email not sent yet leaves then, one that may have left is only looked up. This does not hold if you restore an older copy of `answers.sealed` (a backup of the state directory, a snapshot): pcb then no longer knows what it sent since.
 - The log never names the organizer or the event.
 
 ## The update check

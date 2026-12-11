@@ -22,6 +22,7 @@ const (
 	reasonKeyless     = "pcb cannot send from the invited address: its key is not unlocked"
 	reasonTwoAnswers  = "the account's addresses on this invitation have different answers: answer with one of them"
 	reasonNoOrganizer = "pcb cannot find this invitation's organizer"
+	reasonNotInvited  = "only an invitation from someone else can be answered"
 	reasonOccurrence  = "answering one occurrence is not supported yet: answer the whole series"
 )
 
@@ -36,7 +37,7 @@ type AnswerWrite struct {
 	Previous             int           // the row's status for the account
 	NoReply              bool          // the account's ATTENDEE carries SCHEDULE-AGENT=CLIENT
 	Upgrade              bool          // the master row carries an AddressKeyPacket
-	Exceptions           []AttendeeRef // {EventID, AttendeeID}: exception rows to reset
+	Exceptions           []AttendeeRef // the exception rows to reset
 	Sequence             int
 	Title                string
 	Event                ical.Component // the stored master, for the REPLY
@@ -56,9 +57,11 @@ func (a AnswerWrite) sameMeeting(b AnswerWrite) bool {
 	return a.Sequence == b.Sequence && !ical.IsSharedSignedChange(a.Event, b.Event)
 }
 
-// AttendeeRef is an attendee of one row: the row's ID, the attendee's.
+// AttendeeRef is an attendee of one row: the row's ID, the attendee's, and
+// the status the row holds for it.
 type AttendeeRef struct {
 	EventID, AttendeeID string
+	Previous            int
 }
 
 // answerOf is the answer a PARTSTAT means (any case): accepted, tentative
@@ -344,7 +347,7 @@ func answerWriteFor(g Group, answer mail.Answer, from string, own func(string) b
 		return AnswerWrite{}, err
 	}
 	if !inv {
-		return AnswerWrite{}, refused(RefuseUnsupportedChange, "only an invitation from someone else can be answered")
+		return AnswerWrite{}, refused(RefuseUnsupportedChange, reasonNotInvited)
 	}
 	if !own(from) {
 		return AnswerWrite{}, refused(RefuseInvitation, reasonNoAccount)
@@ -395,7 +398,7 @@ func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer,
 			return AnswerWrite{}, err
 		}
 		if xa.att != nil {
-			out.Exceptions = append(out.Exceptions, AttendeeRef{EventID: x.ID, AttendeeID: xa.att.ID})
+			out.Exceptions = append(out.Exceptions, AttendeeRef{EventID: x.ID, AttendeeID: xa.att.ID, Previous: xa.att.Status})
 		}
 	}
 	return out, nil

@@ -35,9 +35,11 @@ const (
 )
 
 // IntentAttendee is an exception row's attendee whose status is reset.
+// Previous is its status when the series was answered.
 type IntentAttendee struct {
 	EventID    string
 	AttendeeID string
+	Previous   int
 }
 
 // IntentAlarm is one row's alarm write: Notifications null is the
@@ -56,7 +58,7 @@ type AnswerIntent struct {
 	Comment                      string
 	NoReply                      bool // SCHEDULE-AGENT=CLIENT: record only, no email
 	Sequence                     int  // the organizer's SEQUENCE when answered
-	Previous                     int  // the account's status before the answer
+	Previous                     int  // the account's status before the answer; the answer's once Proton was seen to hold it
 	AttendeeID                   string
 	Exceptions                   []IntentAttendee // exception rows to reset
 	Upgrade                      bool             // the master row carried an AddressKeyPacket

@@ -288,3 +288,9 @@ func (l *Local) SettleAnswer(ctx context.Context, id string) error {
 // SetAnswerSendBudget sets how long an answer's upgrade and email may take.
 // Set it while no answer runs.
 func (l *Local) SetAnswerSendBudget(d time.Duration) { l.answerSend = d }
+
+// SetAnswerTimer replaces the timer of the unfinished answers' worker: f is
+// called each time the worker has nothing more to do now, with the wait
+// until its next try (0: no answer is unfinished), and returns the channel
+// that ends the wait. Set it before Serve.
+func (l *Local) SetAnswerTimer(f func(d time.Duration) <-chan time.Time) { l.answerTick = f }

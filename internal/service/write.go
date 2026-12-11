@@ -823,7 +823,11 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	case p.Answer != nil: // with its alarm changes, if any
 		return PutResult{}, l.executeAnswer(ctx, w, in.UID, p)
 	case len(p.Personal) > 0:
-		return PutResult{}, l.executePersonal(ctx, w, in.UID, p.Personal)
+		if err := l.executePersonal(ctx, w, in.UID, p.Personal); err != nil {
+			return PutResult{}, err
+		}
+		l.alarmsReplaced(ctx, calID, in.UID, p.Personal)
+		return PutResult{}, nil
 	case len(p.Ops) == 0:
 		return PutResult{}, nil
 	}

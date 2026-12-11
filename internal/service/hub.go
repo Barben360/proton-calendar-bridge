@@ -1315,8 +1315,11 @@ func (h *Hub) SetMCP(ctx context.Context, selector string, mode MCPMode) (Accoun
 // it on needs the account signed in and Proton to allow mail (one call to
 // the mail settings, never the login's scope list): without mail it is a
 // MustAct, with a Proton answer that is neither yes nor no it is Blocked,
-// and either way nothing is written. Turning it off needs no call and
-// writes at once.
+// and either way nothing is written. Turning it off writes at once, then
+// ends the account's unfinished answers (Local.dropAnswers): an answer
+// being given finishes first, so that this may last MaxWriteDuration, and
+// goes on when ctx ends. If they cannot be ended the switch is off all the
+// same, the error is Blocked, and a running Serve ends them itself.
 func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (AccountInfo, error) {
 	if on {
 		a, err := h.pick(selector)
@@ -1335,7 +1338,26 @@ func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (Account
 			return AccountInfo{}, mustAct("Proton does not let pcb send email for this account", "answering invitations stays off")
 		}
 	}
-	return h.setSwitch(ctx, selector, "answers", func(s *store.State) { s.Answers = on })
+	info, err := h.setSwitch(ctx, selector, "answers", func(s *store.State) { s.Answers = on })
+	if err != nil || on {
+		return info, err
+	}
+	a, err := h.pick(info.ID)
+	if err != nil {
+		return AccountInfo{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), MaxWriteDuration)
+	defer cancel()
+	ctx, leave, err := a.enterLong(ctx) // an account being removed does not wait for it
+	if err != nil {
+		return AccountInfo{}, err
+	}
+	defer leave()
+	if err := a.local.dropAnswers(ctx, dropSwitchOff); err != nil {
+		h.log().Warn("the answers switch is off but unfinished answers could not be ended", "account", a.id, "error_class", errorClass(err))
+		return info, blocked("the answers switch is off, but unfinished answers could not be ended", "turn it off again; pcb serve ends them too")
+	}
+	return info, nil
 }
 
 // setSwitch writes an adapter switch (set) of the account into its

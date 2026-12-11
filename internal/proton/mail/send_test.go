@@ -517,6 +517,27 @@ func TestSendExistingDraftGone(t *testing.T) {
 	}
 }
 
+// After a restart a draft that cannot be read is left as it is, and nothing
+// is sent: a later Send may read it.
+func TestSendExistingDraftUnread(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	d := r.draft(t, clearAddr, m)
+	r.f.FailNext(http.MethodGet, msgPath(d.ID), http.StatusForbidden, 9101, 0)
+	j := &journal{}
+	res := r.send(t, t.Context(), clearAddr, m, d.ID, j)
+	if res.Outcome != mail.OutcomeNotSent || !errors.Is(res.Cause, mail.ErrDraftUnread) || !res.DraftLeft || res.DraftID != d.ID {
+		t.Fatalf("Send = %+v, want not sent, the draft unread and left", res)
+	}
+	if _, sending := j.recorded(); sending != 0 || len(r.f.SentMail()) != 0 || r.state(t, d.ID) != mail.StateDraft {
+		t.Errorf("sending journalled %d times, %d emails, the draft reads %v; want nothing done", sending, len(r.f.SentMail()), r.state(t, d.ID))
+	}
+	if res := r.send(t, t.Context(), clearAddr, m, d.ID, j); res.Outcome != mail.OutcomeSent || len(r.f.SentMail()) != 1 {
+		t.Errorf("Send once it reads = %+v, want sent", res)
+	}
+}
+
 // After a restart a draft without its ICS gets it, once; one with it is
 // sent as it is. Neither is journalled as drafted again.
 func TestSendExistingDraftAttachesICS(t *testing.T) {
