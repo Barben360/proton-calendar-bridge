@@ -17,7 +17,7 @@ When pcb answers an invitation for the account, in the design's order (the upgra
 
 - By draft, the REPLY (clear scheme: the organizer has no published key) was sent (200/1000), the draft then read `sent`, the attendee status PUT answered 200/1000 and the row read back with the account's status 3. The organizer's calendar showed the account as accepted within a minute. Gmail applied the REPLY to the event; the message itself is not listed by a Gmail search.
 - `send/direct` in the shape the probe builds was refused 400/2060 "Invalid PGP packets"; as the design's order requires, the attendee status was then not written (`skipped`). pcb's sends use drafts (Task 4), so `send/direct` is not pursued.
-- A Proton organizer's invitation, measured 2026-12-11 (run 3): the upgrade with pcb's rewrapped session key answered 200/1000, the REPLY went out by draft in the internal scheme (end-to-end encrypted) and the draft read `sent`, the attendee status PUT answered 200/1000. The row read back with a `SharedKeyPacket` instead of its `AddressKeyPacket` and `AddressID`, and the account's status 3. The organizer's side (calendar status, number of emails, how the email renders) is awaited from the author.
+- A Proton organizer's invitation, measured 2026-12-11 (run 3): the upgrade with pcb's rewrapped session key answered 200/1000, the REPLY went out by draft in the internal scheme (end-to-end encrypted) and the draft read `sent`, the attendee status PUT answered 200/1000. The row read back with a `SharedKeyPacket` instead of its `AddressKeyPacket` and `AddressID`, and the account's status 3. The organizer's calendar showed the account as accepted, and exactly one email arrived (read by the author). How Proton renders that email is left to the end-to-end check.
 - Not measured: a PGP/MIME recipient (an external organizer with a published key).
 
 ## Method
@@ -50,7 +50,7 @@ Shapes the fake assumes, which this run confirms or corrects:
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | accepted | drafts | clear | skipped (no `AddressKeyPacket`) | 200/1000 | sent | 200/1000 | statuses [3, 3], same key packets and parts | the account accepted |
 | 2 | tentative (same row) | direct | clear | skipped | 400/2060 "Invalid PGP packets" | (n/a) | skipped: reply not sent | unchanged, [3, 3] | unchanged, accepted |
-| 3 | accepted, Proton organizer | drafts | internal | 200/1000 | 200/1000 | sent | 200/1000 | upgraded: shared key packet, no address key packet or address ID; statuses [3]; same parts | awaited from the author |
+| 3 | accepted, Proton organizer | drafts | internal | 200/1000 | 200/1000 | sent | 200/1000 | upgraded: shared key packet, no address key packet or address ID; statuses [3]; same parts | the account accepted; one email |
 
 Delivery of the organizer's invitations was unreliable on this run, which is outside pcb: of two invitations created in Google Calendar, neither was added by Proton within 30 minutes. One was added about 2 minutes after the organizer moved it (Google re-sent it), and the other was still missing 8 hours later, after the same move. E20 had seen every invitation added within a minute. Run 2 therefore answers the row of run 1 again.
 
