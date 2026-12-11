@@ -1504,7 +1504,8 @@ func TestCtlAnswers(t *testing.T) {
 		t.Errorf("SetAnswers beside the GET = %+v, %v", info, err)
 	}
 	// Any other method is refused with 405.
-	if resp, _ := raw(t, s.path, http.MethodPut, "/v2/accounts/"+idA+"/answers", strings.NewReader(`{}`)); resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("PUT: HTTP %d, want 405", resp.StatusCode)
+	resp, _ := raw(t, s.path, http.MethodPut, "/v2/accounts/"+idA+"/answers", strings.NewReader(`{}`))
+	if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "GET, POST" {
+		t.Errorf("PUT: HTTP %d, Allow %q; want 405 and every method of the path", resp.StatusCode, resp.Header.Get("Allow"))
 	}
 }

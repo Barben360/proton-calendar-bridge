@@ -257,11 +257,26 @@ func record(r *http.Request, o outcome) {
 	}
 }
 
+// methodsOf is the methods the routes of pattern take, in the routes' order
+// (own when none is listed: a route added at run time).
+func methodsOf(pattern, own string) []string {
+	var out []string
+	for _, rt := range routes {
+		if rt.pattern == pattern && !slices.Contains(out, rt.method) {
+			out = append(out, rt.method)
+		}
+	}
+	if len(out) == 0 {
+		return []string{own}
+	}
+	return out
+}
+
 // answer serves r on rt, and records the HTTP status and the exit code it answered.
 func (s *Server) answer(w http.ResponseWriter, r *http.Request, rt route) {
 	command := rt.command
 	if r.Method != rt.method {
-		w.Header().Set("Allow", rt.method)
+		w.Header().Set("Allow", strings.Join(methodsOf(rt.pattern, rt.method), ", "))
 		record(r, transport(w, command, http.StatusMethodNotAllowed, r.Method+" is not allowed on "+r.URL.Path, "use the pcb of the same version as the daemon"))
 		return
 	}

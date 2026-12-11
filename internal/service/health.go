@@ -459,8 +459,8 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 		h.AnswersOn = st.Answers
 	}
 	if log, err := l.answers.Load(); err == nil {
-		h.Answers = pendingAnswers(log)
-	} // else the log cannot be read: its own alert (keyring, key) says so
+		h.Answers = pendingAnswers(log, func(id string) bool { _, ok := l.answerFirst.Load(id); return ok })
+	} // else none: a log that cannot be read raises no alert of its own (pcb account answers fails with the cause)
 	h.Render = l.RenderCounts()
 	if h.Render.KeysErrors == nil {
 		h.Render.KeysErrors = []string{}

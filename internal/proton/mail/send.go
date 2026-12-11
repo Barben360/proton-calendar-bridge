@@ -113,7 +113,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 		case st == StateSent:
 			return Result{Outcome: OutcomeSent, DraftID: draftID}
 		case st == StateGone:
-			return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: errors.New("the reply's draft is gone")}
+			return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: ErrDraftGone}
 		}
 	}
 	if d.attKey == nil {
@@ -158,7 +158,17 @@ func deleteDetached(ctx context.Context, c *api.Client, draftID string) error {
 
 // errUnsent is the cause of a draft that still reads unsent within the
 // grace: the send may yet complete.
-var errUnsent = fmt.Errorf("%w: the reply's draft still reads unsent", ErrAmbiguous)
+var errUnsent = fmt.Errorf("%w: %w", ErrAmbiguous, ErrUnsentYet)
+
+// The causes Resolve (and Send) give for a draft they read back, for a
+// caller to word truthfully: the draft is gone from Proton Mail; it still
+// reads unsent within SendGrace of the send, which may yet complete; it
+// still read unsent once SendGrace had passed, and was deleted.
+var (
+	ErrDraftGone        = errors.New("the reply's draft is gone")
+	ErrUnsentYet        = errors.New("the reply's draft still reads unsent")
+	ErrUnsentAfterGrace = errors.New("the reply's draft still read unsent after the send's grace")
+)
 
 // Resolve reads back the draft of a send called at sendAt whose outcome was
 // lost: sent is Sent, gone NotSent; still a draft before sendAt+SendGrace
@@ -173,7 +183,7 @@ func Resolve(ctx context.Context, c *api.Client, draftID string, sendAt, now tim
 	case st == StateSent:
 		return Result{Outcome: OutcomeSent, DraftID: draftID}
 	case st == StateGone:
-		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: errors.New("the reply's draft is gone")}
+		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: ErrDraftGone}
 	case now.Before(sendAt.Add(SendGrace)):
 		return Result{Outcome: OutcomeUnknown, DraftID: draftID, Cause: errUnsent}
 	}
@@ -181,5 +191,5 @@ func Resolve(ctx context.Context, c *api.Client, draftID string, sendAt, now tim
 		return Result{Outcome: OutcomeUnknown, DraftID: draftID, Cause: err}
 	}
 	return Result{Outcome: OutcomeNotSent, DraftID: draftID,
-		Cause: fmt.Errorf("the reply's draft still read unsent %s after the send", SendGrace)}
+		Cause: fmt.Errorf("%w (%s)", ErrUnsentAfterGrace, SendGrace)}
 }

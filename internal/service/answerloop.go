@@ -166,7 +166,7 @@ func (l *Local) retryAnswer(ctx context.Context, in *store.AnswerIntent, step st
 		entry = l.activity(*in, store.ActivityReplyOutcomeUnknown, detail)
 	}
 	if in.Step != step && in.Step == store.StepSent {
-		entry = l.activity(*in, store.ActivityStatusPending, detail)
+		entry = l.pendingEntry(*in, store.ActivityStatusPending, cause)
 	}
 	err := l.advanceAnswer(ctx, in, entry, func(n *store.AnswerIntent) {
 		if !scheduled {

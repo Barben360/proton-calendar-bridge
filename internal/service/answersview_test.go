@@ -6,13 +6,16 @@ package service_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -67,7 +70,7 @@ func TestAnswersViewFollowsAnAnswerToItsEnd(t *testing.T) {
 		t.Fatalf("pending = %+v, want one not-recorded answer to %s", pending, answerBoss)
 	}
 	wantTexts(t, a.view(t),
-		`Board review: "accepted" sent to `+answerBoss+`; Proton has not recorded it yet (Proton answered HTTP 503, code 0)`,
+		`Board review: "accepted" sent to `+answerBoss+`; pcb could not record it in Proton yet (Proton answered HTTP 503, code 0)`,
 		`Board review: "accepted" sent to `+answerBoss)
 	if v := a.view(t); v.Activity[0].Kind != "status-pending" || v.Activity[1].Kind != "reply-sent" || v.Activity[0].Title != "Board review" ||
 		v.Activity[0].Counterparty != answerBoss || v.From == "" {
@@ -81,7 +84,7 @@ func TestAnswersViewFollowsAnAnswerToItsEnd(t *testing.T) {
 	}
 	wantTexts(t, a.view(t),
 		`Board review: "accepted" recorded in Proton`,
-		`Board review: "accepted" sent to `+answerBoss+`; Proton has not recorded it yet (Proton answered HTTP 503, code 0)`,
+		`Board review: "accepted" sent to `+answerBoss+`; pcb could not record it in Proton yet (Proton answered HTTP 503, code 0)`,
 		`Board review: "accepted" sent to `+answerBoss)
 }
 
@@ -101,7 +104,7 @@ func TestAnswersViewOutcomeUnknown(t *testing.T) {
 	if p := a.pending(t); len(p) != 1 || p[0].Stage != service.StageOutcomeUnknown || p[0].Title != "Board review" || p[0].NoReply {
 		t.Fatalf("pending = %+v, want one outcome-unknown answer", p)
 	}
-	wantTexts(t, a.view(t), `Board review: "accepted" may have been sent to `+answerBoss+` (Proton gave no usable answer)`)
+	wantTexts(t, a.view(t), `Board review: "accepted" may have been sent to `+answerBoss+` (the reply's draft still reads unsent: the send may yet complete)`)
 	hold.Release()
 	await(t, hold.Done(), "the late send")
 	a.after(t, 30*time.Second)
@@ -111,7 +114,7 @@ func TestAnswersViewOutcomeUnknown(t *testing.T) {
 }
 
 // An answer that sends no email never says one was sent, nor does its alert
-// data: only that Proton does not hold the answer yet.
+// data: only that pcb could not record the answer yet.
 func TestAnswersViewNoReplyNeverSaysSent(t *testing.T) {
 	t.Parallel()
 	a := newAnswerRig(t, seedInvitation(nil))
@@ -122,12 +125,12 @@ func TestAnswersViewNoReplyNeverSaysSent(t *testing.T) {
 	if p := a.pending(t); len(p) != 1 || p[0].Stage != service.StageNotRecorded || !p[0].NoReply {
 		t.Fatalf("pending = %+v, want one not-recorded answer with no reply", p)
 	}
-	wantTexts(t, a.view(t), `Board review: Proton has not recorded "accepted" yet (Proton answered HTTP 503, code 0)`)
+	wantTexts(t, a.view(t), `Board review: pcb could not record "accepted" in Proton yet (Proton answered HTTP 503, code 0)`)
 	a.hook(nil, nil)
 	a.after(t, 30*time.Second)
 	wantTexts(t, a.view(t),
 		`Board review: "accepted" recorded in Proton`,
-		`Board review: Proton has not recorded "accepted" yet (Proton answered HTTP 503, code 0)`)
+		`Board review: pcb could not record "accepted" in Proton yet (Proton answered HTTP 503, code 0)`)
 }
 
 // An answer given up says what became of its email, in the activity.
@@ -204,9 +207,13 @@ func TestAnswersViewUnreadableLog(t *testing.T) {
 	}
 }
 
-// What an entry says is true of every kind, written before it held the
-// answer or after, with or without an email; a stranger's words are shown
-// on one line, with nothing that changes the direction of the text.
+// The words of each kind of entry, for every state its fields can be in:
+// an email or none, a status Proton holds, does not hold or that pcb could
+// not check, and an entry written before the answer and the status were kept.
+// A stranger's words are shown on one line, with nothing that changes the
+// direction of the text. That each kind of entry is true of what really
+// happened is shown by the end-to-end tests of this file, which read the
+// words of entries the service wrote.
 func TestActivityText(t *testing.T) {
 	t.Parallel()
 	at := func(kind store.ActivityKind, mod func(*store.ActivityEntry)) store.ActivityEntry {
@@ -218,6 +225,9 @@ func TestActivityText(t *testing.T) {
 	}
 	older := func(e *store.ActivityEntry) { e.Answer, e.Emailed = "", false } // written before both were kept
 	noMail := func(e *store.ActivityEntry) { e.Emailed = false }
+	held := func(h store.StatusHeld) func(*store.ActivityEntry) {
+		return func(e *store.ActivityEntry) { e.Held = h }
+	}
 	detail := func(d string) func(*store.ActivityEntry) { return func(e *store.ActivityEntry) { e.Detail = d } }
 	both := func(fs ...func(*store.ActivityEntry)) func(*store.ActivityEntry) {
 		return func(e *store.ActivityEntry) {
@@ -234,23 +244,38 @@ func TestActivityText(t *testing.T) {
 		{"sent", at(store.ActivityReplySent, nil), `Kickoff: "accepted" sent to bob@partner.org`},
 		{"sent, older", at(store.ActivityReplySent, older), `Kickoff: reply sent to bob@partner.org`},
 		{"not sent", at(store.ActivityReplyNotSent, detail("Proton answered HTTP 500, code 0")), `Kickoff: "accepted" not sent to bob@partner.org (Proton answered HTTP 500, code 0)`},
-		{"not sent, draft left", at(store.ActivityReplyNotSent, detail("pcb could not prepare it; its draft is still in Proton Mail")),
-			`Kickoff: "accepted" not sent to bob@partner.org (pcb could not prepare it; its draft is still in Proton Mail)`},
-		{"not sent, older", at(store.ActivityReplyNotSent, both(older, detail("pcb could not prepare it"))), `Kickoff: reply not sent to bob@partner.org (pcb could not prepare it)`},
-		{"not recorded, no email to send", at(store.ActivityReplyNotSent, both(noMail, detail("pcb could not prepare it"))), `Kickoff: "accepted" was not recorded (pcb could not prepare it)`},
+		{"not sent, draft left", at(store.ActivityReplyNotSent, detail("pcb could not complete it: see its log; its draft is still in Proton Mail")),
+			`Kickoff: "accepted" not sent to bob@partner.org (pcb could not complete it: see its log; its draft is still in Proton Mail)`},
+		{"not sent, older", at(store.ActivityReplyNotSent, both(older, detail("pcb could not complete it: see its log"))), `Kickoff: reply not sent to bob@partner.org (pcb could not complete it: see its log)`},
+		{"not recorded, no email to send", at(store.ActivityReplyNotSent, both(noMail, detail("pcb could not complete it: see its log"))), `Kickoff: "accepted" was not recorded (pcb could not complete it: see its log)`},
 		{"outcome unknown", at(store.ActivityReplyOutcomeUnknown, detail("Proton gave no usable answer")), `Kickoff: "accepted" may have been sent to bob@partner.org (Proton gave no usable answer)`},
-		{"pending, emailed", at(store.ActivityStatusPending, detail("Proton answered HTTP 503, code 0")),
-			`Kickoff: "accepted" sent to bob@partner.org; Proton has not recorded it yet (Proton answered HTTP 503, code 0)`},
-		{"pending, no email", at(store.ActivityStatusPending, both(noMail, detail("Proton gave no usable answer"))), `Kickoff: Proton has not recorded "accepted" yet (Proton gave no usable answer)`},
-		{"pending, older (cannot tell of an email)", at(store.ActivityStatusPending, both(older, detail("Proton gave no usable answer"))), `Kickoff: Proton has not recorded the answer yet (Proton gave no usable answer)`},
+		{"pending, status not recorded, emailed", at(store.ActivityStatusPending, both(held(store.HeldNo), detail("Proton answered HTTP 503, code 0"))),
+			`Kickoff: "accepted" sent to bob@partner.org; pcb could not record it in Proton yet (Proton answered HTTP 503, code 0)`},
+		{"pending, status not recorded, no email", at(store.ActivityStatusPending, both(noMail, held(store.HeldNo), detail("Proton gave no usable answer"))),
+			`Kickoff: pcb could not record "accepted" in Proton yet (Proton gave no usable answer)`},
+		{"pending, status recorded, emailed", at(store.ActivityStatusPending, both(held(store.HeldYes), detail("Proton answered HTTP 503, code 0"))),
+			`Kickoff: "accepted" sent to bob@partner.org and recorded in Proton; its reminders or single dates are not yet (Proton answered HTTP 503, code 0)`},
+		{"pending, status recorded, no email", at(store.ActivityStatusPending, both(noMail, held(store.HeldYes), detail("Proton answered HTTP 503, code 0"))),
+			`Kickoff: "accepted" recorded in Proton; its reminders or single dates are not yet (Proton answered HTTP 503, code 0)`},
+		{"pending, status not known, emailed", at(store.ActivityStatusPending, both(held(store.HeldUnknown), detail("Proton could not be read back to check it"))),
+			`Kickoff: "accepted" sent to bob@partner.org; pcb could not check that Proton holds it (Proton could not be read back to check it)`},
+		{"pending, status not known, no email", at(store.ActivityStatusPending, both(noMail, held(store.HeldUnknown), detail("Proton could not be read back to check it"))),
+			`Kickoff: pcb could not check that Proton holds "accepted" (Proton could not be read back to check it)`},
+		{"pending, older (cannot tell)", at(store.ActivityStatusPending, both(older, detail("Proton gave no usable answer"))), `Kickoff: the answer is not fully recorded yet (Proton gave no usable answer)`},
+		{"pending, answer but no status kept", at(store.ActivityStatusPending, both(held(""), detail("Proton gave no usable answer"))), `Kickoff: the answer is not fully recorded yet (Proton gave no usable answer)`},
 		{"recorded", at(store.ActivityStatusRecorded, nil), `Kickoff: "accepted" recorded in Proton`},
 		{"recorded, reminders refused", at(store.ActivityStatusRecorded, detail("Proton refused the reminders: Proton answered HTTP 422, code 2001")),
 			`Kickoff: "accepted" recorded in Proton; Proton refused the reminders: Proton answered HTTP 422, code 2001`},
 		{"recorded, older", at(store.ActivityStatusRecorded, older), `Kickoff: the answer recorded in Proton`},
-		{"dropped", at(store.ActivityAnswerDropped, detail("the event has ended; the reply had left")), `Kickoff: "accepted" dropped: the event has ended; the reply had left`},
-		{"dropped, no email", at(store.ActivityAnswerDropped, both(noMail, detail("answering invitations was turned off; no reply was sent"))),
+		{"dropped", at(store.ActivityAnswerDropped, both(held(store.HeldNo), detail("the event has ended; the reply had left"))), `Kickoff: "accepted" dropped: the event has ended; the reply had left`},
+		{"dropped, status unknown", at(store.ActivityAnswerDropped, both(held(store.HeldUnknown), detail("the event has ended; the reply had left"))), `Kickoff: "accepted" dropped: the event has ended; the reply had left`},
+		{"dropped, status recorded", at(store.ActivityAnswerDropped, both(held(store.HeldYes), detail("answering invitations was turned off; the reply had left"))),
+			`Kickoff: "accepted" recorded in Proton; anything still waiting was dropped: answering invitations was turned off; the reply had left`},
+		{"dropped, no email", at(store.ActivityAnswerDropped, both(noMail, held(store.HeldNo), detail("answering invitations was turned off; no reply was sent"))),
 			`Kickoff: "accepted" dropped: answering invitations was turned off; no reply was sent`},
 		{"dropped, older", at(store.ActivityAnswerDropped, both(older, detail("the invitation is gone; no reply was sent"))), `Kickoff: the answer dropped: the invitation is gone; no reply was sent`},
+		{"dropped, older entry that kept the answer but not the status", at(store.ActivityAnswerDropped, both(held(""), detail("the invitation is gone; no reply was sent"))),
+			`Kickoff: "accepted" dropped: the invitation is gone; no reply was sent`},
 		{"no counterparty", at(store.ActivityReplySent, func(e *store.ActivityEntry) { e.Counterparty = "" }), `Kickoff: "accepted" sent`},
 		{"no title", at(store.ActivityReplySent, func(e *store.ActivityEntry) { e.Title = "" }), `(no title): "accepted" sent to bob@partner.org`},
 		{"hostile title", at(store.ActivityReplySent, func(e *store.ActivityEntry) { e.Title = "Kick\noff\u202e\x1b[2J\u0085now" }), `Kick off[2J now: "accepted" sent to bob@partner.org`},
@@ -282,6 +307,216 @@ func TestAnswersViewOlderEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantTexts(t, a.view(t),
-		`Old one: Proton has not recorded the answer yet (Proton gave no usable answer)`,
+		`Old one: the answer is not fully recorded yet (Proton gave no usable answer)`,
 		`Old one: reply sent to `+answerBoss)
+}
+
+// reminders is the PUT of an acceptance that changes the reminder too.
+func (a *answerRig) reminders(t *testing.T) []byte {
+	t.Helper()
+	return edit(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"), "TRIGGER:-PT30M", "TRIGGER:-PT10M")
+}
+
+// The status landed and the reminders did not: Proton holds the answer, and
+// the activity says only the rest waits.
+func TestAnswersViewStatusHeldRemindersWaiting(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.hook(nil, failing(http.StatusServiceUnavailable, isPersonal))
+	wantAnswer(t, a.putDAV(t, a.reminders(t)), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+	if st := a.statuses(); len(st) != 1 || st[0] != events.StatusAccepted {
+		t.Fatalf("precondition: statuses %v, want accepted", st)
+	}
+	wantTexts(t, a.view(t),
+		`Board review: "accepted" sent to `+answerBoss+` and recorded in Proton; its reminders or single dates are not yet (Proton answered HTTP 503, code 0)`,
+		`Board review: "accepted" sent to `+answerBoss)
+	if p := a.pending(t); len(p) != 0 {
+		t.Errorf("pending = %+v, want no alert for an answer Proton holds", p)
+	}
+}
+
+// Proton acknowledged the status and the rows could not be read back: pcb
+// does not know, and says so.
+func TestAnswersViewStatusNotKnown(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.hook(nil, a.cutReadBack())
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+	wantTexts(t, a.view(t),
+		`Board review: "accepted" sent to `+answerBoss+`; pcb could not check that Proton holds it (Proton could not be read back to check it)`,
+		`Board review: "accepted" sent to `+answerBoss)
+}
+
+// pcb stopped before the email; the same answer was then given in Proton's
+// web app, so no email is sent; the reminders then fail. The status is held
+// and nothing was emailed.
+func TestAnswersViewAnsweredElsewhereThenRemindersFail(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.killedOn(t, a.reminders(t), false, isUpload)
+	a.elsewhere(t, id, events.StatusAccepted)
+	a.reopen(t)
+	a.hook(nil, failing(http.StatusServiceUnavailable, isPersonal))
+	a.mu.Lock()
+	a.writes = nil
+	a.mu.Unlock()
+	a.wire()
+	a.run(t)
+	a.idle(t)
+	if n := len(a.f.SentMail()); n != 0 {
+		t.Fatalf("%d emails, want none", n)
+	}
+	wantTexts(t, a.view(t), `Board review: "accepted" recorded in Proton; its reminders or single dates are not yet (Proton answered HTTP 503, code 0)`)
+}
+
+// The switch is turned off while only the reminders wait: Proton holds the
+// answer, and the drop does not say otherwise.
+func TestAnswersViewDroppedWhileOnlyRemindersWait(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.hook(nil, failing(http.StatusServiceUnavailable, isPersonal))
+	wantAnswer(t, a.putDAV(t, a.reminders(t)), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+	if err := store.UpdateState(a.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	a.hook(nil, nil)
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	v := a.view(t)
+	if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "accepted" recorded in Proton; anything still waiting was dropped: answering invitations was turned off; the reply had left` {
+		t.Fatalf("activity = %v", texts(v))
+	}
+}
+
+// A send that was called and never left is not sent because its draft is
+// gone, or still read unsent once the grace had passed: the activity says
+// that, not that pcb could not prepare it.
+func TestAnswersViewNotSentAfterTheSendWasCalled(t *testing.T) {
+	t.Parallel()
+	t.Run("the draft is gone", func(t *testing.T) {
+		t.Parallel()
+		a := newAnswerRig(t, seedInvitation(nil))
+		in := a.killedAt(t, false, isSend)
+		c := api.New(a.f.Login(t, a.f.Username), api.Options{BaseURL: a.f.URL})
+		if err := mail.DeleteDraft(t.Context(), c, in.DraftID); err != nil {
+			t.Fatal(err)
+		}
+		a.restart(t)
+		a.idle(t)
+		wantTexts(t, a.view(t), `Board review: "accepted" not sent to `+answerBoss+` (the reply's draft is gone from Proton Mail)`)
+	})
+	t.Run("still unsent after the grace", func(t *testing.T) {
+		t.Parallel()
+		a := newAnswerRig(t, seedInvitation(nil))
+		a.killedAt(t, false, isSend)
+		a.restart(t)
+		a.idle(t)
+		a.after(t, 2*time.Minute)
+		a.after(t, 10*time.Minute)
+		if d := a.after(t, time.Hour); d != 0 {
+			t.Fatalf("waits %v, want nothing left", d)
+		}
+		v := a.view(t)
+		if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "accepted" not sent to `+answerBoss+` (the reply's draft still read unsent 15 minutes after the send)` {
+			t.Fatalf("activity = %v", texts(v))
+		}
+	})
+	t.Run("still unsent within the grace", func(t *testing.T) {
+		t.Parallel()
+		a := newAnswerRig(t, seedInvitation(nil))
+		a.killedAt(t, false, isSend)
+		a.restart(t)
+		a.idle(t)
+		a.after(t, 2*time.Minute)
+		if p := a.pending(t); len(p) != 1 || p[0].Stage != service.StageOutcomeUnknown {
+			t.Fatalf("pending = %+v, want one outcome-unknown", p)
+		}
+	})
+}
+
+// The causes an entry gives are about what failed, never a reason pcb does
+// not have: a cause nothing names says only that pcb could not complete it.
+func TestAnswersViewCausesAreTrue(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if isLookup(req) {
+			return nil, errReset // the lookup of the organizer's keys never gets an answer
+		}
+		return nil, nil
+	})
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusBadGateway, "reply-not-sent")
+	v := a.view(t)
+	wantTexts(t, v, `Board review: "accepted" not sent to `+answerBoss+` (pcb could not complete it: see its log)`)
+}
+
+// An answer going normally raises no alert while its first try runs: the
+// send is held, Health lists nothing, and once it is done nothing is left.
+// A try that returned with its outcome unknown is listed at once.
+func TestHealthAnswersLeavesAFirstTryRunning(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	reached, release := make(chan struct{}), make(chan struct{})
+	a.hook(func(_ *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		close(reached)
+		<-release
+		return send()
+	}, nil)
+	body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- a.putDAV(t, body) }()
+	await(t, reached, "the send")
+	if p := a.pending(t); len(p) != 0 {
+		t.Errorf("pending = %+v while the first try runs, want none", p)
+	}
+	if log := a.answerLog(t); len(log.Intents) != 1 || log.Intents[0].Step != store.StepSending {
+		t.Fatalf("precondition: intents %+v, want one at sending", log.Intents)
+	}
+	close(release)
+	if rec := <-done; rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT = %d", rec.Code)
+	}
+	if p := a.pending(t); len(p) != 0 {
+		t.Errorf("pending = %+v once recorded, want none", p)
+	}
+}
+
+// What a killed process left is listed at once, with no try of its own.
+func TestHealthAnswersListsWhatAKilledProcessLeft(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.killedAt(t, false, isSend)
+	a.restart(t)
+	a.idle(t)
+	if h, err := a.svc.Health(t.Context()); err != nil || len(h.Answers) != 1 || h.Answers[0].Stage != service.StageOutcomeUnknown {
+		t.Fatalf("Health after the kill = %+v, %v; want one outcome-unknown answer", h.Answers, err)
+	}
+}
+
+// AnswersView says whether Proton lets pcb send email as the running Serve
+// last read it (with the settings, every settingsRefresh), and nothing
+// where no Serve runs.
+func TestAnswersViewMailAvailableFromServe(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	if got := a.view(t).MailAvailable; got == nil || !*got {
+		t.Fatalf("MailAvailable = %v while Serve read mail allowed, want true", got)
+	}
+	a.f.DenyMail(true)
+	a.clk.advance(10*time.Minute + time.Second)
+	a.s.next(t, false)
+	if got := a.view(t).MailAvailable; got == nil || *got {
+		t.Errorf("MailAvailable = %v after Serve read mail denied, want false", got)
+	}
+	a.s.cancel() // Serve ends, the service stays open
+	err := <-a.s.done
+	a.s.done <- err
+	if got := a.view(t).MailAvailable; got != nil {
+		t.Errorf("MailAvailable = %v with no Serve running, want nil", *got)
+	}
 }

@@ -72,6 +72,7 @@ type Local struct {
 	// the waiter's ctx. It is taken before a calendar's lock (cals), never
 	// while holding one. It guards answerSettled, answerRate and answerDone.
 	answerMu      chan struct{}
+	answerFirst   sync.Map                        // the IDs of the intents whose first try runs in this process (Health lists none of them)
 	answerSettled chan struct{}                   // closed, and replaced, each time an intent is removed
 	answerRate    answerRate                      // the replies of the last hour
 	answerDone    map[string]*store.ActivityEntry // the intents (by ID) wholly recorded at Proton that answers.sealed still holds, with the entry their removal adds (may be nil)

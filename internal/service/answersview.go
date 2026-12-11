@@ -40,10 +40,15 @@ const (
 
 // pendingAnswers lists the unfinished answers of log that raise an alert,
 // oldest first, one per answer. An answer at "sent" whose row already shows
-// its status has only reminders or exception rows left: no alert.
-func pendingAnswers(log store.AnswerLog) []PendingAnswer {
+// its status has only reminders or exception rows left: no alert. One whose
+// first try is running now (running says so) is not listed: it is going
+// normally, and what a killed process left behind is listed at once.
+func pendingAnswers(log store.AnswerLog, running func(id string) bool) []PendingAnswer {
 	var out []PendingAnswer
 	for _, in := range log.Intents {
+		if running(in.ID) {
+			continue
+		}
 		p := PendingAnswer{Title: in.Title, Counterparty: in.To, NoReply: in.NoReply, Since: in.Created, NextTry: in.NextTry}
 		switch {
 		case in.Step == store.StepSending:
@@ -190,11 +195,23 @@ func ActivityText(e store.ActivityEntry) string {
 	case store.ActivityReplyOutcomeUnknown:
 		text = answer + " may have been sent" + toWho + why
 	case store.ActivityStatusPending:
+		sent := answer + " sent" + toWho
+		known := e.Answer != "" && e.Held != ""
 		switch {
-		case e.Answer != "" && e.Emailed:
-			text = answer + " sent" + toWho + "; Proton has not recorded it yet" + why
+		case !known:
+			text = "the answer is not fully recorded yet" + why
+		case e.Held == store.HeldYes && e.Emailed:
+			text = sent + " and recorded in Proton; its reminders or single dates are not yet" + why
+		case e.Held == store.HeldYes:
+			text = answer + " recorded in Proton; its reminders or single dates are not yet" + why
+		case e.Held == store.HeldUnknown && e.Emailed:
+			text = sent + "; pcb could not check that Proton holds it" + why
+		case e.Held == store.HeldUnknown:
+			text = "pcb could not check that Proton holds " + answer + why
+		case e.Emailed:
+			text = sent + "; pcb could not record it in Proton yet" + why
 		default:
-			text = "Proton has not recorded " + answer + " yet" + why
+			text = "pcb could not record " + answer + " in Proton yet" + why
 		}
 	case store.ActivityStatusRecorded:
 		text = answer + " recorded in Proton"
@@ -203,6 +220,9 @@ func ActivityText(e store.ActivityEntry) string {
 		}
 	case store.ActivityAnswerDropped:
 		text = answer + " dropped"
+		if e.Held == store.HeldYes && e.Answer != "" {
+			text = answer + " recorded in Proton; anything still waiting was dropped"
+		}
 		if d := clean(e.Detail); d != "" {
 			text += ": " + d
 		}

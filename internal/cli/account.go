@@ -244,7 +244,7 @@ func (a *app) newAccountAnswers() *cobra.Command {
 		Short: "Show, or turn on or off, the answers to invitations and their recent activity",
 		Long: "With on or off, turn the answers to invitations on or off: on, the replies the account's calendar apps give " +
 			"are sent by email (needs Proton to allow mail for the account; off by default). With no operand, show the " +
-			"switch, whether Proton lets pcb send email, and the activity of the last 100 answers, newest first (--json: the same).",
+			"switch, whether Proton lets pcb send email, and the last 100 entries of the activity (one answer writes several), newest first (--json: the same).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				return a.setSwitch(cmd, "Answers", args[0], parseAnswers)
