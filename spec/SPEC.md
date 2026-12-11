@@ -1159,9 +1159,10 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   The lock is held across a GET's backoff (a 429's `Retry-After`, up to 60 s
   and at most twice, plus 5xx retries) so that nothing is stored between a
   write's refresh and its plan; a write waiting behind it gives up at its
-  pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), longer than
+  pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), and an answer to
+  an invitation up to 160 s (twice 20, 60, twice 30; §9), longer than
   the listener's 60 s write timeout: PUT and DELETE extend their response's
-  write deadline to 150 s, so a write that landed delivers its answer
+  write deadline to 200 s, so a write that landed delivers its answer
   (M4-R42) [verified: `TestSlowWriteStillDeliversItsAnswer`].
 - Read-your-writes: the written rows are in the cache before the answer, and a
   later feed read of the same row finds the same ETag and changes nothing
@@ -1257,9 +1258,10 @@ writes (PUT, DELETE) since M4.
   on every resource (decision 0024: RFC 3253 §3.8, PROPFIND's properties, hrefs expanded)
   [verified: `internal/caldav/freebusy_test.go`, `internal/caldav/expand_test.go`,
   `internal/ical/freebusy_test.go`]; GET, HEAD, PUT and DELETE on an object's name (below);
-  OPTIONS on any path with `DAV: 1, 3, calendar-access` (never the scheduling
-  classes). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
-  RFC 6638 scheduling [verified: the contract tests listed in E08, "What the bridge
+  OPTIONS on any path with `DAV: 1, 3, calendar-access`, plus
+  `calendar-auto-schedule` on the own URLs of an account whose answers switch is on
+  (Answers to invitations, below). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
+  the rest of RFC 6638 scheduling (inboxes, outboxes) [verified: the contract tests listed in E08, "What the bridge
   does (M3)"], nor 507 paging: a report is answered whole or, past a limit, 507 [source: ruling M3-R23; no test asserts the absence of paging].
 - Thunderbird is the reference client: its requests and failure modes were read from
   its source [verified: E08 source]; the MUST/SHOULD/AVOID list of
@@ -1316,6 +1318,7 @@ writes (PUT, DELETE) since M4.
   | 409 + `<C:no-uid-conflict><D:href>…</D:href>` | the UID lives at another name, or the name holds a genuinely different UID (compared unescaped; the same event at its own name is a 503, never this) |
   | 403 `<D:need-privileges>` | the write gate is closed, decided from good data (write-content on the object for a PUT, unbind on the calendar for a DELETE) |
   | 403 `<pcb:CODE xmlns:pcb="urn:pcb"/><pcb:reason xmlns:pcb="urn:pcb">…</pcb:reason>` | the bridge refuses the change (among others `pcb:personal-part`: the row holds a personal part pcb cannot rewrite yet), or Proton refused it (`pcb:proton-refused`, its code only); the reason is a fixed text of ours, never event content or Proton's text (Thunderbird never shows it, E08 §4.2; it is for curl and logs) |
+  | 502, 504, 429 or 503 + `<pcb:CODE …/>`, with `Retry-After` on the last two | an answer to an invitation that failed (below) |
   | 404 | a DELETE of a name that serves nothing (Thunderbird: success) |
   | 503 + `Retry-After` | anything else: not serving, a pending calendar, an undecided write gate (M4-R39), Proton unavailable or rate limiting (its own `Retry-After` on a 429), a write not confirmed by the read-back, an event whose UID Proton stores in another form than its text, a `clients.json` that cannot be read; never a 4xx for a state that may pass (M3-R22) |
 
@@ -1326,6 +1329,32 @@ writes (PUT, DELETE) since M4.
   `TestWritesAre503WhenTheServiceCannotAnswer`,
   `TestRefusedWritesNeverReachProton`, `TestUnavailableWritesAre503WithRetryAfter`,
   `TestGoWebdavClientWritesAndReadsBack`].
+- Answers to invitations (design `spec/designs/2026-12-09-invitations-design.md` §6.3, §6.4;
+  `internal/service/answers.go`). With the account's answers switch on, a PUT on
+  its own URLs that changes the account's `PARTSTAT` on an invitation runs, one answer of
+  the account at a time, in this order: the upgrade of an auto-added row (its pin moves
+  to the packets pcb sent, `cache.RepinRow`, only from the packets it rewrapped), the REPLY
+  email from the invited address (none when the account's line carries `SCHEDULE-AGENT=CLIENT`), the
+  attendee status, status 0 on the exception rows, the alarms, then the read-back, which
+  decides. Every step is recorded in `answers.sealed` before it is taken; from the first
+  record on the answer runs to its end even if the client hangs up. On a compatibility URL the `PARTSTAT` is ignored.
+
+  | Answer | When |
+  |---|---|
+  | 204 | all of it is done; or the email left and the rest is not recorded (the intent is kept); or an equal answer whose email left is unfinished (nothing is sent) |
+  | 502 `pcb:reply-not-sent` | a failure before the email left, or a definite refusal of it: the draft is deleted, nothing recorded, the intent dropped |
+  | 504 `pcb:reply-outcome-unknown` | the send's outcome is unknown after reading its draft back, or an equal answer is at an earlier step than `sent`: nothing written, the intent kept |
+  | 429 `pcb:too-many-answers` | 20 replies left within the hour (in memory, per account); `Retry-After` until the oldest is an hour old |
+  | 503 `pcb:answer-in-flight` | another answer is still unfinished after the pre-send budget; `Retry-After` until its next try, at least 30 s |
+
+  A client that repeats its PUT sends no second email: the answer is planned again from the cached rows
+  once its turn comes. After a series answer that reset an exception row, the same body again is 412
+  under the old ETag and 403 `pcb:invitation-occurrence` without `If-Match` (it now answers that
+  occurrence) [verified offline: `TestAnswerAcceptedExternal`, `TestAnswerProtonOrganizerUpgrades`,
+  `TestAnswerReplyNotSent`, `TestAnswerOutcomeUnknown504`, `TestAnswerStatusWriteFails204`,
+  `TestAnswerRateLimit`, `TestAnswerEqualInFlightSendsNothing`, `TestAnswerDifferentInFlight503`,
+  `TestAnswerRepeatedWhileRunningSendsOnce`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
+  `TestAnswerSeriesResetsExceptionRows`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when
   its write gate is open (§5.3), read alone when the gate is closed; read always

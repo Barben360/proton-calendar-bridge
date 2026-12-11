@@ -97,8 +97,8 @@ type API interface {
 	// answers: success only when Proton holds what was sent. Errors:
 	// ErrPreconditionFailed (412), *UIDConflictError (409),
 	// ErrNotWritable (403 need-privileges: the gate decided read only;
-	// undecided is ErrGateUndecided, unavailable, ruling M4-R39), *WriteRefusal (403 with its
-	// pcb precondition), ErrNoSuchObject and ErrNoSuchCalendar (404);
+	// undecided is ErrGateUndecided, unavailable, ruling M4-R39), *WriteRefusal (its Status, 403
+	// unless set, with its pcb precondition), ErrNoSuchObject and ErrNoSuchCalendar (404);
 	// ErrWriteNotConfirmed, ErrCalendarPending, ErrWaitingForLogin, ErrNotServing and every
 	// other error are unavailable (503, ProtonRetryAfter says how long
 	// Proton asked to wait).

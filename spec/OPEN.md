@@ -120,7 +120,7 @@ For the final audit (parked minors):
 - The fake's `nullLists` check is case-sensitive while the typed decode is not (errs toward refusal; Task 1).
 - Timing-sensitive tests (closed by the initial-version audit, commit "Make three timing-sensitive tests deterministic"): `TestBeginKeepsRetryAfter` (its window no longer absorbs the call's own duration; the 300 s arithmetic is pinned with a fixed clock) and `TestTimeoutAfterSendIsAmbiguous` (a response-header timeout, so the timeout is after the send by construction) were made deterministic; the keys tests' client timeout was raised for the SRP check under -race. Still open: `TestScopeUnlockRejectsBadServerProof` / `TestScopeUnlockEmptyServerProofFailsClosed` keep a 60 s SRP timeout; widen it if CI ever flakes.
 - The write budget's last check (`sendable`, after the plan) has no test of the budget or a caller hang-up ending between the plan and the send (final re-review N1).
-- `extendDeadline` runs before the CalDAV adapter's calendar lookup, so a cold-key bootstrap with 429 backoff eats into the 40 s margin of the 150 s write deadline; move it right before `PutObject`/`DeleteObject` (final re-review N2).
+- `extendDeadline` runs before the CalDAV adapter's calendar lookup, so a cold-key bootstrap with 429 backoff eats into the 40 s margin of the 200 s write deadline; move it right before `PutObject`/`DeleteObject` (final re-review N2).
 - The `refreshSettings` comment says a gate change changes ETags and tokens, which is untrue between undecided and closed (final re-review N3).
 
 ## Parked by M5

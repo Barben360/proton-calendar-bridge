@@ -7,6 +7,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/auth"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
 // SessionClient exposes the stored session's client so tests can tell a
@@ -249,3 +250,35 @@ var ServeGuarded = serveGuarded
 
 // EnabledAddresses exposes enabledAddresses.
 var EnabledAddresses = enabledAddresses
+
+// AnswersSent makes the account's reply rate count n replies sent at at.
+// Call it while no answer runs.
+func (l *Local) AnswersSent(n int, at time.Time) {
+	for range n {
+		l.answerRate.add(at)
+	}
+}
+
+// HoldAnswers takes the account's answer turn, as a running answer does.
+func (l *Local) HoldAnswers(ctx context.Context) (func(), error) { return l.lockAnswers(ctx) }
+
+// AnswerBackoff exposes answerBackoff.
+func AnswerBackoff(attempt int) time.Duration { return answerBackoff(attempt) }
+
+// OnAnswerWait makes fn run when an answer is about to wait for an
+// unfinished one to settle. Set it while no answer runs.
+func (l *Local) OnAnswerWait(fn func()) { l.answerWaiting = fn }
+
+// SettleAnswer ends the unfinished answer id, as its background steps do.
+func (l *Local) SettleAnswer(ctx context.Context, id string) error {
+	release, err := l.lockAnswers(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return l.removeIntent(ctx, store.AnswerIntent{ID: id}, nil)
+}
+
+// SetAnswerSendBudget sets how long an answer's upgrade and email may take.
+// Set it while no answer runs.
+func (l *Local) SetAnswerSendBudget(d time.Duration) { l.answerSend = d }

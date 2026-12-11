@@ -152,7 +152,13 @@ const (
 // MaxWriteDuration bounds how long PutObject and DeleteObject run once
 // they have the body: the CalDAV adapter keeps the response writable at
 // least that long (ruling M4-R42).
-const MaxWriteDuration = preSendBudget + sendBudget + readBackTimeout
+//
+// An answer to an invitation takes the longest: the PUT's preparation and
+// the answer's own (its turn, the calendar's lock), each within
+// preSendBudget, its upgrade and email within sendBudget, the read of a send
+// cut short or the delete of its draft, then the status write, each within
+// readBackTimeout.
+const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}
@@ -376,7 +382,7 @@ func (c *calLocks) lock(ctx context.Context, calID string, waiting func(string))
 }
 
 // write is one write in progress: the calendar, Serve's account and logger,
-// and the calendar's lock, held until done.
+// and the calendar's lock, held until unlock, which may be called again.
 type write struct {
 	calID, account string
 	typ            calendar.Type // the cached type, for the gate
@@ -432,7 +438,7 @@ func (l *Local) beginWrite(ctx context.Context, calID string) (*write, error) {
 	if err != nil {
 		return nil, l.fail(err)
 	}
-	w.unlock = unlock
+	w.unlock = sync.OnceFunc(unlock)
 	return w, nil
 }
 
@@ -809,6 +815,8 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
 	switch {
+	case p.Answer != nil: // with its alarm changes, if any
+		return PutResult{}, l.executeAnswer(ctx, w, in.UID, p)
 	case len(p.Personal) > 0:
 		return PutResult{}, l.executePersonal(ctx, w, in.UID, p.Personal)
 	case len(p.Ops) == 0:
@@ -901,18 +909,19 @@ func (l *Local) serveLog() *slog.Logger {
 // preparePut is PutObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the refresh, the checks, the plan, and for a create at
 // a name of the client's, its alias. It returns the object's state and the
-// plan; the plan's Ops and Personal are empty when there is nothing to
-// send.
+// plan; the plan's Ops and Personal are empty and its Answer nil when there
+// is nothing to send.
 //
 // A refreshed row whose key packets differ from its pin (changedPackets)
 // refuses a plan that sends parts (403 untrusted-key): refused before
 // storing when the cached plan sends parts; refused after storing when
 // only the fresh plan does (the sync passes store what Proton serves
 // anyway, the pin stays what was first seen). A plan of alarms alone
-// (Personal: PUT …/personal, an invitation's) is exempt: it sends no part
-// and encrypts nothing to the row's session key, so a substituted packet
-// learns nothing from it; Proton itself changes an invitation's packets
-// when the account answers it in Proton's web app (E20, issue #134). The
+// (Personal: PUT …/personal, an invitation's), or of an answer, is exempt:
+// it sends no part and encrypts nothing to the row's session key, so a
+// substituted packet learns nothing from it; Proton itself changes an
+// invitation's packets when the account answers it in Proton's web app
+// (E20, issue #134). The
 // rows are then stored and the plan made again on them, as for any write.
 // Planning may now seal parts to a row's fresh session key, in memory,
 // before the refusal: those parts are discarded, never sent.
@@ -958,7 +967,7 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if len(p.Notes) > 0 {
 		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
 	}
-	if len(p.Ops) == 0 && len(p.Personal) == 0 {
+	if len(p.Ops) == 0 && len(p.Personal) == 0 && p.Answer == nil {
 		return st, p, nil
 	}
 	if err := l.sendable(pre); err != nil {

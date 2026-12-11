@@ -80,15 +80,35 @@ const (
 	// live check L.4 #10, so the update is refused until it passes
 	// (write-I3). A delete is not.
 	RefusePersonalPart = "pcb:personal-part"
+	// The failures of an answer to an invitation (design §6.3, answers.go),
+	// told to the client as a *WriteRefusal with its Status.
+	//
+	// RefuseReplyNotSent (502): the email to the organizer did not leave,
+	// and nothing was recorded.
+	RefuseReplyNotSent = "pcb:reply-not-sent"
+	// RefuseReplyOutcomeUnknown (504): the email may have left; nothing
+	// more is written until pcb knows.
+	RefuseReplyOutcomeUnknown = "pcb:reply-outcome-unknown"
+	// RefuseTooManyAnswers (429): the account sent maxAnswers replies
+	// within the hour. RetryAfter is until the oldest leaves the window.
+	RefuseTooManyAnswers = "pcb:too-many-answers"
+	// RefuseAnswerInFlight (503): another answer is still in flight after
+	// the pre-send budget (override S3 of the phase 2 plan).
+	RefuseAnswerInFlight = "pcb:answer-in-flight"
 )
 
-// WriteRefusal is a write the bridge refuses (CalDAV 403). Code is a pcb
-// precondition name (the Refuse* constants, or "pcb:" + an ical refusal
-// code). Reason is short and fixed: it names rules and properties, never
-// event content, Proton's text or key material.
+// WriteRefusal is a write the bridge refuses (CalDAV 403), or an answer to
+// an invitation that failed (its own Status). Code is a pcb precondition
+// name (the Refuse* constants, or "pcb:" + an ical refusal code). Reason is
+// short and fixed: it names rules and properties, never event content,
+// Proton's text or key material.
 type WriteRefusal struct {
 	Code   string
 	Reason string
+	// Status is the HTTP status CalDAV answers; 0 is 403.
+	Status int
+	// RetryAfter is how long to wait before trying again; 0 says nothing.
+	RetryAfter time.Duration
 }
 
 func (r *WriteRefusal) Error() string { return "write refused (" + r.Code + "): " + r.Reason }

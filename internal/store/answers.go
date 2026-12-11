@@ -31,7 +31,7 @@ const (
 	StepUpgraded AnswerStep = "upgraded" // the auto-added row was upgraded
 	StepDrafted  AnswerStep = "drafted"  // the REPLY draft exists (DraftID)
 	StepSending  AnswerStep = "sending"  // the send call was made (SendAt)
-	StepSent     AnswerStep = "sent"     // the email left; the status write remains
+	StepSent     AnswerStep = "sent"     // the email left, or NoReply: the status write remains
 )
 
 // IntentAttendee is an exception row's attendee whose status is reset.

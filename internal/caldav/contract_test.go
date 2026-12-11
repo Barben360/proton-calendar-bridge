@@ -1543,6 +1543,42 @@ func testWriteRefusalsAre403WithTheirPCBPrecondition(t *testing.T, b urlBase) {
 	}
 }
 
+// An answer to an invitation that failed keeps its pcb precondition and
+// takes the status the service gives it, with Retry-After in whole seconds,
+// rounded up, when the service names a wait. It is logged like any refusal.
+func TestAnswerFailuresCarryTheirStatusAndRetryAfter(t *testing.T) {
+	forBases(t, testAnswerFailuresCarryTheirStatusAndRetryAfter)
+}
+
+func testAnswerFailuresCarryTheirStatusAndRetryAfter(t *testing.T, b urlBase) {
+	t.Parallel()
+	for _, tc := range []struct {
+		refusal    service.WriteRefusal
+		status     int
+		retryAfter string
+	}{
+		{service.WriteRefusal{Code: service.RefuseReplyNotSent, Status: 502}, http.StatusBadGateway, ""},
+		{service.WriteRefusal{Code: service.RefuseReplyOutcomeUnknown, Status: 504}, http.StatusGatewayTimeout, ""},
+		{service.WriteRefusal{Code: service.RefuseTooManyAnswers, Status: 429, RetryAfter: 40*time.Minute + time.Millisecond}, http.StatusTooManyRequests, "2401"},
+		{service.WriteRefusal{Code: service.RefuseAnswerInFlight, Status: 503, RetryAfter: 30 * time.Second}, http.StatusServiceUnavailable, "30"},
+		{service.WriteRefusal{Code: service.RefuseInvitation}, http.StatusForbidden, ""},
+	} {
+		var logs bytes.Buffer
+		s := newStub()
+		tc.refusal.Reason = "why"
+		s.writeErr = svcErr(exitcode.Blocked, &tc.refusal)
+		rec := do(handler(s, caldav.Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))}), http.MethodPut, b.objPath(workID, plainUID), "x", "Content-Type", "text/calendar")
+		wantStatus(t, rec, tc.status)
+		wantBody(t, rec, `<D:error xmlns:D="DAV:"><`+tc.refusal.Code+` xmlns:pcb="urn:pcb"/><pcb:reason xmlns:pcb="urn:pcb">why</pcb:reason></D:error>`)
+		if got := rec.Header().Get("Retry-After"); got != tc.retryAfter {
+			t.Errorf("%s: Retry-After %q, want %q", tc.refusal.Code, got, tc.retryAfter)
+		}
+		if want := "status=" + strconv.Itoa(tc.status) + " code=" + tc.refusal.Code; !strings.Contains(logs.String(), want) {
+			t.Errorf("the log lacks %q:\n%s", want, logs.String())
+		}
+	}
+}
+
 // The adapter's own refusals, before the service: a PUT body that is not
 // text/calendar is 415, over 8 MiB 413, an If-None-Match or an If-Match
 // that names no ETag 412; PUT or DELETE on a
