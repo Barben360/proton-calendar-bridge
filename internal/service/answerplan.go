@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
-	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 )
 
@@ -20,6 +19,8 @@ import (
 const (
 	reasonAnswerValue = "an invitation can only be accepted, declined or answered maybe"
 	reasonNoAccount   = "pcb cannot find the account among this invitation's attendees"
+	reasonKeyless     = "pcb cannot send from the invited address: its key is not unlocked"
+	reasonTwoAnswers  = "the account's addresses on this invitation have different answers: answer with one of them"
 	reasonNoOrganizer = "pcb cannot find this invitation's organizer"
 	reasonOccurrence  = "answering one occurrence is not supported yet: answer the whole series"
 )
@@ -45,13 +46,6 @@ type AnswerWrite struct {
 // AttendeeRef is an attendee of one row: the row's ID, the attendee's.
 type AttendeeRef struct {
 	EventID, AttendeeID string
-}
-
-// statusPartstat is the PARTSTAT the render serves for an attendee status
-// (ical.ApplyRow's).
-var statusPartstat = map[int]string{
-	events.StatusNeedsAction: "NEEDS-ACTION", events.StatusTentative: "TENTATIVE",
-	events.StatusDeclined: "DECLINED", events.StatusAccepted: "ACCEPTED",
 }
 
 // answerOf is the answer a PARTSTAT means (any case): accepted, tentative
@@ -83,42 +77,50 @@ func (r *row) attendees() ([]rowAttendee, error) {
 	return list, nil
 }
 
-// account is the account on one row (design §6.3): its ATTENDEE line as
-// stored, and the row's attendee whose Token is that line's X-PM-TOKEN.
+// account is the account on one row under one of its addresses (design
+// §6.3): that address's ATTENDEE line as stored, and the row's attendee
+// whose Token is the line's X-PM-TOKEN.
 type account struct {
-	line    ical.Property
-	hasLine bool         // an ATTENDEE line of one of the account's addresses
-	att     *rowAttendee // nil: no attendee of the row (with an ID) holds the line's token
+	email string // the address, as the line spells it
+	line  ical.Property
+	att   *rowAttendee // nil: no attendee of the row (with an ID) holds the line's token
 }
 
-// accountOn finds the account on r: the first ATTENDEE line of one of
-// own's addresses whose X-PM-TOKEN an attendee of the row holds; when none
-// does, the first line of one of own's addresses alone (its PARTSTAT is
-// what the render serves).
-func accountOn(r *row, own func(string) bool) (account, error) {
+// accountsOn lists the account on r, once per address of mine r invites, in
+// the order of the stored ATTENDEE lines: the account may be invited on
+// several, each with its own answer. Of two lines of one address the first
+// counts, the one the render keeps (ical.ApplyRow).
+func accountsOn(r *row, mine func(string) bool) ([]account, error) {
 	list, err := r.attendees()
 	if err != nil {
-		return account{}, err
+		return nil, err
 	}
-	var out account
+	var out []account
 	for _, p := range r.stored.Props() {
-		if !strings.EqualFold(p.Name, "ATTENDEE") || !own(calAddress(p.Value)) {
+		email := calAddress(p.Value)
+		if !strings.EqualFold(p.Name, "ATTENDEE") || !mine(email) ||
+			slices.ContainsFunc(out, func(a account) bool { return strings.EqualFold(a.email, email) }) {
 			continue
 		}
-		if !out.hasLine {
-			out.line, out.hasLine = p, true
-		}
-		token, ok := p.Param("X-PM-TOKEN")
-		if !ok || token == "" {
-			continue
-		}
-		for i := range list {
-			if list[i].Token == token && list[i].ID != "" {
-				return account{line: p, hasLine: true, att: &list[i]}, nil
+		acc := account{email: email, line: p}
+		if token, ok := p.Param("X-PM-TOKEN"); ok && token != "" {
+			if i := slices.IndexFunc(list, func(a rowAttendee) bool { return a.Token == token && a.ID != "" }); i >= 0 {
+				acc.att = &list[i]
 			}
 		}
+		out = append(out, acc)
 	}
 	return out, nil
+}
+
+// accountAs is the account on r under its address email, its att nil when r
+// does not invite that address or holds no attendee for it.
+func accountAs(r *row, email string) (account, error) {
+	list, err := accountsOn(r, func(e string) bool { return strings.EqualFold(e, email) })
+	if err != nil || len(list) == 0 {
+		return account{}, err
+	}
+	return list[0], nil
 }
 
 // served is the account's PARTSTAT as the render serves it (ical.ApplyRow):
@@ -126,7 +128,7 @@ func accountOn(r *row, own func(string) bool) (account, error) {
 // NEEDS-ACTION (RFC 5545's default).
 func (a account) served() string {
 	if a.att != nil {
-		if name, ok := statusPartstat[a.att.Status]; ok {
+		if name, ok := ical.Partstat(a.att.Status); ok {
 			return name
 		}
 	}
@@ -162,76 +164,106 @@ func noReply(p ical.Property) bool {
 	return ok && strings.EqualFold(strings.TrimSpace(v), "CLIENT")
 }
 
+// mine reports whether email is an address a client may answer as: one of
+// the account's (Defaults.Own), or one the principal advertises without its
+// key being unlocked (Defaults.Keyless).
+func (pl *planner) mine(email string) bool {
+	return pl.d.Own(email) || pl.keyless(email)
+}
+
+func (pl *planner) keyless(email string) bool {
+	return pl.d.Keyless != nil && pl.d.Keyless(email)
+}
+
 // answer is the answer in in, with Defaults.Answers (design §6.3), read
 // from the client's own ATTENDEE lines (sameButAlarms, which ignores their
-// parameters, found the rest unchanged): the account's line on the body's master (by the stored
-// line's address) holds a PARTSTAT that differs from what the render
-// serves (account.served). ACCEPTED, TENTATIVE or DECLINED are an answer
-// (answerWriteRows; NoReply from the client's line), any other value is
-// refused (RefuseInvitation); equal, there is none. An exception whose
-// PARTSTAT differs both from what its row serves and from the series' new
-// answer is an answer to one occurrence: RefuseInvitationOccurrence. That
-// holds when it equals the series' old answer: nothing would be sent or
+// parameters, found the rest unchanged). Every line of the account on the
+// body's master counts (accountsOn): the one whose PARTSTAT differs from
+// what the render serves (account.served) is the answer, given from that
+// line's address. There is none when no line differs. When several do, they
+// must give the same answer, and the first stored one is taken: one REPLY
+// for one PUT.
+//
+// Refused (RefuseInvitation): a value other than ACCEPTED, TENTATIVE or
+// DECLINED, an address pcb cannot send from (Defaults.Keyless), and two
+// different answers. NoReply is the answering line's.
+//
+// An exception row's line whose PARTSTAT differs both from what its row
+// serves and from the same address's new answer on the series is an answer
+// to one occurrence: RefuseInvitationOccurrence. That holds when it equals
+// the series' old answer, or another address's: nothing would be sent or
 // recorded for it, so it is never accepted in silence.
 func (pl *planner) answer(master *row, exceptions map[int64]*row, in ical.Incoming) (*AnswerWrite, error) {
-	var out *AnswerWrite
-	series := "" // the series' new answer, "" when the body gives none
+	var from account
+	var line ical.Property
+	var answer mail.Answer
+	series := map[string]string{} // the series' new PARTSTAT, by lower-case address
 	if master != nil {
-		acc, err := accountOn(master, pl.d.Own)
+		list, err := accountsOn(master, pl.mine)
 		if err != nil {
 			return nil, err
 		}
-		if line, ok := attendeeLine(in.Master.Comp, calAddress(acc.line.Value)); acc.hasLine && ok {
-			if ps := partstatOf(line); ps != acc.served() {
-				answer, ok := answerOf(ps)
-				if !ok {
-					return nil, refused(RefuseInvitation, reasonAnswerValue)
-				}
-				a, err := answerWriteRows(master, exceptions, answer, pl.d.Own)
-				if err != nil {
-					return nil, err
-				}
-				a.NoReply = noReply(line)
-				out, series = &a, ps
+		for _, acc := range list {
+			l, ok := attendeeLine(in.Master.Comp, acc.email)
+			if !ok || partstatOf(l) == acc.served() {
+				continue
 			}
+			a, ok := answerOf(partstatOf(l))
+			switch {
+			case !ok:
+				return nil, refused(RefuseInvitation, reasonAnswerValue)
+			case pl.keyless(acc.email):
+				return nil, refused(RefuseInvitation, reasonKeyless)
+			case answer == "":
+				from, line, answer = acc, l, a
+			case answer != a:
+				return nil, refused(RefuseInvitation, reasonTwoAnswers)
+			}
+			series[strings.ToLower(acc.email)] = partstatOf(l)
 		}
 	}
 	for _, rid := range sortedKeys(exceptions) {
-		acc, err := accountOn(exceptions[rid], pl.d.Own)
+		list, err := accountsOn(exceptions[rid], pl.mine)
 		if err != nil {
 			return nil, err
 		}
-		line, ok := attendeeLine(in.Exceptions[rid].Comp, calAddress(acc.line.Value))
-		if !acc.hasLine || !ok {
-			continue
-		}
-		if ps := partstatOf(line); ps != acc.served() && ps != series {
-			return nil, refused(RefuseInvitationOccurrence, reasonOccurrence)
+		for _, acc := range list {
+			l, ok := attendeeLine(in.Exceptions[rid].Comp, acc.email)
+			if !ok {
+				continue
+			}
+			if ps := partstatOf(l); ps != acc.served() && ps != series[strings.ToLower(acc.email)] {
+				return nil, refused(RefuseInvitationOccurrence, reasonOccurrence)
+			}
 		}
 	}
-	return out, nil
+	if answer == "" {
+		return nil, nil
+	}
+	out, err := answerWriteRows(master, exceptions, answer, from.email)
+	if err != nil {
+		return nil, err
+	}
+	out.NoReply = noReply(line)
+	return &out, nil
 }
 
 // occurrenceAnswer reports whether c, a new exception of master in the
-// body (no row holds it), is one occurrence's answer: the account's
-// PARTSTAT on it differs from the body's master's (body), and it is its
-// occurrence otherwise: at its RECURRENCE-ID, an occurrence of master's
-// rule, of the same length, and equal to master but for its times, its
-// recurrence and what sameButAlarms ignores.
+// body (no row holds it), is one occurrence's answer: the PARTSTAT of one
+// of the account's lines on it differs from that line's on the body's
+// master (body), and it is its occurrence otherwise: at its RECURRENCE-ID,
+// an occurrence of master's rule, of the same length, and equal to master
+// but for its times, its recurrence and what sameButAlarms ignores.
 func (pl *planner) occurrenceAnswer(master *row, body, c ical.Component) (bool, error) {
-	acc, err := accountOn(master, pl.d.Own)
-	if err != nil || !acc.hasLine {
+	list, err := accountsOn(master, pl.mine)
+	if err != nil {
 		return false, err
 	}
-	email := calAddress(acc.line.Value)
-	line, ok := attendeeLine(c, email)
-	if !ok {
-		return false, nil
-	}
-	if m, ok := attendeeLine(body, email); ok && partstatOf(m) == partstatOf(line) {
-		return false, nil
-	}
-	if !atItsOccurrence(master.stored, c) {
+	if !slices.ContainsFunc(list, func(acc account) bool {
+		l, ok := attendeeLine(c, acc.email)
+		m, has := attendeeLine(body, acc.email)
+		return ok && (!has || partstatOf(m) != partstatOf(l))
+	}) || !atItsOccurrence(master.stored, c) {
 		return false, nil
 	}
 	// c with the master's times and recurrence (as sameButAlarms reads the
@@ -257,15 +289,17 @@ func (pl *planner) occurrenceAnswer(master *row, body, c ical.Component) (bool, 
 
 // atItsOccurrence reports whether c, an exception of master, stands where
 // the occurrence it replaces would: it starts at its RECURRENCE-ID, and
-// master's rule has an occurrence then, of c's length. Times that do not
-// expand are not.
+// master's rule has an occurrence then, of c's length. The earlier
+// occurrences still running then (an event longer than its interval) are
+// expanded with it, hence the series' cap. Times that do not expand are
+// not.
 func atItsOccurrence(master, c ical.Component) bool {
 	occ, _, err := ical.Expand(ical.Component{}, []ical.Component{c}, beginning, farFuture, time.UTC, 1)
 	if err != nil || len(occ) != 1 || occ[0].RecurrenceID == nil || !occ[0].Start.Equal(*occ[0].RecurrenceID) {
 		return false
 	}
 	o := occ[0]
-	rule, _, err := ical.Expand(master, nil, o.Start, o.Start.Add(time.Second), time.UTC, 2)
+	rule, _, err := ical.Expand(master, nil, o.Start, o.Start.Add(time.Second), time.UTC, MaxSeriesOccurrences)
 	return err == nil && slices.ContainsFunc(rule, func(m ical.Occurrence) bool { return m.Start.Equal(o.Start) && m.End.Equal(o.End) })
 }
 
@@ -279,14 +313,16 @@ var seriesTiming = map[string]bool{
 // occurrence ends after it.
 var beginning = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// answerWriteFor builds the AnswerWrite of answer from g, someone else's
-// invitation, opened (OpenGroup): the one builder, for a CalDAV PUT
-// (planner.answer), the rows read again (the background steps) and an
-// agent's answer. g goes through checkGroup first. An event that is not an
+// answerWriteFor builds the AnswerWrite of answer, given from the invited
+// address from, from g, someone else's invitation, opened (OpenGroup): the
+// one builder, for a CalDAV PUT (planner.answer), the rows read again (the
+// background steps, from the intent's From) and an agent's answer. The
+// caller names from, since the account may be invited on several addresses;
+// it must be one of own's. g goes through checkGroup first. An event that is not an
 // invitation, or whose master row is gone (a series of exception rows
 // alone: answering one occurrence is not supported), is refused;
 // answerWriteRows' refusals follow.
-func answerWriteFor(g Group, answer mail.Answer, own func(string) bool) (AnswerWrite, error) {
+func answerWriteFor(g Group, answer mail.Answer, from string, own func(string) bool) (AnswerWrite, error) {
 	if own == nil {
 		return AnswerWrite{}, errors.New("answering: the account's addresses are unknown")
 	}
@@ -297,24 +333,27 @@ func answerWriteFor(g Group, answer mail.Answer, own func(string) bool) (AnswerW
 	if !inv {
 		return AnswerWrite{}, refused(RefuseUnsupportedChange, "only an invitation from someone else can be answered")
 	}
+	if !own(from) {
+		return AnswerWrite{}, refused(RefuseInvitation, reasonNoAccount)
+	}
 	master, exceptions := splitRows(rows)
-	return answerWriteRows(master, exceptions, answer, own)
+	return answerWriteRows(master, exceptions, answer, from)
 }
 
 // answerWriteRows is answerWriteFor on rows checkGroup read. The account
-// is found on the master row (accountOn): without its line and attendee,
-// RefuseInvitation (reasonNoAccount); without an ORGANIZER to reply to,
-// RefuseInvitation too. Exceptions lists each exception row the account's
-// attendee is on, in recurrence order. NoReply is left false: it is the
+// is found on the master row under its address from (accountAs): without
+// its line and attendee, RefuseInvitation (reasonNoAccount); without an
+// ORGANIZER to reply to, RefuseInvitation too. Exceptions lists each
+// exception row that address's attendee is on, in recurrence order. NoReply is left false: it is the
 // client's to ask.
-func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer, own func(string) bool) (AnswerWrite, error) {
+func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer, from string) (AnswerWrite, error) {
 	if answer.PartStat() == "" {
 		return AnswerWrite{}, errors.New("answering: an unknown answer")
 	}
 	if master == nil {
 		return AnswerWrite{}, refused(RefuseInvitationOccurrence, reasonOccurrence)
 	}
-	acc, err := accountOn(master, own)
+	acc, err := accountAs(master, from)
 	if err != nil {
 		return AnswerWrite{}, err
 	}
@@ -332,13 +371,13 @@ func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer,
 		title = ical.UnescapeText(p.Value)
 	}
 	out := AnswerWrite{
-		MasterID: master.ID, AttendeeID: acc.att.ID, From: calAddress(acc.line.Value), Organizer: to,
+		MasterID: master.ID, AttendeeID: acc.att.ID, From: acc.email, Organizer: to,
 		Answer: answer, Previous: acc.att.Status, Upgrade: addressKeyPacket(master.meta.AddressKeyPacket),
 		Sequence: seq, Title: title, Event: master.stored.Clone(), Ends: answerEnds(master, exceptions),
 	}
 	for _, rid := range sortedKeys(exceptions) {
 		x := exceptions[rid]
-		xa, err := accountOn(x, own)
+		xa, err := accountAs(x, from)
 		if err != nil {
 			return AnswerWrite{}, err
 		}

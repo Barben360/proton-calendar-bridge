@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	gpa "github.com/ProtonMail/go-proton-api"
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
@@ -144,14 +147,14 @@ func TestAnswerPlansAnswer(t *testing.T) {
 	}
 	t.Run("answerWriteFor builds the same answer", func(t *testing.T) {
 		planned := wantAnswer(t, planAnswer(t, g, cal(externalBody("DECLINED"))))
-		built, err := answerWriteFor(g, mail.AnswerDeclined, ownTest)
+		built, err := answerWriteFor(g, mail.AnswerDeclined, meEmail, ownTest)
 		if err != nil {
 			t.Fatalf("answerWriteFor: %v", err)
 		}
 		if !reflect.DeepEqual(built, planned) {
 			t.Errorf("answerWriteFor =\n%+v\nthe plan's\n%+v", built, planned)
 		}
-		_, err = answerWriteFor(group(t, seed{id: "row-m", parts: masterParts()}), mail.AnswerDeclined, ownTest)
+		_, err = answerWriteFor(group(t, seed{id: "row-m", parts: masterParts()}), mail.AnswerDeclined, meEmail, ownTest)
 		refusedWith(t, err, RefuseUnsupportedChange)
 	})
 	t.Run("an alias invited", func(t *testing.T) {
@@ -499,7 +502,7 @@ func TestAnswerAccountNotFoundRefused(t *testing.T) {
 		parts[ical.Attendees] = frag("UID:"+planUID, stamp, "ATTENDEE;CN=Boss;X-PM-TOKEN=tokboss:mailto:"+organizerEmail,
 			"ATTENDEE;CN=List;X-PM-TOKEN=tokme:mailto:team@external.test")
 		g := group(t, seed{id: "row-m", parts: parts, attendees: externalStatus, foreign: allKinds})
-		_, err := answerWriteFor(g, mail.AnswerAccepted, ownTest)
+		_, err := answerWriteFor(g, mail.AnswerAccepted, meEmail, ownTest)
 		refusedFor(t, err, RefuseInvitation, reason)
 		// Its alarms still change: no answer is asked for.
 		body := append(masterBody(), "ORGANIZER;CN=Boss:mailto:"+organizerEmail, "ATTENDEE;CN=Boss;PARTSTAT=ACCEPTED:mailto:"+organizerEmail,
@@ -523,7 +526,7 @@ func TestAnswerAccountNotFoundRefused(t *testing.T) {
 			if p.Answer != nil {
 				t.Error("a refused plan carries an answer")
 			}
-			_, err = answerWriteFor(g, mail.AnswerAccepted, ownTest)
+			_, err = answerWriteFor(g, mail.AnswerAccepted, meEmail, ownTest)
 			refusedFor(t, err, RefuseInvitation, reason)
 		})
 	}
@@ -574,4 +577,236 @@ func TestInvitationDeleteStillRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two of the account's addresses invited: each has its own line, token and
+// status, and the answer is the line's that changed.
+
+const aliasToken = "ATTENDEE;CN=Alias;X-PM-TOKEN=tokalias:mailto:" + aliasEmail
+
+func aliasLine(partstat string) string {
+	return "ATTENDEE;CN=Alias;PARTSTAT=" + partstat + ":mailto:" + aliasEmail
+}
+
+// twoOn is a row's statuses for meEmail's attendee (id) and aliasEmail's
+// (id-alias).
+func twoOn(id string, me, alias int) string {
+	return fmt.Sprintf(`[{"ID":%q,"Token":"tokme","Status":%d,"Comment":null},{"ID":%q,"Token":"tokalias","Status":%d,"Comment":null}]`,
+		id, me, id+"-alias", alias)
+}
+
+// twice adds the alias's line to the attendees part of parts, after
+// meEmail's or before it.
+func twice(parts map[ical.PartKind]string, aliasFirst bool) map[ical.PartKind]string {
+	me := "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;X-PM-TOKEN=tokme:mailto:" + meEmail
+	lines := []string{me, aliasToken}
+	if aliasFirst {
+		lines = []string{aliasToken, me}
+	}
+	parts[ical.Attendees] = frag(append([]string{"UID:" + planUID, stamp}, lines...)...)
+	return parts
+}
+
+func planErr(t *testing.T, g Group, body string, d Defaults) (WritePlan, error) {
+	t.Helper()
+	in, err := ical.ParseLenient([]byte(body))
+	if err != nil {
+		t.Fatalf("ParseLenient: %v", err)
+	}
+	return Plan(g, in, d)
+}
+
+func TestAnswerFromTheAddressThatChanged(t *testing.T) {
+	// The account's two statuses differ (me tentative, the alias pending),
+	// so that Previous tells the lines apart.
+	for _, aliasFirst := range []bool{false, true} {
+		g := group(t, seed{id: "row-m", parts: twice(invitationParts(), aliasFirst), attendees: twoOn("att", 1, 0), foreign: allKinds})
+		body := func(me, alias string) string {
+			return cal(append(masterBody(), "ORGANIZER;CN=Boss:mailto:"+organizerEmail, me, alias))
+		}
+		for name, c := range map[string]struct {
+			me, alias      string
+			from, attendee string
+			previous       int
+			answer         mail.Answer
+			noReply        bool
+		}{
+			"the alias's line":   {meLine("TENTATIVE"), aliasLine("ACCEPTED"), aliasEmail, "att-alias", 0, mail.AnswerAccepted, false},
+			"the primary's line": {meLine("DECLINED"), aliasLine("NEEDS-ACTION"), meEmail, "att", 1, mail.AnswerDeclined, false},
+			"NoReply is the changed line's": {meLine("TENTATIVE"),
+				"ATTENDEE;CN=Alias;PARTSTAT=ACCEPTED;SCHEDULE-AGENT=CLIENT:mailto:" + aliasEmail, aliasEmail, "att-alias", 0, mail.AnswerAccepted, true},
+			"NoReply of the unchanged line does not count": {
+				"ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;SCHEDULE-AGENT=CLIENT:mailto:" + meEmail,
+				aliasLine("ACCEPTED"), aliasEmail, "att-alias", 0, mail.AnswerAccepted, false},
+		} {
+			t.Run(fmt.Sprintf("%s, alias stored first %v", name, aliasFirst), func(t *testing.T) {
+				a := wantAnswer(t, planAnswer(t, g, body(c.me, c.alias)))
+				if a.From != c.from || a.AttendeeID != c.attendee || a.Previous != c.previous || a.Answer != c.answer || a.NoReply != c.noReply {
+					t.Errorf("From %q, AttendeeID %q, Previous %d, Answer %q, NoReply %v; want %+v", a.From, a.AttendeeID, a.Previous, a.Answer, a.NoReply, c)
+				}
+				// The rows read again, given the address, build the same.
+				built, err := answerWriteFor(g, c.answer, strings.ToUpper(c.from), ownTest)
+				if err != nil {
+					t.Fatalf("answerWriteFor: %v", err)
+				}
+				built.NoReply = c.noReply
+				if !reflect.DeepEqual(built, a) {
+					t.Errorf("answerWriteFor =\n%+v\nthe plan's\n%+v", built, a)
+				}
+			})
+		}
+		t.Run(fmt.Sprintf("both to the same answer, alias stored first %v", aliasFirst), func(t *testing.T) {
+			want := "att"
+			if aliasFirst {
+				want = "att-alias"
+			}
+			if a := wantAnswer(t, planAnswer(t, g, body(meLine("ACCEPTED"), aliasLine("ACCEPTED")))); a.AttendeeID != want || a.Answer != mail.AnswerAccepted {
+				t.Errorf("AttendeeID %q, Answer %q; want the first line's, %q", a.AttendeeID, a.Answer, want)
+			}
+		})
+		for name, c := range map[string]struct{ me, alias, reason string }{
+			"both to different answers":     {meLine("ACCEPTED"), aliasLine("DECLINED"), "the account's addresses on this invitation have different answers: answer with one of them"},
+			"DELEGATED on the alias's line": {meLine("TENTATIVE"), aliasLine("DELEGATED"), "an invitation can only be accepted, declined or answered maybe"},
+			"an answer and a DELEGATED":     {meLine("ACCEPTED"), aliasLine("DELEGATED"), "an invitation can only be accepted, declined or answered maybe"},
+		} {
+			t.Run(fmt.Sprintf("%s, alias stored first %v", name, aliasFirst), func(t *testing.T) {
+				p, err := planErr(t, g, body(c.me, c.alias), answersDefaults(t))
+				refusedFor(t, err, RefuseInvitation, c.reason)
+				if p.Answer != nil {
+					t.Error("a refused plan carries an answer")
+				}
+			})
+		}
+		t.Run(fmt.Sprintf("neither changed, alias stored first %v", aliasFirst), func(t *testing.T) {
+			if p := planAnswer(t, g, body(meLine("TENTATIVE"), aliasLine("NEEDS-ACTION"))); p.Answer != nil {
+				t.Errorf("an answer planned: %+v", *p.Answer)
+			}
+		})
+	}
+}
+
+// The same on one occurrence, whichever address's line changed; and a
+// series answer resets the answering address's attendees.
+func TestAnswerOccurrenceOfTheSecondAddress(t *testing.T) {
+	const reason = "answering one occurrence is not supported yet: answer the whole series"
+	org := "ORGANIZER:mailto:" + organizerEmail
+	series := func(x ...seed) Group {
+		return group(t, append([]seed{{id: "row-m", parts: twice(organised(seriesParts("SEQUENCE:1")), false), attendees: twoOn("att", 0, 0), foreign: allKinds}}, x...)...)
+	}
+	exception := seed{id: "row-x22", rid: rid(22), parts: twice(organised(exceptionParts(22, "SEQUENCE:1")), false), attendees: twoOn("att-x", 0, 0), foreign: allKinds}
+	master := func(me, alias string) []string {
+		return append(seriesBody("SEQUENCE:1"), org, meLine(me), aliasLine(alias))
+	}
+	moved := func(me, alias string) []string {
+		return append(exceptionBody(22, "SEQUENCE:1"), org, meLine(me), aliasLine(alias))
+	}
+	for name, c := range map[string]struct {
+		g    Group
+		body string
+	}{
+		"an existing exception": {series(exception), cal(master("NEEDS-ACTION", "NEEDS-ACTION"), moved("NEEDS-ACTION", "ACCEPTED"))},
+		"an existing exception, the other address answering the series": {series(exception),
+			cal(master("ACCEPTED", "NEEDS-ACTION"), moved("NEEDS-ACTION", "ACCEPTED"))},
+		"a new exception": {series(), cal(master("NEEDS-ACTION", "NEEDS-ACTION"), append(occurrenceBody("NEEDS-ACTION"), aliasLine("ACCEPTED")))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := planErr(t, c.g, c.body, answersDefaults(t))
+			refusedFor(t, err, RefuseInvitationOccurrence, reason)
+		})
+	}
+	a := wantAnswer(t, planAnswer(t, series(exception), cal(master("NEEDS-ACTION", "ACCEPTED"), moved("NEEDS-ACTION", "ACCEPTED"))))
+	if want := []AttendeeRef{{EventID: "row-x22", AttendeeID: "att-x-alias"}}; a.AttendeeID != "att-alias" || !slices.Equal(a.Exceptions, want) {
+		t.Errorf("AttendeeID %q, Exceptions %v; want att-alias, %v", a.AttendeeID, a.Exceptions, want)
+	}
+}
+
+// An address calendar-user-address-set advertises but whose key is not
+// unlocked (Defaults.Keyless): pcb cannot send from it, and says so.
+func TestAnswerFromAKeylessAddressRefused(t *testing.T) {
+	const keyless = "locked@pcb.test"
+	parts := invitationParts()
+	parts[ical.Attendees] = frag("UID:"+planUID, stamp, "ATTENDEE;CN=Me;X-PM-TOKEN=tokme:mailto:"+keyless)
+	g := group(t, seed{id: "row-m", parts: parts, attendees: meStatus, foreign: allKinds})
+	body := func(partstat string) []string {
+		return append(masterBody(), "ORGANIZER;CN=Boss:mailto:"+organizerEmail, "ATTENDEE;CN=Me;PARTSTAT="+partstat+":mailto:"+keyless)
+	}
+	d := answersDefaults(t)
+	d.Keyless = func(email string) bool { return strings.EqualFold(email, keyless) }
+	p, err := planErr(t, g, cal(body("ACCEPTED")), d)
+	refusedFor(t, err, RefuseInvitation, "pcb cannot send from the invited address: its key is not unlocked")
+	if p.Answer != nil {
+		t.Error("a refused plan carries an answer")
+	}
+	// Nothing answered: its alarms still change.
+	p, err = planErr(t, g, cal(alarmTo(t, body("NEEDS-ACTION"), "-PT30M")), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPersonal(t, p, [2]string{"row-m", `[{"Type":1,"Trigger":"-PT30M"}]`})
+	// The login address is the account's (Own) even with no key unlocked.
+	d = answersDefaults(t)
+	d.Keyless = func(email string) bool { return strings.EqualFold(email, meEmail) }
+	_, err = planErr(t, group(t, externalInvitation()), cal(externalBody("ACCEPTED")), d)
+	refusedFor(t, err, RefuseInvitation, "pcb cannot send from the invited address: its key is not unlocked")
+}
+
+func TestKeylessAddresses(t *testing.T) {
+	own := map[string]*crypto.KeyRing{"open@pcb.test": nil}
+	got := keylessAddresses([]gpa.Address{
+		{Email: "Open@pcb.test", Status: gpa.AddressStatusEnabled},
+		{Email: "Locked@pcb.test", Status: gpa.AddressStatusEnabled},
+		{Email: "off@pcb.test", Status: gpa.AddressStatusDisabled},
+	}, own, "Login@pcb.test")
+	for email, want := range map[string]bool{
+		"open@pcb.test": false, "locked@PCB.test": true, "off@pcb.test": false, "login@pcb.test": true, "boss@external.test": false, "": false,
+	} {
+		if got(email) != want {
+			t.Errorf("keyless(%q) = %v, want %v", email, !want, want)
+		}
+	}
+	if keylessAddresses(nil, own, "open@pcb.test")("open@pcb.test") {
+		t.Error("a login address with its key unlocked is keyless")
+	}
+}
+
+// Occurrences longer than their interval overlap: the earlier ones still
+// running do not hide the one answered.
+func TestAnswerOccurrenceOfOverlappingSeries(t *testing.T) {
+	org := "ORGANIZER:mailto:" + organizerEmail
+	long := func(lines []string) []string {
+		return with(t, lines, map[string]string{
+			"DTEND;TZID=Europe/Paris:20261115T110000": "DTEND;TZID=Europe/Paris:20261118T100000", "RRULE:FREQ=WEEKLY;COUNT=10": "RRULE:FREQ=DAILY;COUNT=10"})
+	}
+	parts := organised(seriesParts("SEQUENCE:1"))
+	parts[ical.SharedSigned] = strings.NewReplacer("DTEND;TZID=Europe/Paris:20261115T110000", "DTEND;TZID=Europe/Paris:20261118T100000",
+		"FREQ=WEEKLY", "FREQ=DAILY").Replace(parts[ical.SharedSigned])
+	one := with(t, occurrenceBody("ACCEPTED"), map[string]string{"DTEND;TZID=Europe/Paris:20261122T110000": "DTEND;TZID=Europe/Paris:20261125T100000"})
+	_, err := planErr(t, group(t, seed{id: "row-m", parts: parts, attendees: meStatus, foreign: allKinds}),
+		cal(long(append(seriesBody("SEQUENCE:1"), org, meLine("NEEDS-ACTION"))), one), answersDefaults(t))
+	refusedWith(t, err, RefuseInvitationOccurrence)
+}
+
+// The refusals only a caller other than a PUT can meet.
+func TestAnswerWriteForRefusals(t *testing.T) {
+	t.Run("no ORGANIZER", func(t *testing.T) {
+		// An auto-added row (AddressKeyPacket) is an invitation whatever
+		// its parts say.
+		parts := invitationParts()
+		parts[ical.SharedSigned] = masterParts()[ical.SharedSigned]
+		g := group(t, seed{id: "row-m", parts: parts, attendees: meStatus, foreign: allKinds, invitation: true})
+		_, err := answerWriteFor(g, mail.AnswerAccepted, meEmail, ownTest)
+		refusedFor(t, err, RefuseInvitation, "pcb cannot find this invitation's organizer")
+	})
+	t.Run("no master row", func(t *testing.T) {
+		_, err := answerWriteFor(group(t, seriesInvitation(0, map[int]int{22: 0})[1:]...), mail.AnswerAccepted, meEmail, ownTest)
+		refusedFor(t, err, RefuseInvitationOccurrence, "answering one occurrence is not supported yet: answer the whole series")
+	})
+	t.Run("an address not invited", func(t *testing.T) {
+		_, err := answerWriteFor(group(t, externalInvitation()), mail.AnswerAccepted, aliasEmail, ownTest)
+		refusedFor(t, err, RefuseInvitation, "pcb cannot find the account among this invitation's attendees")
+	})
+	t.Run("another attendee's address", func(t *testing.T) {
+		_, err := answerWriteFor(group(t, externalInvitation()), mail.AnswerAccepted, organizerEmail, ownTest)
+		refusedFor(t, err, RefuseInvitation, "pcb cannot find the account among this invitation's attendees")
+	})
 }

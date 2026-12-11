@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1178,6 +1179,38 @@ func TestCalDAVAlarmOnAnUpgradedProtonInvitation(t *testing.T) {
 	}
 }
 
+// calendar-user-address-set advertises every enabled address, so a client
+// may answer as one whose key pcb has not unlocked: refused with the
+// reason, never a 204 that sends nothing.
+func TestAnswerFromAnAdvertisedKeylessAddressIsRefused(t *testing.T) {
+	t.Parallel()
+	const uid, keyless = "inv-9c1d@example.org", "locked@proton.local"
+	var cal string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		f.AddKeylessAddress(f.Username, keyless)
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600,
+			Card: card(uid, "Planning", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tm:mailto:"+keyless)})
+	})
+	if list, err := r.svc.Addresses(t.Context()); err != nil || !slices.Contains(list, keyless) {
+		t.Fatalf("precondition: Addresses = %v, %v; want %s advertised", list, err, keyless)
+	}
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	served := r.body(t, objPath(cal, uid))
+	accepted := strings.Replace(served, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED", 1)
+	if accepted == served {
+		t.Fatalf("precondition: no PARTSTAT served:\n%s", served)
+	}
+	res := r.put(account.objPath(cal, uid), accepted)
+	wantStatus(t, res, http.StatusForbidden)
+	if b := res.Body.String(); !strings.Contains(b, "<pcb:invitation ") || !strings.Contains(b, "pcb cannot send from the invited address") {
+		t.Errorf("body %s, want pcb:invitation for the address", b)
+	}
+}
+
 // Ruling S4: with the answers switch on, the account's PARTSTAT on an
 // invitation counts only on the account's own URLs; on the compatibility
 // ones it is ignored, as in phase 1. DELEGATED, which is no answer, tells
@@ -1202,6 +1235,9 @@ func TestInvitationPartstatCountsOnAccountURLsOnly(t *testing.T) {
 	wantStatus(t, r.put(compat.objPath(cal, uid), delegated), http.StatusNoContent)
 	res := r.put(account.objPath(cal, uid), delegated)
 	wantStatus(t, res, http.StatusForbidden)
+	if b := res.Body.String(); !strings.Contains(b, "<pcb:invitation ") || !strings.Contains(b, "accepted, declined or answered maybe") {
+		t.Errorf("body %s, want pcb:invitation for the answer's value", b)
+	}
 	if calls := r.f.SyncCalls(); len(calls) != 0 {
 		t.Errorf("sync calls %+v, want none", calls)
 	}

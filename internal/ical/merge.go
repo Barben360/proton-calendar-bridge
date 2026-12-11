@@ -258,6 +258,13 @@ func ApplyNotifications(ev *Component, notifications, defaults json.RawMessage, 
 	return dropped, nil
 }
 
+// Partstat is the PARTSTAT the render serves for a row's attendee status
+// (ApplyRow); ok is false for a status Proton does not define.
+func Partstat(status int) (name string, ok bool) {
+	name, ok = partstat[status]
+	return name, ok
+}
+
 var partstat = map[int]string{0: "NEEDS-ACTION", 1: "TENTATIVE", 2: "DECLINED", 3: "ACCEPTED"}
 
 // ApplyRow renders the row-level data into the VEVENT: Color replaces any
@@ -325,7 +332,7 @@ func joinStatus(params string, statuses map[string]int) string {
 		return params
 	}
 	if st, ok := statuses[token]; ok {
-		if name, ok := partstat[st]; ok {
+		if name, ok := Partstat(st); ok {
 			set := false
 			for i, p := range kept {
 				if k, _, ok := strings.Cut(p, "="); ok && strings.EqualFold(k, "PARTSTAT") {

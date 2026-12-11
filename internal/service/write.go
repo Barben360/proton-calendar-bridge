@@ -1018,9 +1018,11 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 		return objectState{}, planned{}, err
 	}
 	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
-	answers := l.answersOn()
+	answers, keyless := l.answersOn(), l.keylessAddresses()
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		return Plan(g, in, writeDefaults(pre, a, l.o.Now(), own, answers))
+		d := writeDefaults(pre, a, l.o.Now(), own, answers)
+		d.Keyless = keyless
+		return Plan(g, in, d)
 	})
 	if err != nil {
 		return objectState{}, planned{}, err

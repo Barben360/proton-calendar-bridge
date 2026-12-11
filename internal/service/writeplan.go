@@ -200,6 +200,12 @@ type Defaults struct {
 	// request came on its per-account URL (writeDefaults, ruling S4); off,
 	// that PARTSTAT is ignored as in phase 1.
 	Answers bool
+	// Keyless reports whether an email is an address of the account pcb
+	// cannot send from: its key is not unlocked, though clients may be told
+	// it is the account's (Local.keylessAddresses). An answer from one is
+	// refused, never ignored. Read with Answers only; nil: none. It never
+	// tells an invitation, as Own does.
+	Keyless func(email string) bool
 }
 
 func (d Defaults) notifications(allDay bool) []ical.Notification {
