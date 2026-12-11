@@ -25,6 +25,7 @@ type stubAccount struct {
 	caldavOff   bool
 	mcpOff      bool
 	mcpReadOnly bool
+	answers     bool
 }
 
 // stubHub is a cli.Hub over stub services, one per account, choosing among
@@ -74,7 +75,7 @@ func (h *stubHub) info(a *stubAccount) service.AccountInfo {
 		address = st.Address
 	}
 	info := service.AccountInfo{ID: a.id, Address: address, Phase: st.Phase, Pending: a.pending, CalDAV: !a.caldavOff, MCP: !a.mcpOff,
-		MCPMode: service.MCPReadWrite}
+		Answers: a.answers, MCPMode: service.MCPReadWrite}
 	switch {
 	case a.mcpOff:
 		info.MCPMode = service.MCPOff
@@ -225,6 +226,18 @@ func (h *stubHub) SetCalDAV(_ context.Context, sel string, on bool) (service.Acc
 	return h.info(a), nil
 }
 
+func (h *stubHub) SetAnswers(_ context.Context, sel string, on bool) (service.AccountInfo, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return service.AccountInfo{}, err
+	}
+	h.record("answers " + a.id + " " + map[bool]string{true: "on", false: "off"}[on])
+	h.mu.Lock()
+	a.answers = on
+	h.mu.Unlock()
+	return h.info(a), nil
+}
+
 func (h *stubHub) SetMCP(_ context.Context, sel string, mode service.MCPMode) (service.AccountInfo, error) {
 	a, err := h.pick(sel)
 	if err != nil {
@@ -316,3 +329,6 @@ func (h *stubHub) Serve(ctx context.Context, o service.HubServeOptions) error {
 	}
 	return a.api.Serve(ctx, so)
 }
+
+// AnswersOn is off: the stub holds no switch.
+func (h *stubHub) AnswersOn(string) bool { return false }

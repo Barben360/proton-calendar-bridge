@@ -452,7 +452,7 @@ func (h *Hub) runLoop(ctx context.Context, sv *hubServe, a *hubAccount, run *acc
 	var err error
 	logged := ""
 	for {
-		err = serveGuarded(sv.log.With("account", a.id), func() error { return a.local.Serve(ctx, opts) })
+		err = serveGuarded(sv.log.With("account", a.id), "the account's sync loop", func() error { return a.local.Serve(ctx, opts) })
 		if ctx.Err() != nil || !errors.Is(err, ErrSyncRunning) {
 			break
 		}
@@ -495,25 +495,26 @@ func (h *Hub) runLoop(ctx context.Context, sv *hubServe, a *hubAccount, run *acc
 	close(run.done)
 }
 
-// serveGuarded runs serve and turns a panic in it (or in the OnState and
-// OnPass callbacks it calls) into a Blocked error, so one account's bug
-// parks that account and no other. The panic value and the stack go to the
+// serveGuarded runs serve, which what names, and turns a panic in it (or in
+// the OnState and OnPass callbacks it calls) into a Blocked error, so one
+// account's bug parks that account and no other, and one unfinished
+// answer's holds up that answer alone. The panic value and the stack go to the
 // log, and a crash report keeps the stack, never the value's text
 // (report.RecordRecovered): the error, which the park shows to clients, names
 // an internal error.
-func serveGuarded(log *slog.Logger, serve func() error) (err error) {
+func serveGuarded(log *slog.Logger, what string, serve func() error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			stack := debug.Stack()
 			typ, msg := report.PanicSummary(r)
-			log.Error("the account's sync loop panicked", "panic_type", typ, "panic", msg, "stack", string(stack))
+			log.Error(what+" panicked", "panic_type", typ, "panic", msg, "stack", string(stack))
 			// Recovered, it never reaches the crash file; a panic of the
 			// reporting must not escape this recovery.
 			func() {
 				defer func() { _ = recover() }()
 				report.RecordRecovered(r, stack)
 			}()
-			err = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("internal error in the account's sync loop"),
+			err = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("internal error in " + what),
 				Hint: "see the log for the stack, report the bug, then restart the account"}
 		}
 	}()

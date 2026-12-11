@@ -122,21 +122,34 @@ func newRig(t *testing.T, fo protontest.Options, seed func(f *protontest.Fake, c
 	if seed != nil {
 		seed(e.f, r.cal)
 	}
-	svc, err := service.NewLocal(service.Options{Dirs: e.dirs, Config: e.cfg, Now: e.clk.Now, Sleep: e.clk.Sleep,
+	r.reopen(t)
+	r.pc = api.New(e.f.Session(t, e.f.Username), api.Options{BaseURL: e.f.URL})
+	return r
+}
+
+// reopen makes the rig's service a new one on the same directories, over
+// the rig's transport.
+func (r *rig) reopen(t *testing.T) {
+	t.Helper()
+	svc, err := service.NewLocal(service.Options{Dirs: r.dirs, Config: r.cfg, Now: r.clk.Now, Sleep: r.clk.Sleep,
 		HTTP: &http.Client{Timeout: 10 * time.Second, Transport: r.tr}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
-	e.svc = svc
-	r.pc = api.New(e.f.Session(t, e.f.Username), api.Options{BaseURL: e.f.URL})
-	return r
+	r.svc = svc
 }
 
 // start logs in and runs Serve until its first pass.
 func (r *rig) start(t *testing.T) *rig {
 	t.Helper()
 	r.signIn(t)
+	return r.run(t)
+}
+
+// run runs Serve on the stored login until its first pass.
+func (r *rig) run(t *testing.T) *rig {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	s := &serving{passes: make(chan service.WatchPass), resume: make(chan struct{}), done: make(chan error, 1), cancel: cancel}
 	log := slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

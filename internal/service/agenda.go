@@ -14,6 +14,7 @@ import (
 	"time"
 
 	gpa "github.com/ProtonMail/go-proton-api"
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
@@ -652,6 +653,36 @@ func (l *Local) ownAddresses() func(string) bool {
 		own[strings.ToLower(st.Address)] = true
 	}
 	return func(email string) bool { return own[strings.ToLower(email)] }
+}
+
+// keylessAddresses reports whether an address is the account's without its
+// key being unlocked, so that pcb cannot send from it: an enabled one, which
+// calendar-user-address-set advertises (Addresses), or the one it logged in
+// with.
+func (l *Local) keylessAddresses() func(string) bool {
+	var login string
+	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
+		login = st.Address
+	}
+	l.r.kmu.RLock()
+	defer l.r.kmu.RUnlock()
+	if l.r.ks == nil {
+		return keylessAddresses(nil, nil, login)
+	}
+	return keylessAddresses(l.r.ks.u.Addresses, l.r.ks.own, login)
+}
+
+// keylessAddresses is Local.keylessAddresses for the addresses addrs, the
+// unlocked keyrings own (by lower-case email) and the login address.
+func keylessAddresses(addrs []gpa.Address, own map[string]*crypto.KeyRing, login string) func(string) bool {
+	out := map[string]bool{}
+	for _, email := range append(enabledAddresses(addrs), login) {
+		email = strings.ToLower(email)
+		if _, unlocked := own[email]; !unlocked && email != "" {
+			out[email] = true
+		}
+	}
+	return func(email string) bool { return out[strings.ToLower(email)] }
 }
 
 // sourced is an occurrence with the component it comes from.

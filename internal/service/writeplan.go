@@ -48,8 +48,15 @@ const (
 	// §6.1, invitedBy: its ORGANIZER is set and is not one of the
 	// account's addresses and it has an ATTENDEE, or a row carries an
 	// AddressKeyPacket, research B.3), and
-	// the change is more than its alarms; or the request deletes it.
+	// the change is more than its alarms (and, with the answers switch on,
+	// the account's own PARTSTAT: design §6.3); or the request deletes it.
 	RefuseInvitation = "pcb:invitation"
+	// RefuseInvitationOccurrence: with the answers switch on, an answer to
+	// one occurrence of a recurring invitation (design §6.3): an exception
+	// row's PARTSTAT changed to something but the series' answer, or a new
+	// exception that is its occurrence but for PARTSTAT. Phase 2 answers
+	// whole series only, as Proton's web app does.
+	RefuseInvitationOccurrence = "pcb:invitation-occurrence"
 	// RefuseUntrustedKey: a row's session key is not proven ours
 	// (cards.ErrUntrustedSessionKey, rulings M4-R14, M4-R19), or a row's
 	// UID column is not the event's (the proof binds to the UID Open read).
@@ -73,15 +80,35 @@ const (
 	// live check L.4 #10, so the update is refused until it passes
 	// (write-I3). A delete is not.
 	RefusePersonalPart = "pcb:personal-part"
+	// The failures of an answer to an invitation (design §6.3, answers.go),
+	// told to the client as a *WriteRefusal with its Status.
+	//
+	// RefuseReplyNotSent (502): the email to the organizer did not leave,
+	// and nothing was recorded.
+	RefuseReplyNotSent = "pcb:reply-not-sent"
+	// RefuseReplyOutcomeUnknown (504): the email may have left; nothing
+	// more is written until pcb knows.
+	RefuseReplyOutcomeUnknown = "pcb:reply-outcome-unknown"
+	// RefuseTooManyAnswers (429): the account sent maxAnswers replies
+	// within the hour. RetryAfter is until the oldest leaves the window.
+	RefuseTooManyAnswers = "pcb:too-many-answers"
+	// RefuseAnswerInFlight (503): another answer is still in flight after
+	// the pre-send budget (override S3 of the phase 2 plan).
+	RefuseAnswerInFlight = "pcb:answer-in-flight"
 )
 
-// WriteRefusal is a write the bridge refuses (CalDAV 403). Code is a pcb
-// precondition name (the Refuse* constants, or "pcb:" + an ical refusal
-// code). Reason is short and fixed: it names rules and properties, never
-// event content, Proton's text or key material.
+// WriteRefusal is a write the bridge refuses (CalDAV 403), or an answer to
+// an invitation that failed (its own Status). Code is a pcb precondition
+// name (the Refuse* constants, or "pcb:" + an ical refusal code). Reason is
+// short and fixed: it names rules and properties, never event content,
+// Proton's text or key material.
 type WriteRefusal struct {
 	Code   string
 	Reason string
+	// Status is the HTTP status CalDAV answers; 0 is 403.
+	Status int
+	// RetryAfter is how long to wait before trying again; 0 says nothing.
+	RetryAfter time.Duration
 }
 
 func (r *WriteRefusal) Error() string { return "write refused (" + r.Code + "): " + r.Reason }
@@ -188,6 +215,17 @@ type Defaults struct {
 	// Own reports whether an email is one of the account's addresses
 	// (Local.ownAddresses); required.
 	Own func(email string) bool
+	// Answers: the account's own PARTSTAT on an invitation is an answer
+	// (design §6.3). Set when the account's answers switch is on and the
+	// request came on its per-account URL (writeDefaults, ruling S4); off,
+	// that PARTSTAT is ignored as in phase 1.
+	Answers bool
+	// Keyless reports whether an email is an address of the account pcb
+	// cannot send from: its key is not unlocked, though clients may be told
+	// it is the account's (Local.keylessAddresses). An answer from one is
+	// refused, never ignored. Read with Answers only; nil: none. It never
+	// tells an invitation, as Own does.
+	Keyless func(email string) bool
 }
 
 func (d Defaults) notifications(allDay bool) []ical.Notification {
@@ -206,12 +244,15 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // Personal is an invitation's alarm changes (design §6.1), one PUT
 // …/personal per row whose alarms change, in the rows' order (master
 // first); when it is set, Ops is empty: an invitation's parts are never
-// sent.
+// sent. Answer is the account's answer to an invitation (design §6.3),
+// beside its alarm changes, if any, which are written as the client sent
+// them; Ops is empty then too.
 type WritePlan struct {
 	Ops      []events.Op
 	Created  bool
 	Notes    []string
 	Personal []PersonalWrite
+	Answer   *AnswerWrite
 }
 
 // PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
@@ -272,14 +313,21 @@ func addressKeyPacket(raw json.RawMessage) bool {
 // when the event is an invitation. A row carrying an AddressKeyPacket is
 // one too, whatever this says (invitationRow; the view has no row).
 func invitedBy(organizer string, attendees bool, own func(string) bool) (string, bool) {
-	email := strings.TrimSpace(organizer)
-	if len(email) >= 7 && strings.EqualFold(email[:7], "mailto:") {
-		email = strings.TrimSpace(email[7:])
-	}
+	email := calAddress(organizer)
 	if email == "" || !attendees || own(email) {
 		return "", false
 	}
 	return email, true
+}
+
+// calAddress is an ORGANIZER's or ATTENDEE's address: its value trimmed,
+// without its mailto: scheme (any case).
+func calAddress(v string) string {
+	email := strings.TrimSpace(v)
+	if len(email) >= 7 && strings.EqualFold(email[:7], "mailto:") {
+		email = strings.TrimSpace(email[7:])
+	}
+	return email
 }
 
 // invitationComp is invitedBy on c, a VEVENT: its ORGANIZER, and its
@@ -315,9 +363,10 @@ func invitationRow(gr *GroupRow, packet json.RawMessage, own func(string) bool) 
 // without meaning a change (design §6.1): Thunderbird stamps DTSTAMP and
 // LAST-MODIFIED and bumps or adds its X-MOZ-* lines (X-MOZ-GENERATION,
 // X-MOZ-LASTACK, X-MOZ-SNOOZE-TIME…). They are ignored on an invitation
-// and never stored. The attendees' parameters are ignored too, the
-// account's own PARTSTAT included while phase 2's switch does not exist
-// (design §6.2): ical.Patch knows an ATTENDEE by its address alone.
+// and never stored. The attendees' parameters are ignored too (ical.Patch
+// knows an ATTENDEE by its address alone); the account's own PARTSTAT is
+// read apart, as an answer, while the answers switch is on (design §6.3,
+// planner.answer), and ignored while it is off (design §6.2).
 var invitationNoise = struct {
 	names  map[string]bool
 	prefix string
@@ -596,12 +645,19 @@ func splitRows(rows []*row) (master *row, exceptions map[int64]*row) {
 // else is refused (RefuseInvitation). Each row whose alarms change gets a
 // PersonalWrite with its new list, as an update computes it (the body's
 // device alarms, then the row's email ones; never null), and the row's
-// colour (rowColor); the plan has no Ops. A body that changes nothing
-// plans nothing.
+// colour (rowColor); the plan has no Ops. With Defaults.Answers, the
+// account's own PARTSTAT is an answer (planner.answer, design §6.3), and a
+// new exception that is its occurrence but for that PARTSTAT is refused
+// RefuseInvitationOccurrence. A body that changes nothing plans nothing.
 func (pl *planner) invitation(master *row, exceptions map[int64]*row, in ical.Incoming) (WritePlan, error) {
 	other := refused(RefuseInvitation, reasonInvitation)
-	if (master == nil) != (in.Master == nil) || len(exceptions) != len(in.Exceptions) {
+	if (master == nil) != (in.Master == nil) {
 		return WritePlan{}, other
+	}
+	for rid := range exceptions {
+		if _, kept := in.Exceptions[rid]; !kept {
+			return WritePlan{}, other
+		}
 	}
 	type pair struct {
 		r  *row
@@ -614,6 +670,15 @@ func (pl *planner) invitation(master *row, exceptions map[int64]*row, in ical.In
 	for _, rid := range sortedKeys(in.Exceptions) {
 		r := exceptions[rid]
 		if r == nil {
+			if pl.d.Answers && master != nil {
+				answer, err := pl.occurrenceAnswer(master, in.Master.Comp, in.Exceptions[rid].Comp)
+				if err != nil {
+					return WritePlan{}, err
+				}
+				if answer {
+					return WritePlan{}, refused(RefuseInvitationOccurrence, reasonOccurrence)
+				}
+			}
 			return WritePlan{}, other
 		}
 		pairs = append(pairs, pair{r, in.Exceptions[rid]})
@@ -634,6 +699,13 @@ func (pl *planner) invitation(master *row, exceptions map[int64]*row, in ical.In
 		if !kept {
 			out.Personal = append(out.Personal, PersonalWrite{EventID: p.r.ID, Notifications: list, Color: rowColor(p.r)})
 		}
+	}
+	if pl.d.Answers {
+		answer, err := pl.answer(master, exceptions, in)
+		if err != nil {
+			return WritePlan{}, err
+		}
+		out.Answer = answer
 	}
 	out.Notes = pl.notes
 	return out, nil

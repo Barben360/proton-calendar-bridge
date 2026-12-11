@@ -110,6 +110,8 @@ type accountPane struct {
 	statusDot          *canvas.Circle
 	signBtn, removeBtn *widget.Button
 	caldav             *toggle
+	answers            *toggle
+	answersHint        *widget.Label
 	mcp                *widget.Select  // off, read-only, read-write (mcpChoices)
 	mcpSilent          bool            // setAccount is selecting: no call
 	agentRow           *fyne.Container // the agent command and the mode's hint, hidden when MCP is off
@@ -169,6 +171,10 @@ func newAccountPane(w *Window) *accountPane {
 	p.removeBtn.Importance = widget.DangerImportance
 	p.caldav = newToggle("CalDAV", p.setCalDAV)
 	p.mcp = widget.NewSelect(mcpLabels(), p.setMCP)
+	p.answers = newToggle("Answer invitations from my calendar apps", p.setAnswers)
+	p.answersHint = wrapped("")
+	p.answersHint.Importance = widget.LowImportance
+	p.answersHint.SizeName = theme.SizeNameCaptionText
 	agentCmd := mono(agentCommand)
 	p.agentCopy = w.copyOf(agentCmd)
 	p.agentHint = wrapped("")
@@ -184,7 +190,7 @@ func newAccountPane(w *Window) *accountPane {
 	p.newPw = widget.NewButtonWithIcon("New password", theme.ViewRefreshIcon(), p.newPassword)
 	p.newPw.Alignment = widget.ButtonAlignLeading
 	p.newPw.Importance = widget.LowImportance
-	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.newPw, p.pw.showBtn, p.pw.copyBtn)
+	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.answers, p.newPw, p.pw.showBtn, p.pw.copyBtn)
 	p.pw.b = p.b
 	p.calendars, p.alertBox = vbox(0), vbox(8)
 	p.progBar, p.progWait = widget.NewProgressBar(), widget.NewProgressBarInfinite()
@@ -201,6 +207,8 @@ func newAccountPane(w *Window) *accountPane {
 		groupRow(adapterKey("CalDAV", "calendar apps"), 0, nil, vcenter(p.caldav)),
 		divided(groupRow(adapterKey("MCP", "AI agents"), 0, nil, vcenter(p.mcp))),
 		p.agentRow,
+		divided(groupRow(key("Answer invitations from my calendar apps"), 0, nil, vcenter(p.answers))),
+		pad(0, 6, 4, 8, p.answersHint),
 	)
 	p.invState = container.NewStack()
 	p.invHint = wrapped("")
@@ -252,6 +260,8 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	p.mcp.SetSelected(mcpLabel(av.MCPMode))
 	p.mcpSilent = false
 	p.showAgentHint(av.MCPMode)
+	p.answers.SetOn(av.Answers)
+	p.answersHint.SetText(answersHint(av))
 	p.url.SetText(av.URL)
 	p.user.SetText(av.Username)
 	p.fp.SetText(av.Fingerprint)
@@ -388,7 +398,26 @@ func (p *accountPane) drawCalendars(av ui.AccountView) {
 	}
 }
 
-func (p *accountPane) setCalDAV(on bool) { p.flip(p.caldav, p.w.act.SetCalDAV, on) }
+func (p *accountPane) setCalDAV(on bool) {
+	p.flip(p.caldav, func(ctx context.Context, id string, on bool) (bool, error) {
+		err := p.w.act.SetCalDAV(ctx, id, on)
+		return on == (err == nil), err
+	}, on)
+}
+
+func (p *accountPane) setAnswers(on bool) { p.flip(p.answers, p.w.act.SetAnswers, on) }
+
+// answersHint says what the answers switch does, or why it cannot be turned
+// on: Proton does not let pcb send email for the account.
+func answersHint(av ui.AccountView) string {
+	if av.MailAvailable != nil && !*av.MailAvailable {
+		if av.Answers {
+			return "Proton no longer lets pcb send email for this account: answers are not sent until it does."
+		}
+		return "Proton does not let pcb send email for this account, so answering invitations stays off."
+	}
+	return "When you accept or decline an invitation in a calendar app, pcb sends your answer by email from your Proton address."
+}
 
 // mcpChoices are the MCP selector's choices, in its order.
 var mcpChoices = []struct {
@@ -470,15 +499,19 @@ func (p *accountPane) setMCP(label string) {
 	})
 }
 
-// flip runs set for the person's tap on the switch sw; a failure puts sw
-// back, unless the pane shows another account by then.
-func (p *accountPane) flip(sw *toggle, set func(ctx context.Context, id string, on bool) error, on bool) {
-	id, prev := p.av.ID, !on
-	p.w.run(p.b, "Working…", func(ctx context.Context) error { return set(ctx, id, on) }, func(err error) {
+// flip runs set for the person's tap on the switch sw. After a failure sw
+// shows the state set returned, unless the pane shows another account by
+// then.
+func (p *accountPane) flip(sw *toggle, set func(ctx context.Context, id string, on bool) (bool, error), on bool) {
+	id, now := p.av.ID, !on
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		now, err = set(ctx, id, on)
+		return err
+	}, func(err error) {
 		if err != nil {
 			p.w.showErr(err)
 			if p.av.ID == id { // the pane may show another account by now
-				sw.SetOn(prev)
+				sw.SetOn(now)
 			}
 		}
 	})

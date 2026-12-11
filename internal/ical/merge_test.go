@@ -459,3 +459,19 @@ func TestDropControlsKeepsNonASCII(t *testing.T) {
 		t.Errorf("SUMMARY = %q", v)
 	}
 }
+
+// Partstat is what ApplyRow serves for a status.
+func TestPartstatIsWhatApplyRowServes(t *testing.T) {
+	for status, want := range map[int]string{0: "NEEDS-ACTION", 1: "TENTATIVE", 2: "DECLINED", 3: "ACCEPTED", 4: ""} {
+		name, ok := Partstat(status)
+		if name != want || ok != (want != "") {
+			t.Errorf("Partstat(%d) = %q, %v; want %q", status, name, ok, want)
+		}
+		ev := Component{Name: "VEVENT", Items: []Item{{Prop: Property{Name: "ATTENDEE", Params: ";X-PM-TOKEN=t", Value: "mailto:a@x.test"}}}}
+		ApplyRow(&ev, "", map[string]int{"t": status})
+		p, _ := ev.Get("ATTENDEE")
+		if served, _ := p.Param("PARTSTAT"); served != name {
+			t.Errorf("status %d: ApplyRow serves %q, Partstat says %q", status, served, name)
+		}
+	}
+}

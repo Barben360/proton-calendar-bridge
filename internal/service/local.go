@@ -66,7 +66,20 @@ type Local struct {
 	o       Options
 	secrets *store.Secrets
 	answers *store.Answers // answers.sealed: the answers in progress and their activity
-	mgr     *gpa.Manager
+
+	// answerMu is held by the one answer to an invitation in progress
+	// (answers.go): a one-slot semaphore, so that waiting for it ends with
+	// the waiter's ctx. It is taken before a calendar's lock (cals), never
+	// while holding one. It guards answerSettled, answerRate and answerDone.
+	answerMu      chan struct{}
+	answerSettled chan struct{}                   // closed, and replaced, each time an intent is removed
+	answerRate    answerRate                      // the replies of the last hour
+	answerDone    map[string]*store.ActivityEntry // the intents (by ID) wholly recorded at Proton that answers.sealed still holds, with the entry their removal adds (may be nil)
+	alarmsMu      sync.Mutex
+	alarmsWaiting map[*waitingAlarms]bool // the alarm changes of the answers that wait (guarded by alarmsMu, a leaf lock)
+	answerAsked   sync.Map                // the intents (by ID) to try now, whatever their next try (askAnswer)
+	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
+	mgr           *gpa.Manager
 
 	clients *access.Store               // CalDAV app passwords, <state>/clients.json, sealed by o.Sealer; survives logout (ruling M3-R17)
 	slog    atomic.Pointer[slog.Logger] // Serve's logger while it runs (log)
@@ -126,18 +139,21 @@ type Local struct {
 
 	// Tests only: a write's pre-send budget when set (preSendBudget
 	// otherwise), and a failure injected at a write's cache steps (fault).
-	preSend      time.Duration
-	agendaBudget int // the agenda's render budget when set (renderBudget otherwise)
-	writeFault   func(stage string) error
-	humanHook    func()                                 // runs once a needs-login mark is decided, before its write
-	keyPassHook  func([]byte)                           // sees a login's key passphrase before it is sealed
-	skipSRP      func(username string) *auth.Pending    // replaces Login's SRP step when set
-	stateTimeout time.Duration                          // bounds humanNeeded's wait for state.lock when set
-	checkHook    func()                                 // runs at each login check of a Serve waiting for a login
-	afterRelogin func()                                 // runs when a relogin returned, before the op runs again
-	wipeHook     func()                                 // runs in Logout just before the wipe
-	serveHook    func()                                 // runs between a ready login check and serveOn
-	pollHook     func(d time.Duration) <-chan time.Time // replaces the login poll's timer
+	preSend       time.Duration
+	answerSend    time.Duration // an answer's send budget when set (sendBudget otherwise)
+	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
+	writeFault    func(stage string) error
+	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one
+	answerTick    func(d time.Duration) <-chan time.Time // replaces answerLoop's timer
+	humanHook     func()                                 // runs once a needs-login mark is decided, before its write
+	keyPassHook   func([]byte)                           // sees a login's key passphrase before it is sealed
+	skipSRP       func(username string) *auth.Pending    // replaces Login's SRP step when set
+	stateTimeout  time.Duration                          // bounds humanNeeded's wait for state.lock when set
+	checkHook     func()                                 // runs at each login check of a Serve waiting for a login
+	afterRelogin  func()                                 // runs when a relogin returned, before the op runs again
+	wipeHook      func()                                 // runs in Logout just before the wipe
+	serveHook     func()                                 // runs between a ready login check and serveOn
+	pollHook      func(d time.Duration) <-chan time.Time // replaces the login poll's timer
 
 	// skipRelogin replaces an unattended relogin's SRP step when set.
 	skipRelogin func(username string) (*auth.Pending, error)
@@ -194,6 +210,12 @@ func NewLocal(o Options) (*Local, error) {
 		mgr:     auth.NewManager(o.Config.Proton.BaseURL, o.Config.Proton.AppVersion),
 		clients: access.NewStore(o.Dirs.State, o.Now),
 		limiter: o.Limiter,
+
+		answerMu:      make(chan struct{}, 1),
+		answerSettled: make(chan struct{}),
+		answerDone:    map[string]*store.ActivityEntry{},
+		answerWake:    make(chan struct{}, 1),
+		alarmsWaiting: map[*waitingAlarms]bool{},
 
 		touching:     map[string]bool{},
 		touchTimeout: defaultTouchTimeout,

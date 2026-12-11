@@ -152,7 +152,13 @@ const (
 // MaxWriteDuration bounds how long PutObject and DeleteObject run once
 // they have the body: the CalDAV adapter keeps the response writable at
 // least that long (ruling M4-R42).
-const MaxWriteDuration = preSendBudget + sendBudget + readBackTimeout
+//
+// An answer to an invitation takes the longest: the PUT's preparation and
+// the answer's own (its turn, the organizer's keys, the calendar's lock, the
+// refresh), each within preSendBudget, its upgrade and email within
+// sendBudget, the read of a send cut short or the delete of its draft, then
+// the status write, each within readBackTimeout.
+const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}
@@ -207,10 +213,15 @@ func humanVerification() error {
 }
 
 // humanVerificationAsked reports whether err is Proton asking for a human
-// verification (422, code 9001).
+// verification (422, code 9001), or joins such an answer with others.
 func humanVerificationAsked(err error) bool {
 	var ae *api.Error
-	return errors.As(err, &ae) && ae.Code == api.CodeHumanVerification
+	if errors.As(err, &ae) && ae.Code == api.CodeHumanVerification {
+		return true
+	}
+	// errors.As stops at the first answer joined.
+	var joined interface{ Unwrap() []error }
+	return errors.As(err, &joined) && slices.ContainsFunc(joined.Unwrap(), humanVerificationAsked)
 }
 
 func notConfirmed() error {
@@ -376,7 +387,7 @@ func (c *calLocks) lock(ctx context.Context, calID string, waiting func(string))
 }
 
 // write is one write in progress: the calendar, Serve's account and logger,
-// and the calendar's lock, held until done.
+// and the calendar's lock, held until unlock, which may be called again.
 type write struct {
 	calID, account string
 	typ            calendar.Type // the cached type, for the gate
@@ -432,7 +443,7 @@ func (l *Local) beginWrite(ctx context.Context, calID string) (*write, error) {
 	if err != nil {
 		return nil, l.fail(err)
 	}
-	w.unlock = unlock
+	w.unlock = sync.OnceFunc(unlock)
 	return w, nil
 }
 
@@ -649,9 +660,31 @@ func changedPackets(pins map[string]cache.Pin, fresh []events.Row) (id, field st
 	return "", ""
 }
 
+// accountURLKey marks a request's context as come on an account's own
+// URLs (WithAccountURL).
+type accountURLKey struct{}
+
+// WithAccountURL marks ctx as a request on an account's own URLs
+// (/dav/<local-id>/, AccountPath); the CalDAV server marks those requests,
+// never the compatibility URLs'. Only a marked PUT answers an invitation
+// (ruling S4): the compatibility URLs choose the account by password, which
+// OPTIONS does not carry, so calendar-auto-schedule is never advertised
+// there and Thunderbird sends its own reply by email.
+func WithAccountURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, accountURLKey{}, true)
+}
+
+// viaAccountURL reports whether ctx is a request WithAccountURL marked.
+func viaAccountURL(ctx context.Context) bool {
+	on, _ := ctx.Value(accountURLKey{}).(bool)
+	return on
+}
+
 // writeDefaults are a plan's calendar inputs: the default notifications,
-// the sealing keys, the write time and the account's addresses.
-func writeDefaults(a *calendar.Access, now time.Time, own func(string) bool) Defaults {
+// the sealing keys, the write time, the account's addresses and whether
+// an invitation's PARTSTAT is an answer: the answers switch (answers) is
+// on and ctx is a request on the account's own URLs (ruling S4).
+func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own func(string) bool, answers bool) Defaults {
 	conv := func(ns []calendar.Notification) []ical.Notification {
 		if ns == nil {
 			return nil
@@ -663,7 +696,7 @@ func writeDefaults(a *calendar.Access, now time.Time, own func(string) bool) Def
 		return out
 	}
 	return Defaults{PartDay: conv(a.Settings.DefaultPartDayNotifications), FullDay: conv(a.Settings.DefaultFullDayNotifications),
-		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own}
+		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers && viaAccountURL(ctx)}
 }
 
 // planned is a plan and what sending it needs.
@@ -707,7 +740,7 @@ func (l *Local) plan(w *write, g cache.Group, fn func(Group, *calendar.Access) (
 
 // etagNow is the object's ETag under the calendar's keys as held now.
 func (l *Local) etagNow(w *write, g cache.Group) (string, error) {
-	ck := l.r.calKeys(w.calID)
+	ck := l.servedKeys(w.calID)
 	if ck == nil {
 		return "", errKeysDropped()
 	}
@@ -787,8 +820,14 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
 	switch {
+	case p.Answer != nil: // with its alarm changes, if any
+		return PutResult{}, l.executeAnswer(ctx, w, in.UID, p)
 	case len(p.Personal) > 0:
-		return PutResult{}, l.executePersonal(ctx, w, in.UID, p.Personal)
+		if err := l.executePersonal(ctx, w, in.UID, p.Personal); err != nil {
+			return PutResult{}, err
+		}
+		l.alarmsReplaced(ctx, calID, in.UID, p.Personal)
+		return PutResult{}, nil
 	case len(p.Ops) == 0:
 		return PutResult{}, nil
 	}
@@ -879,18 +918,19 @@ func (l *Local) serveLog() *slog.Logger {
 // preparePut is PutObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the refresh, the checks, the plan, and for a create at
 // a name of the client's, its alias. It returns the object's state and the
-// plan; the plan's Ops and Personal are empty when there is nothing to
-// send.
+// plan; the plan's Ops and Personal are empty and its Answer nil when there
+// is nothing to send.
 //
 // A refreshed row whose key packets differ from its pin (changedPackets)
 // refuses a plan that sends parts (403 untrusted-key): refused before
 // storing when the cached plan sends parts; refused after storing when
 // only the fresh plan does (the sync passes store what Proton serves
 // anyway, the pin stays what was first seen). A plan of alarms alone
-// (Personal: PUT …/personal, an invitation's) is exempt: it sends no part
-// and encrypts nothing to the row's session key, so a substituted packet
-// learns nothing from it; Proton itself changes an invitation's packets
-// when the account answers it in Proton's web app (E20, issue #134). The
+// (Personal: PUT …/personal, an invitation's), or of an answer, is exempt:
+// it sends no part and encrypts nothing to the row's session key, so a
+// substituted packet learns nothing from it; Proton itself changes an
+// invitation's packets when the account answers it in Proton's web app
+// (E20, issue #134). The
 // rows are then stored and the plan made again on them, as for any write.
 // Planning may now seal parts to a row's fresh session key, in memory,
 // before the refusal: those parts are discarded, never sent.
@@ -936,7 +976,7 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if len(p.Notes) > 0 {
 		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
 	}
-	if len(p.Ops) == 0 && len(p.Personal) == 0 {
+	if len(p.Ops) == 0 && len(p.Personal) == 0 && p.Answer == nil {
 		return st, p, nil
 	}
 	if err := l.sendable(pre); err != nil {
@@ -996,8 +1036,11 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 		return objectState{}, planned{}, err
 	}
 	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
+	answers, keyless := l.answersOn(), l.keylessAddresses()
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		return Plan(g, in, writeDefaults(a, l.o.Now(), own))
+		d := writeDefaults(pre, a, l.o.Now(), own, answers)
+		d.Keyless = keyless
+		return Plan(g, in, d)
 	})
 	if err != nil {
 		return objectState{}, planned{}, err

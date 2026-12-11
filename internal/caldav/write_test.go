@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/caldav"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
 // waitLimit bounds a wait for Serve: past it the test fails, never hangs.
@@ -1174,5 +1176,139 @@ func TestCalDAVAlarmOnAnUpgradedProtonInvitation(t *testing.T) {
 	}
 	if got := r.body(t, href); !strings.Contains(got, "TRIGGER:-PT15M\r\n") {
 		t.Errorf("the GET after the write lacks the reminder:\n%s", got)
+	}
+}
+
+// calendar-user-address-set advertises every enabled address, so a client
+// may answer as one whose key pcb has not unlocked: refused with the
+// reason, never a 204 that sends nothing.
+func TestAnswerFromAnAdvertisedKeylessAddressIsRefused(t *testing.T) {
+	t.Parallel()
+	const uid, keyless = "inv-9c1d@example.org", "locked@proton.local"
+	var cal string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		f.AddKeylessAddress(f.Username, keyless)
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600,
+			Card: card(uid, "Planning", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tm:mailto:"+keyless)})
+	})
+	if list, err := r.svc.Addresses(t.Context()); err != nil || !slices.Contains(list, keyless) {
+		t.Fatalf("precondition: Addresses = %v, %v; want %s advertised", list, err, keyless)
+	}
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	served := r.body(t, objPath(cal, uid))
+	accepted := strings.Replace(served, "PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED", 1)
+	if accepted == served {
+		t.Fatalf("precondition: no PARTSTAT served:\n%s", served)
+	}
+	res := r.put(account.objPath(cal, uid), accepted)
+	wantStatus(t, res, http.StatusForbidden)
+	if b := res.Body.String(); !strings.Contains(b, "<pcb:invitation ") || !strings.Contains(b, "pcb cannot send from the invited address") {
+		t.Errorf("body %s, want pcb:invitation for the address", b)
+	}
+}
+
+// Ruling S4: with the answers switch on, the account's PARTSTAT on an
+// invitation counts only on the account's own URLs; on the compatibility
+// ones it is ignored, as in phase 1. DELEGATED, which is no answer, tells
+// the two apart without sending anything.
+func TestInvitationPartstatCountsOnAccountURLsOnly(t *testing.T) {
+	t.Parallel()
+	const uid = "inv-7f3a@example.org"
+	var cal string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600,
+			Card: card(uid, "Planning", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tm:mailto:pcbfake@proton.local")})
+	})
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	delegated := strings.Replace(r.body(t, objPath(cal, uid)), "PARTSTAT=NEEDS-ACTION", "PARTSTAT=DELEGATED", 1)
+	if !strings.Contains(delegated, "PARTSTAT=DELEGATED") {
+		t.Fatalf("precondition: the account's PARTSTAT is not served:\n%s", delegated)
+	}
+	wantStatus(t, r.put(compat.objPath(cal, uid), delegated), http.StatusNoContent)
+	res := r.put(account.objPath(cal, uid), delegated)
+	wantStatus(t, res, http.StatusForbidden)
+	if b := res.Body.String(); !strings.Contains(b, "<pcb:invitation ") || !strings.Contains(b, "accepted, declined or answered maybe") {
+		t.Errorf("body %s, want pcb:invitation for the answer's value", b)
+	}
+	if calls := r.f.SyncCalls(); len(calls) != 0 {
+		t.Errorf("sync calls %+v, want none", calls)
+	}
+}
+
+// With the answers switch on, the attendees of an event the account
+// organises are served with SCHEDULE-AGENT=CLIENT. Thunderbird PUTs the
+// body back as it read it: the parameter is never stored, so no part of the
+// sync call holds it, and the next GET serves it exactly once per ATTENDEE.
+func TestScheduleAgentEchoNotStored(t *testing.T) {
+	t.Parallel()
+	const uid = "org-7f3a@example.org"
+	var cal string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600, Color: green,
+			Card: card(uid, "Planning", base, "ORGANIZER;CN=Me:mailto:pcbfake@proton.local",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=ta:mailto:a@example.org",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tb:mailto:b@example.org")})
+	})
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	href := objPath(cal, uid)
+	perAttendee := func(body string) {
+		t.Helper()
+		n := 0
+		for _, l := range strings.Split(body, "\r\n") {
+			if strings.HasPrefix(l, "ATTENDEE") {
+				n++
+				if c := strings.Count(l, "SCHEDULE-AGENT=CLIENT"); c != 1 {
+					t.Errorf("the ATTENDEE line %q carries SCHEDULE-AGENT=CLIENT %d times, want once", l, c)
+				}
+			}
+		}
+		if n != 2 {
+			t.Errorf("%d ATTENDEE lines, want 2:\n%s", n, body)
+		}
+	}
+	served := r.body(t, href)
+	perAttendee(served)
+
+	edited := strings.Replace(served, "SUMMARY:Planning", "SUMMARY:Planning v2", 1)
+	wantStatus(t, r.put(href, edited, "If-Match", r.etag(t, href)), http.StatusNoContent)
+	calls := r.f.SyncCalls()
+	if len(calls) != 1 || len(calls[0].Body.Events) != 1 || calls[0].Body.Events[0].Event == nil {
+		t.Fatalf("sync calls %+v, want one update", calls)
+	}
+	ev := calls[0].Body.Events[0].Event
+	if len(ev.AttendeesEventContent) == 0 {
+		t.Fatal("the sync call carries no attendees part: the check below would hold for any write")
+	}
+	// The clear parts can be read here; the encrypted ones (the attendees')
+	// only through what Proton serves back, below.
+	for _, p := range append(append([]protontest.SyncPart{}, ev.SharedEventContent...), ev.CalendarEventContent...) {
+		if strings.Contains(strings.ToUpper(p.Data), "SCHEDULE-AGENT") {
+			t.Errorf("a stored part holds SCHEDULE-AGENT:\n%s", p.Data)
+		}
+	}
+	after := r.body(t, href)
+	if !strings.Contains(after, "SUMMARY:Planning v2") {
+		t.Fatalf("the edit was not served:\n%s", after)
+	}
+	perAttendee(after)
+
+	// Nothing of it was stored: with the switch off, the same object serves
+	// no SCHEDULE-AGENT at all.
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if off := r.body(t, href); strings.Contains(off, "SCHEDULE-AGENT") {
+		t.Errorf("the parameter was stored; served with the switch off:\n%s", off)
 	}
 }

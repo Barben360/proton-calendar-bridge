@@ -1652,3 +1652,123 @@ func TestHubRemoveDeletesAnswers(t *testing.T) {
 		t.Errorf("answers.sealed remains after the account was removed: %v", err)
 	}
 }
+
+// answersState is the account's state.json, raw and decoded.
+func answersState(t *testing.T, e *hubEnv, id string) (string, store.State) {
+	t.Helper()
+	dir := store.AccountDir(e.dirs.State, id)
+	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.LoadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw), st
+}
+
+// Turning the answers switch on needs Proton to allow mail: without it the
+// call is a MustAct with the exact words, and nothing is written.
+func TestSetAnswersOnNeedsMail(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	e.f.DenyMail(true)
+	_, err := h.SetAnswers(t.Context(), userA, true)
+	if exitcode.From(err) != exitcode.MustAct {
+		t.Fatalf("SetAnswers(on) without mail = %v, want exit 10", err)
+	}
+	if got := err.Error(); !strings.Contains(got, "Proton does not let pcb send email for this account") {
+		t.Errorf("message = %q", got)
+	}
+	if got := exitcode.HintOf(err); got != "answering invitations stays off" {
+		t.Errorf("hint = %q", got)
+	}
+	raw, st := answersState(t, e, ra.Account)
+	if strings.Contains(raw, "answers") || st.Answers {
+		t.Errorf("state.json after the refusal: %s", raw)
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || got.Answers {
+		t.Errorf("account after the refusal: %+v, want Answers off", got)
+	}
+}
+
+// A mail settings call that fails without saying "no mail" is Blocked, and
+// nothing is written.
+func TestSetAnswersOnBlockedOnError(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	for range 3 { // a GET is tried three times on a 5xx
+		e.f.FailNext(http.MethodGet, "/mail/v4/settings", http.StatusServiceUnavailable, 0, 0)
+	}
+	_, err := h.SetAnswers(t.Context(), userA, true)
+	if exitcode.From(err) != exitcode.Blocked {
+		t.Fatalf("SetAnswers(on) on a 503 = %v, want exit 20", err)
+	}
+	if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, "answers") || st.Answers {
+		t.Errorf("state.json after the error: %s", raw)
+	}
+}
+
+func TestSetAnswersOnAndOff(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	if got := find(h.Accounts(), ra.Account); got == nil || got.Answers {
+		t.Fatalf("a new account: %+v, want Answers off", got)
+	}
+	info, err := h.SetAnswers(t.Context(), userA, true)
+	if err != nil || !info.Answers || info.ID != ra.Account || !info.CalDAV {
+		t.Fatalf("SetAnswers(on) = %+v, %v", info, err)
+	}
+	if _, st := answersState(t, e, ra.Account); !st.Answers {
+		t.Error("state.json after on: Answers false")
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || !got.Answers {
+		t.Errorf("Accounts after on: %+v", got)
+	}
+	// Off needs no mail: it writes at once.
+	e.f.DenyMail(true)
+	info, err = h.SetAnswers(t.Context(), userA, false)
+	if err != nil || info.Answers {
+		t.Fatalf("SetAnswers(off) = %+v, %v", info, err)
+	}
+	if raw, st := answersState(t, e, ra.Account); st.Answers || strings.Contains(raw, "answers") {
+		t.Errorf("state.json after off: %s", raw)
+	}
+	if _, err := h.SetAnswers(t.Context(), "nobody@x", false); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("SetAnswers of an unknown account = %v, want exit 2", err)
+	}
+}
+
+// A signed-out account cannot turn the switch on (it has no session to ask
+// Proton with); the refusal says to log in and writes nothing.
+func TestSetAnswersSignedOutRefused(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	if _, err := h.SignOut(t.Context(), ra.Account, service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.SetAnswers(t.Context(), userA, true)
+	if exitcode.From(err) != exitcode.MustAct || exitcode.HintOf(err) != "run pcb login" {
+		t.Fatalf("SetAnswers(on) signed out = %v (hint %q), want exit 10, run pcb login", err, exitcode.HintOf(err))
+	}
+	if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, "answers") || st.Answers {
+		t.Errorf("state.json after the refusal: %s", raw)
+	}
+	// Off is still allowed signed out.
+	if info, err := h.SetAnswers(t.Context(), userA, false); err != nil || info.Answers {
+		t.Errorf("SetAnswers(off) signed out = %+v, %v", info, err)
+	}
+}

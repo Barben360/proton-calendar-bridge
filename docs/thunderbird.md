@@ -141,15 +141,15 @@ Thunderbird shows what Proton stored, which can differ from what it sent. The fu
 | `DURATION` | becomes an end time |
 | "monthly on the 2nd Tuesday", "every weekday" | written in Proton's equivalent form |
 | unknown properties (Thunderbird's `X-MOZ-*` and others) | kept, encrypted (not on an invitation: see Invitations below) |
-| changes to an existing attendee's `ROLE`, `CN`, `PARTSTAT` or `RSVP` | ignored, and still answered as saved (204): Proton keeps the attendee's stored line, so a participation status you change in Thunderbird shows its old value again at the next read. Change it in the Proton web app. |
+| changes to an existing attendee's `ROLE`, `CN`, `PARTSTAT` or `RSVP` | ignored, and still answered as saved (204): Proton keeps the attendee's stored line, so a participation status you change in Thunderbird shows its old value again at the next read. Change it in the Proton web app. The one exception is your own answer to an invitation ([below](#answering-invitations-from-thunderbird)). |
 
 ### Writes pcb refuses
 
 Writes are refused (HTTP 403) when pcb cannot store them faithfully or safely:
 
 - **Calendars you may not write:** holidays and subscribed calendars, calendars shared with you view-only or as free/busy, calendars whose key signature does not check out. `pcb calendar list` shows them `read_only`. A calendar shared with you with edit rights is written like your own, except the events another member wrote: those you can delete but not edit (pcb cannot verify their author). An event another member organised with attendees is an invitation (see Invitations below): only your reminders on it change, and deleting it is refused.
-- **Attendees:** adding or removing attendees, or an attendee on a new event. Sending invitations is not supported, and **pcb never notifies attendees** in v1: moving an occurrence of a meeting keeps its attendees but sends them nothing.
-- **Invitations:** any change to an event someone else organises but its reminders (see Invitations below), and deleting it (`pcb:invitation`).
+- **Attendees:** adding or removing attendees, or an attendee on a new event. Sending invitations is not supported, and **pcb never notifies attendees** of your own events in v1: moving an occurrence of a meeting keeps its attendees but sends them nothing.
+- **Invitations:** any change to an event someone else organises but its reminders and, with the answers switch on, your answer (see Invitations below), and deleting it (`pcb:invitation`).
 - **Recurrence rules Proton cannot hold:** hourly or finer, a count above 49, an end after 2037-12-31, `RDATE`, `EXRULE`, "this and all future occurrences" sent as one change, and the other forms in the recurrence section of the [property mapping](../spec/mapping.md).
 - **A series whose start is not one of its own occurrences** (Proton would drop that start, Thunderbird show it): refused when a write creates one or changes the start or rule of an existing one; other edits pass. Put the start on one of the rule's days in that same edit, or delete the series and create it again.
 - **Times:** floating times (no time zone), and time zones Go's database does not know.
@@ -164,10 +164,45 @@ An invitation is an event someone else organises with attendees: its organizer i
 
 - Add, change or remove a reminder in Thunderbird: pcb writes it to Proton on its own (Proton's per-user reminder setting), never touching the organizer's event. This works whatever form the organizer's calendar app gave the event (a duration, a tentative status, a recurrence pcb could not write itself, such as "the second Monday of March every year").
 - On a recurring invitation, a reminder goes on the whole series. A reminder set on one occurrence only is refused (403 `pcb:invitation`): Thunderbird sends it as a new exception, a change to the organizer's event. An occurrence the organizer already changed on its own keeps its own reminder, which you can change.
-- Thunderbird's own lines (its stamps and `X-MOZ-*` properties) and your participation status are ignored, and the save is answered as done (204). Answer an invitation in the Proton web app for now.
-- Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline it in the Proton web app.
+- Thunderbird's own lines (its stamps and `X-MOZ-*` properties) are ignored, and the save is answered as done (204). So is your participation status, unless the account's answers switch is on ([below](#answering-invitations-from-thunderbird)): with it off, answer in the Proton web app.
+- Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline it instead, in Thunderbird with the answers switch on or in the Proton web app.
 - Thunderbird's acknowledgement of a reminder (`X-MOZ-LASTACK`) is not kept on an invitation (storing it would mean writing the organizer's event), so a reminder you dismissed in Thunderbird may show again after the next sync.
 - **When the organizer changes the meeting (moves it, edits it), Proton drops the reminders you set on it**, and Thunderbird shows it without them after the next sync. Set them again after each change. pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132.
+
+### Answering invitations from Thunderbird
+
+With the account's **answers** switch on (`pcb account answers on`, off by default, needs Proton to allow mail), pcb tells Thunderbird that the account takes part in scheduling, so Thunderbird lets you accept, decline or mark an invitation tentative:
+
+- It works only on the account's own URL, `/dav/<local-id>/` (the one `pcb account` shows, and the one to give Thunderbird). pcb advertises scheduling (`calendar-auto-schedule` in the `DAV` header of `OPTIONS`) only there: on the older compatibility URLs the password chooses the account, which `OPTIONS` does not carry, so Thunderbird sees no scheduling and a participation status you change there is ignored as before.
+- On the events you organise, every attendee is served with `SCHEDULE-AGENT=CLIENT` (added when the event is read, never stored), so that Thunderbird does not try to send their invitations itself. Your events and invitations are otherwise served as before.
+- When you answer, pcb sends the organizer one email from the address that was invited, then records your answer in Proton: your other devices and Proton's apps show it. Reminders you changed in the same save are written too.
+- Answering a recurring invitation answers the whole series. Your answer on the occurrences the organizer had changed goes back to "not answered", as in Proton's apps. Answering a single occurrence is refused (403 `pcb:invitation-occurrence`).
+- A calendar app that marks your attendee line `SCHEDULE-AGENT=CLIENT` says it tells the organizer itself: pcb then records the answer and sends no email.
+- Changing your answer sends a new email. Saving the same answer again does not.
+- Turning the switch on or off changes every event's ETag and the calendars' sync tokens: Thunderbird downloads the calendars again, which is expected.
+- Thunderbird reads what a server advertises when it starts and again every 30 minutes: after turning the switch on or off, restart Thunderbird to see it at once, or wait.
+
+When an answer fails, pcb says which part did:
+
+| Answer to the calendar app | What happened | What to do |
+|---|---|---|
+| 502 `pcb:reply-not-sent` | the email did not leave; nothing was recorded | answer again |
+| 504 `pcb:reply-outcome-unknown` | Proton did not say whether the email left; nothing was recorded yet, and pcb never sends it again by itself | nothing: pcb keeps checking. If it finds the email sent, it records your answer; if Proton still has not sent it after 15 minutes, pcb deletes the draft and records nothing: answer again |
+| 429 `pcb:too-many-answers` | the account sent 20 answers within the hour | wait for the time in `Retry-After` |
+| 503 `pcb:answer-in-flight` | an earlier answer to this invitation is not finished, and pcb could not finish it now | wait for the time in `Retry-After` |
+
+When the email left but Proton did not record your answer, the save is answered as done (204), since the organizer has your answer: pcb keeps it as unfinished and logs `an answer could not be recorded yet`.
+
+`pcb serve` finishes such answers by itself, also after a restart: it tries again after 30 seconds, 2 minutes, 10 minutes, then every hour. It gives up, without changing your answer in Proton, when:
+
+- the event has ended, is gone, or no longer invites you;
+- the organizer changed the event since: answer the new version (once the email left, a new time counts only if the organizer's app numbered the change, as most do);
+- you answered differently elsewhere since: that answer stays;
+- you turn the switch off.
+
+If Proton records your answer but refuses the reminders saved with it, pcb does not try them again: its log says `Proton refused an answer's reminders`, and the event keeps the reminders it had.
+
+Reminders you save while an answer is unfinished are the ones kept. Reminders you change in Proton's apps in that time are not seen: the ones saved with the answer replace them.
 
 ### When Thunderbird disables a calendar
 
@@ -182,7 +217,7 @@ Thunderbird remembers a calendar it once saw as read-only and never clears that 
 ### 503 and 412 answers
 
 - **503, Thunderbird tries again later:** Proton is unavailable, rate limiting, or asking for a human verification (`pcb serve` logs it: open the Proton web app from the same network and complete it), or a change cannot be confirmed by reading it back. pcb's cache then holds whatever Proton holds, which Thunderbird sees at its next sync.
-- **412, Thunderbird offers its conflict dialog:** someone changed the same event elsewhere in the meantime.
+- **412, Thunderbird offers its conflict dialog:** someone changed the same event elsewhere in the meantime. For an answer to an invitation, it means no email left: the organizer may have moved the event, so look at its time again before you answer.
 
 ## Other CalDAV clients
 

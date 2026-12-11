@@ -151,7 +151,14 @@ func forBases(t *testing.T, test func(t *testing.T, b urlBase)) {
 // oneAccount is a service.Router of one account, stubID, whose API is api:
 // a request on the compatibility URLs or on stubID's is checked by
 // api.CheckClient, one on another account's is refused (401).
-type oneAccount struct{ api service.API }
+type oneAccount struct {
+	api service.API
+	// answers is the switch of stubID, which OPTIONS advertises.
+	answers bool
+}
+
+// AnswersOn is the switch of stubID alone.
+func (o oneAccount) AnswersOn(id string) bool { return o.answers && id == stubID }
 
 func (o oneAccount) Route(ctx context.Context, accountID, password, remote string) (service.API, string, time.Duration, error) {
 	if accountID != "" && accountID != stubID {
@@ -165,12 +172,12 @@ func (o oneAccount) Route(ctx context.Context, accountID, password, remote strin
 
 // handler is caldav.Handler on api as the one account.
 func handler(api service.API, o caldav.Options) http.Handler {
-	return caldav.Handler(oneAccount{api}, o)
+	return caldav.Handler(oneAccount{api: api}, o)
 }
 
 // handlerWithDataCap is caldav.HandlerWithDataCap on api as the one account.
 func handlerWithDataCap(api service.API, o caldav.Options, n int) http.Handler {
-	return caldav.HandlerWithDataCap(oneAccount{api}, o, n)
+	return caldav.HandlerWithDataCap(oneAccount{api: api}, o, n)
 }
 
 // calPath is a calendar's collection URL on the compatibility URLs.
@@ -1532,6 +1539,42 @@ func testWriteRefusalsAre403WithTheirPCBPrecondition(t *testing.T, b urlBase) {
 			if rec.Body.String() == rateLimitBody {
 				t.Error("the rate-limit body")
 			}
+		}
+	}
+}
+
+// An answer to an invitation that failed keeps its pcb precondition and
+// takes the status the service gives it, with Retry-After in whole seconds,
+// rounded up, when the service names a wait. It is logged like any refusal.
+func TestAnswerFailuresCarryTheirStatusAndRetryAfter(t *testing.T) {
+	forBases(t, testAnswerFailuresCarryTheirStatusAndRetryAfter)
+}
+
+func testAnswerFailuresCarryTheirStatusAndRetryAfter(t *testing.T, b urlBase) {
+	t.Parallel()
+	for _, tc := range []struct {
+		refusal    service.WriteRefusal
+		status     int
+		retryAfter string
+	}{
+		{service.WriteRefusal{Code: service.RefuseReplyNotSent, Status: 502}, http.StatusBadGateway, ""},
+		{service.WriteRefusal{Code: service.RefuseReplyOutcomeUnknown, Status: 504}, http.StatusGatewayTimeout, ""},
+		{service.WriteRefusal{Code: service.RefuseTooManyAnswers, Status: 429, RetryAfter: 40*time.Minute + time.Millisecond}, http.StatusTooManyRequests, "2401"},
+		{service.WriteRefusal{Code: service.RefuseAnswerInFlight, Status: 503, RetryAfter: 30 * time.Second}, http.StatusServiceUnavailable, "30"},
+		{service.WriteRefusal{Code: service.RefuseInvitation}, http.StatusForbidden, ""},
+	} {
+		var logs bytes.Buffer
+		s := newStub()
+		tc.refusal.Reason = "why"
+		s.writeErr = svcErr(exitcode.Blocked, &tc.refusal)
+		rec := do(handler(s, caldav.Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))}), http.MethodPut, b.objPath(workID, plainUID), "x", "Content-Type", "text/calendar")
+		wantStatus(t, rec, tc.status)
+		wantBody(t, rec, `<D:error xmlns:D="DAV:"><`+tc.refusal.Code+` xmlns:pcb="urn:pcb"/><pcb:reason xmlns:pcb="urn:pcb">why</pcb:reason></D:error>`)
+		if got := rec.Header().Get("Retry-After"); got != tc.retryAfter {
+			t.Errorf("%s: Retry-After %q, want %q", tc.refusal.Code, got, tc.retryAfter)
+		}
+		if want := "status=" + strconv.Itoa(tc.status) + " code=" + tc.refusal.Code; !strings.Contains(logs.String(), want) {
+			t.Errorf("the log lacks %q:\n%s", want, logs.String())
 		}
 	}
 }

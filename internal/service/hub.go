@@ -578,6 +578,7 @@ func (h *Hub) info(a *hubAccount) AccountInfo {
 	info := AccountInfo{ID: a.id, Address: d.address, Pending: d.pending, CalDAV: switchOn(d.st.CalDAV)}
 	info.MCPMode = mcpMode(d.st)
 	info.MCP = info.MCPMode != MCPOff
+	info.Answers = d.st.Answers
 	h.mu.Lock()
 	if a.stopped != nil {
 		s := *a.stopped
@@ -1308,6 +1309,56 @@ func (h *Hub) SetMCP(ctx context.Context, selector string, mode MCPMode) (Accoun
 		on := mode != MCPOff
 		s.MCP, s.MCPReadOnly = &on, mode == MCPReadOnly
 	})
+}
+
+// SetAnswers sets the account's answers switch, in its state.json. Turning
+// it on needs the account signed in and Proton to allow mail (one call to
+// the mail settings, never the login's scope list): without mail it is a
+// MustAct, with a Proton answer that is neither yes nor no it is Blocked,
+// and either way nothing is written. Turning it off writes at once, then
+// ends the account's unfinished answers (Local.dropAnswers): an answer
+// being given finishes first, so that this may last MaxWriteDuration, and
+// goes on when ctx ends. If they cannot be ended the switch is off all the
+// same, the error is Blocked, and a running Serve ends them itself.
+func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (AccountInfo, error) {
+	if on {
+		a, err := h.pick(selector)
+		if err != nil {
+			return AccountInfo{}, err
+		}
+		ok, err := a.local.MailAvailable(ctx)
+		switch {
+		case err != nil:
+			var ee *exitcode.Error
+			if errors.As(err, &ee) {
+				return AccountInfo{}, err
+			}
+			return AccountInfo{}, blocked("could not ask Proton whether it lets pcb send email: "+err.Error(), "try again")
+		case !ok:
+			return AccountInfo{}, mustAct("Proton does not let pcb send email for this account", "answering invitations stays off")
+		}
+	}
+	info, err := h.setSwitch(ctx, selector, "answers", func(s *store.State) { s.Answers = on })
+	if err != nil || on {
+		return info, err
+	}
+	a, err := h.pick(info.ID)
+	if err != nil {
+		return info, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), MaxWriteDuration)
+	defer cancel()
+	ctx, leave, err := a.enterLong(ctx) // an account being removed does not wait for it
+	if err != nil {
+		a.local.wakeAnswers()
+		return info, err
+	}
+	defer leave()
+	if err := a.local.dropAnswers(ctx, dropSwitchOff); err != nil {
+		h.log().Warn("the answers switch is off but unfinished answers could not be ended", "account", a.id, "error_class", errorClass(err))
+		return info, blocked("the answers switch is off, but unfinished answers could not be ended", "turn it off again; pcb serve ends them too")
+	}
+	return info, nil
 }
 
 // setSwitch writes an adapter switch (set) of the account into its

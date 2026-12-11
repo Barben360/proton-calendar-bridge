@@ -22,7 +22,9 @@ const MaxActivity = 100
 // answersVersion is the envelope version of answers.sealed.
 const answersVersion = 1
 
-// AnswerStep is how far an answer got. An intent only moves forward.
+// AnswerStep is how far an answer got. An intent only moves forward, but for
+// one whose reply was certainly not sent when pcb stopped: it may go back to
+// the step it can be sent from.
 type AnswerStep string
 
 // The steps, in order.
@@ -31,13 +33,15 @@ const (
 	StepUpgraded AnswerStep = "upgraded" // the auto-added row was upgraded
 	StepDrafted  AnswerStep = "drafted"  // the REPLY draft exists (DraftID)
 	StepSending  AnswerStep = "sending"  // the send call was made (SendAt)
-	StepSent     AnswerStep = "sent"     // the email left; the status write remains
+	StepSent     AnswerStep = "sent"     // the email left, or NoReply: the status write remains
 )
 
 // IntentAttendee is an exception row's attendee whose status is reset.
+// Previous is its status when the series was answered.
 type IntentAttendee struct {
 	EventID    string
 	AttendeeID string
+	Previous   int
 }
 
 // IntentAlarm is one row's alarm write: Notifications null is the
@@ -54,9 +58,10 @@ type AnswerIntent struct {
 	RecurrenceID                 *int64 // nil in phase 2: series answers only
 	Answer                       string // accepted | tentative | declined
 	Comment                      string
-	NoReply                      bool // SCHEDULE-AGENT=CLIENT: record only, no email
-	Sequence                     int  // the organizer's SEQUENCE when answered
-	Previous                     int  // the account's status before the answer
+	NoReply                      bool   // SCHEDULE-AGENT=CLIENT: record only, no email
+	Sequence                     int    // the organizer's SEQUENCE when answered
+	Meeting                      string // a digest of the event's times and recurrence when answered; "" in an intent written before it was kept
+	Previous                     int    // the account's status before the answer; the answer's once Proton was seen to hold it
 	AttendeeID                   string
 	Exceptions                   []IntentAttendee // exception rows to reset
 	Upgrade                      bool             // the master row carried an AddressKeyPacket

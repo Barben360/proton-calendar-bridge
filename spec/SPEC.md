@@ -443,7 +443,13 @@ calendar key, and reads our update. Defences:
   `pins` table keeps each row's `SharedKeyPacket`, `CalendarKeyPacket` and
   `AddressKeyPacket` as first stored, from every path that stores rows (sync
   passes, full listings, writes; rows already cached are pinned when the
-  file is upgraded to schema 2). A pin is never replaced. A PUT's pre-write
+  file is upgraded to schema 2). A pin moves in one case: pcb's own upgrade
+  of an auto-added invitation, when its account answers it. Once Proton accepted
+  the upgrade, the pin moves from the exact packets pcb rewrapped to the packets
+  pcb itself produced by the rewrap, never to packets read from Proton
+  (`cache.RepinRow`); a row whose packets already differed from its pin keeps the
+  pin and stays untrusted. No refresh, sync pass or read-back ever replaces a
+  pin. A PUT's pre-write
   refresh compares each refreshed row with its pin (base64-decoded bytes)
   and refuses a difference with 403 `pcb:untrusted-key` when the write sends
   parts, logged with the calendar, row and field only: refused before
@@ -458,11 +464,14 @@ calendar key, and reads our update. Defences:
   (`PUT …/personal`, `mapping.md` §8): it sends no card part and encrypts
   nothing to the row's session key, so a substituted packet learns nothing
   from it, and an invitation answered in Proton's web app changes its packets
-  (above). The PUT is planned first on the cached rows; a plan that sends
+  (above). Nor does an answer to an invitation (§9), with or without alarms: its
+  upgrade rewraps the row's own session key to our calendar key, its status
+  write carries no part, and its email is sealed to the organizer under a key of
+  its own. The PUT is planned first on the cached rows; a plan that sends
   parts is refused before storing; otherwise the refreshed rows are stored
   and it is planned again on them, and a plan that then sends parts is
-  refused after storing; one of alarms alone is sent, the pin unchanged
-  (issue #134). The account's own event takes no such exemption: its alarms
+  refused after storing; one of alarms alone or of an answer goes on, the pin
+  unchanged but for pcb's own upgrade (issue #134). The account's own event takes no such exemption: its alarms
   are an update with parts. Planning may seal parts to the fresh session
   key in memory before the refusal; they are discarded, never sent
   [verified: `TestChangedKeyPacketRefusesTheWrite`,
@@ -473,6 +482,8 @@ calendar key, and reads our update. Defences:
   `TestAlarmEditFirstToSeeTheUpgrade`,
   `TestHiddenRowKeepsItsPin`, `TestEachKeyPacketIsPinned`,
   `TestCreatePinsTheSentPackets`, `TestPinRowsNeverReplacesAPin`,
+  `TestRepinRowMovesOnlyThePinItNames`, `TestAnswerProtonOrganizerUpgrades`,
+  `TestAnswerDoesNotTrustASubstitutedPacket`,
   `TestPinsOutliveTheirRow`, `TestPinsDieWithTheEpochOnly`,
   `TestUpgradePinsTheStoredRows`].
 - **Secondary, a signature proof (`cards.Event.SessionKeys`):** a key is
@@ -847,8 +858,9 @@ cache records its account in `meta` and is emptied when opened for another):
   UID's deletion (a tombstone is reported at the name the client knows) and
   dies with the calendar's removal and a new epoch.
 - `pins` (M4-R30, M4-R35): (calendar, event ID) → the row's three key packets
-  as first stored (§5.3); never replaced, outliving rows and calendars, gone
-  only with a new epoch.
+  as first stored (§5.3); moved only by pcb's own upgrade of an invitation, from
+  the packets it rewrapped to those it produced; outliving rows and calendars,
+  gone only with a new epoch.
 - Not stored: members, settings, key material (the key chain stays in
   M1's sealed store and is re-derived per session).
 - **Nothing decrypted is ever written.** Event decryption, the iCalendar merge
@@ -1104,7 +1116,7 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
      `pcb:untrusted-key` (§5.3), nothing stored; otherwise the rows are
      stored and steps 5 and 6 run again on them, a plan that then sends
      parts being 403 `pcb:untrusted-key` too; a plan of an invitation's
-     alarms alone goes on.
+     alarms, its answer or both goes on.
   5. Conflicts and the precondition, on that fresh state: the UID served at
      another name, or the name serving another live UID → 409 (UIDs by their
      unescaped value, §5.3; a row whose column holds an escaped form of the
@@ -1159,9 +1171,10 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   The lock is held across a GET's backoff (a 429's `Retry-After`, up to 60 s
   and at most twice, plus 5xx retries) so that nothing is stored between a
   write's refresh and its plan; a write waiting behind it gives up at its
-  pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), longer than
+  pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), and an answer to
+  an invitation up to 160 s (twice 20, 60, twice 30; §9), longer than
   the listener's 60 s write timeout: PUT and DELETE extend their response's
-  write deadline to 150 s, so a write that landed delivers its answer
+  write deadline to 200 s, so a write that landed delivers its answer
   (M4-R42) [verified: `TestSlowWriteStillDeliversItsAnswer`].
 - Read-your-writes: the written rows are in the cache before the answer, and a
   later feed read of the same row finds the same ETag and changes nothing
@@ -1257,9 +1270,10 @@ writes (PUT, DELETE) since M4.
   on every resource (decision 0024: RFC 3253 §3.8, PROPFIND's properties, hrefs expanded)
   [verified: `internal/caldav/freebusy_test.go`, `internal/caldav/expand_test.go`,
   `internal/ical/freebusy_test.go`]; GET, HEAD, PUT and DELETE on an object's name (below);
-  OPTIONS on any path with `DAV: 1, 3, calendar-access` (never the scheduling
-  classes). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
-  RFC 6638 scheduling [verified: the contract tests listed in E08, "What the bridge
+  OPTIONS on any path with `DAV: 1, 3, calendar-access`, plus
+  `calendar-auto-schedule` on the own URLs of an account whose answers switch is on
+  (Answers to invitations, below). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
+  the rest of RFC 6638 scheduling (inboxes, outboxes) [verified: the contract tests listed in E08, "What the bridge
   does (M3)"], nor 507 paging: a report is answered whole or, past a limit, 507 [source: ruling M3-R23; no test asserts the absence of paging].
 - Thunderbird is the reference client: its requests and failure modes were read from
   its source [verified: E08 source]; the MUST/SHOULD/AVOID list of
@@ -1316,6 +1330,7 @@ writes (PUT, DELETE) since M4.
   | 409 + `<C:no-uid-conflict><D:href>…</D:href>` | the UID lives at another name, or the name holds a genuinely different UID (compared unescaped; the same event at its own name is a 503, never this) |
   | 403 `<D:need-privileges>` | the write gate is closed, decided from good data (write-content on the object for a PUT, unbind on the calendar for a DELETE) |
   | 403 `<pcb:CODE xmlns:pcb="urn:pcb"/><pcb:reason xmlns:pcb="urn:pcb">…</pcb:reason>` | the bridge refuses the change (among others `pcb:personal-part`: the row holds a personal part pcb cannot rewrite yet), or Proton refused it (`pcb:proton-refused`, its code only); the reason is a fixed text of ours, never event content or Proton's text (Thunderbird never shows it, E08 §4.2; it is for curl and logs) |
+  | 502, 504, 429 or 503 + `<pcb:CODE …/>`, with `Retry-After` on the last two | an answer to an invitation that failed (below) |
   | 404 | a DELETE of a name that serves nothing (Thunderbird: success) |
   | 503 + `Retry-After` | anything else: not serving, a pending calendar, an undecided write gate (M4-R39), Proton unavailable or rate limiting (its own `Retry-After` on a 429), a write not confirmed by the read-back, an event whose UID Proton stores in another form than its text, a `clients.json` that cannot be read; never a 4xx for a state that may pass (M3-R22) |
 
@@ -1326,6 +1341,94 @@ writes (PUT, DELETE) since M4.
   `TestWritesAre503WhenTheServiceCannotAnswer`,
   `TestRefusedWritesNeverReachProton`, `TestUnavailableWritesAre503WithRetryAfter`,
   `TestGoWebdavClientWritesAndReadsBack`].
+- Answers to invitations (design `spec/designs/2026-12-09-invitations-design.md` §6.3, §6.4;
+  `internal/service/answers.go`). With the account's answers switch on, a PUT on
+  its own URLs that changes the account's `PARTSTAT` on an invitation runs, one answer of
+  the account at a time, in this order: the upgrade of an auto-added row (its pin moves
+  to the packets pcb sent, `cache.RepinRow`, only from the packets it rewrapped), the REPLY
+  email from the invited address (none when the account's line carries `SCHEDULE-AGENT=CLIENT`), the
+  attendee status, status 0 on the exception rows, the alarms, then the read-back, which
+  decides. Every step is recorded in `answers.sealed` before it is taken; from the first
+  record on the answer runs to its end even if the client hangs up. On a compatibility URL the `PARTSTAT` is ignored.
+
+  | Answer | When |
+  |---|---|
+  | 204 | all of it is done, but for alarms Proton refused for good (the activity says so); or the email left and the rest is not recorded: the intent is kept, or the answer was dropped because the event changed during the send (the activity says which; `AnswerOutcome.Dropped` for pcb's own callers); or an equal answer whose email left is unfinished (nothing is sent) |
+  | 412 | nothing was sent nor written: the event changed since the PUT was planned, the switch was turned off, or an answer without an email was dropped |
+  | 502 `pcb:reply-not-sent` | a failure before the email left (a refresh that failed or a preparation out of time is a plain 503), or a definite refusal of it: the draft is deleted, nothing recorded, the intent dropped |
+  | 504 `pcb:reply-outcome-unknown` | the send's outcome is unknown after reading its draft back, or an equal answer is at an earlier step than `sent`: nothing written, the intent kept |
+  | 429 `pcb:too-many-answers` | 20 replies left within the hour (in memory, per account); `Retry-After` until the oldest is an hour old |
+  | 503 `pcb:answer-in-flight` | another answer is still unfinished after the pre-send budget, although the PUT had it tried once more at once; `Retry-After` until its next try, at least 30 s |
+
+  The organizer's keys are read before the calendar's lock is taken. Once its turn comes,
+  the answer is planned again from rows read again from Proton, so a client that
+  repeats its PUT sends no second email, even when the cache could not store the first
+  answer; if they cannot be read or stored, the answer is 503 and nothing is sent. If the
+  organizer changed the master's SEQUENCE, times or recurrence since the PUT was planned, it
+  is 412 and nothing is sent: the person answered another version; so is an answer still
+  waiting for its turn when the switch is turned off. After a series answer that reset an exception row, the same body again is 412
+  under the old ETag and 403 `pcb:invitation-occurrence` without `If-Match` (it now answers that
+  occurrence) [verified offline: `TestAnswerAcceptedExternal`, `TestAnswerProtonOrganizerUpgrades`,
+  `TestAnswerReplyNotSent`, `TestAnswerOutcomeUnknown504`, `TestAnswerStatusWriteFails204`,
+  `TestAnswerRateLimit`, `TestAnswerEqualInFlightSendsNothing`, `TestAnswerDifferentInFlight503`,
+  `TestAnswerRepeatedWhileRunningSendsOnce`, `TestAnswerRepeatedAfterACacheFailureSendsOnce`,
+  `TestAnswerRefreshFailsSendsNothing`, `TestAnswerLookupLeavesTheCalendarFree`,
+  `TestAnswerToAnEventChangedMeanwhileIs412`, `TestAnswerSurvivesAnUnrelatedChange`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
+  `TestAnswerSeriesResetsExceptionRows`, `TestAnswerQueuedWhenSwitchedOffSendsNothing`,
+  `TestDroppedAnswerSaysSoToItsCaller`, `TestDroppedAnswerWithoutAnEmailIs412`].
+  An unfinished answer is equal when it says the same from the same address, to the same SEQUENCE, times and recurrence, and the
+  row shows no other answer given elsewhere since. One that is not equal is tried at once, its schedule
+  unchanged: it is then finished, dropped, or still unfinished and waited for. The background makes that try: an
+  email it starts is not cut when the PUT's client hangs up or its 20 s budget ends (503) [verified offline:
+  `TestAnswerAgainAfterAChangeElsewhereIsGiven`, `TestDifferentAnswerFinishesTheWaitingOne`,
+  `TestAnswerEqualPartstatIsNotEnough`, `TestSameAnswerToTheMovedMeetingIsGiven`,
+  `TestEmailOfTheEarlierAnswerOutlivesThePUT`].
+- Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
+  `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
+  next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.
+  Each try first reads the event's rows again from Proton, then goes on from the recorded step:
+
+  | Step | What the try does |
+  |---|---|
+  | `prepared`, `upgraded` | the upgrade if the row still needs it, the email, the status |
+  | `drafted` | sends the recorded draft, after reading it back; a draft that cannot be read is kept for the next try |
+  | `sending` | never sends: reads the draft back. Sent, the status; still a draft, waits until 15 min after the send, then deletes it and ends the answer (`reply-not-sent`) |
+  | `sent` | writes what the rows do not hold yet: status, exception rows, alarms (`status-recorded`) |
+
+  An answer is dropped (`answer-dropped` in the activity, with the reason and what became of
+  the email), its status not written, when: the event ended; its row or its calendar is gone, or the account is no
+  longer invited on it; the organizer raised its SEQUENCE or, before the email, changed its times or recurrence
+  without raising it (the intent keeps a digest of them) or is another person; the row's status is neither the
+  one before the answer nor the answer (answered elsewhere), or is the one before again once pcb
+  read the answer in the rows, or could not read them after Proton acknowledged it (an acknowledged status that the
+  rows read do not show was not recorded: it is written again); the invited address's key is
+  no longer unlocked, before the email; or the switch is off. A read that fails never drops one. A dropped answer's draft
+  that was never sent is deleted; one whose send was called is read back once, and deleted only past the 15 min.
+  When the row already shows the answer before the email left, it was given elsewhere: no email is sent.
+  Turning the switch off waits for the answer being given, then drops the unfinished ones,
+  served or not; whatever keeps it from dropping them, a running `serve` is told to look at once, and
+  `pcb-ui` shows the switch as it is, off. When `serve` stops, the try it cuts does not count: the answer is
+  kept, back at `upgraded` if the try deleted its draft. Alarms saved while an answer waits for its turn or is
+  unfinished replace its own; a row's colour is read when its alarms are written. Alarms that Proton refuses for good
+  (a 4xx other than 401 and 429) end the answer with its status recorded, the activity saying they were refused;
+  any other failure of theirs is tried again. Not detected: alarms changed in Proton's apps meanwhile, or
+  saved as Proton already holds them (the answer's are written); an event moved without a higher SEQUENCE once the email left
+  (the status is written); and, when `answers.sealed` could not be updated and pcb was then restarted, a return in Proton's apps to the
+  status before the answer [verified offline: `TestAnswerTimedOutSendCompletesLater`,
+  `TestRestartResumesEachStep`, `TestBackoffSchedule`, `TestResolveNotSentAfterGrace`,
+  `TestRetryDroppedWhenOrganizerUpdates`, `TestRetryDroppedWhenEventEnds`, `TestRetryDroppedWhenRowGone`,
+  `TestRetryDroppedWhenCalendarGone`, `TestRetryDroppedWhenNoLongerInvited`, `TestRetryDroppedWhenAnsweredElsewhere`,
+  `TestDroppedAnswerAndItsDraft`, `TestFailedReadNeverDrops`, `TestResumeDraftUnreadableBacksOff`,
+  `TestResumeSameAnswerGivenElsewhereSendsNothing`, `TestRetryKeepsTheAnswerGivenBackElsewhere`,
+  `TestAlarmsChangedWhileAnAnswerIsPendingWin`, `TestAnswerKeepsAColourChangedMeanwhile`,
+  `TestStuckAnswerDoesNotBlockTheOthers`, `TestSwitchOffDropsPending`, `TestSwitchOffLetsInFlightFinish`,
+  `TestRetryAfterACutReadBackOverwritesNothing`, `TestServeStopDuringTheReadBackOverwritesNothing`,
+  `TestAcknowledgedStatusNotShownIsWrittenAgain`, `TestAcknowledgedResetNotShownIsMadeAgain`,
+  `TestAnswerSeenThenTakenBackIsDropped`, `TestRetryKeepsAnOccurrenceAnsweredAgain`,
+  `TestResumeToAMovedMeetingIsDropped`, `TestSharedSignedDigest`, `TestRefusedRemindersEndTheAnswer`,
+  `TestRemindersSavedWhileAnAnswerWaitsWin`, `TestServeStopDuringAResumedUploadKeepsTheAnswer`,
+  `TestRefusedUpgradeDeletesTheDraft`, `TestSwitchOffThatCannotDropWakesTheWorker`,
+  `TestAnswersSwitchShowsOffAfterAnOffThatFailed`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when
   its write gate is open (§5.3), read alone when the gate is closed; read always

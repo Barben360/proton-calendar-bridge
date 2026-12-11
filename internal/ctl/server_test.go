@@ -64,6 +64,7 @@ type stubHub struct {
 	restarted  []string
 	caldav     []string // "selector=on|off"
 	mcp        []string // "selector=on|off"
+	answers    []string // "selector=on|off"
 }
 
 // newHub is a hub of one account, idA, whose login is st.
@@ -176,6 +177,17 @@ func (h *stubHub) SetCalDAV(_ context.Context, selector string, on bool) (servic
 		h.caldav = append(h.caldav, selector+"="+map[bool]string{true: "on", false: "off"}[on])
 		h.mu.Unlock()
 		i.CalDAV = on
+	}
+	return i, err
+}
+
+func (h *stubHub) SetAnswers(_ context.Context, selector string, on bool) (service.AccountInfo, error) {
+	i, err := h.find(selector)
+	if err == nil {
+		h.mu.Lock()
+		h.answers = append(h.answers, selector+"="+map[bool]string{true: "on", false: "off"}[on])
+		h.mu.Unlock()
+		i.Answers = on
 	}
 	return i, err
 }
@@ -1415,5 +1427,42 @@ func TestControlSocketMCPRefusesOtherUID(t *testing.T) {
 	}
 	if got := stub.seen(); len(got) != 0 {
 		t.Errorf("the MCP handler ran for another UID: %q", got)
+	}
+}
+
+// The answers route round-trips through the Hub by ID and by address, an
+// unknown account is a command error, and a body without "on" is no request.
+func TestCtlSetAnswers(t *testing.T) {
+	t.Parallel()
+	hub := newHub(service.Status{Phase: "ready"})
+	hub.infos = append(hub.infos, service.AccountInfo{ID: idB, Address: addrB})
+	s := serve(t, &ctl.Server{Hub: hub, Daemon: daemon()})
+	c := dial(t, s.path)
+	ctx := t.Context()
+	info, err := c.SetAnswers(ctx, idB, true)
+	if err != nil || info.ID != idB || !info.Answers {
+		t.Fatalf("SetAnswers on = %+v, %v", info, err)
+	}
+	if info, err = c.SetAnswers(ctx, addrB, false); err != nil || info.ID != idB || info.Answers {
+		t.Fatalf("SetAnswers off by address = %+v, %v", info, err)
+	}
+	hub.mu.Lock()
+	got := slices.Clone(hub.answers)
+	hub.mu.Unlock()
+	if !slices.Equal(got, []string{idB + "=on", addrB + "=off"}) {
+		t.Errorf("hub calls = %v", got)
+	}
+	// An unknown account is a command error, as for every account route:
+	// 422, and the client gets exit 2 (usage) back.
+	if _, err := c.SetAnswers(ctx, "nobody", true); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("unknown account: %v, want exit 2", err)
+	}
+	if resp, _ := raw(t, s.path, http.MethodPost, "/v2/accounts/nobody/answers", strings.NewReader(`{"on":true}`)); resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("unknown account: HTTP %d, want 422", resp.StatusCode)
+	}
+	for _, body := range []string{``, `{}`, `{"on":"yes"}`} {
+		if resp, _ := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/answers", strings.NewReader(body)); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("body %q: HTTP %d, want 400", body, resp.StatusCode)
+		}
 	}
 }

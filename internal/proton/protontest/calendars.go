@@ -351,6 +351,33 @@ func (f *Fake) AddAddress(username, email string) (addrID string) {
 	return addr
 }
 
+// AddKeylessAddress is AddAddress for an enabled address whose key is then
+// removed: Proton lists it, and nothing can unlock it.
+func (f *Fake) AddKeylessAddress(username, email string) (addrID string) {
+	f.t.Helper()
+	addrID = f.AddAddress(username, email)
+	tok := f.Login(f.t, username)
+	m := gpa.New(gpa.WithHostURL(f.backend.GetHostURL()), gpa.WithAppVersion(appVersion), gpa.WithRetryCount(0))
+	defer m.Close()
+	c := m.NewClient(tok.UID, tok.AccessToken, tok.RefreshToken)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	addr, err := c.GetAddress(ctx, addrID)
+	if err != nil {
+		f.t.Fatalf("protontest: read address: %v", err)
+	}
+	f.mu.Lock()
+	id := f.users[username]
+	f.mu.Unlock()
+	for _, k := range addr.Keys {
+		if err := f.backend.RemoveAddressKey(id, addrID, k.ID); err != nil {
+			f.t.Fatalf("protontest: remove address key: %v", err)
+		}
+	}
+	return addrID
+}
+
 // SetAddressOrder reorders username's addresses: the ones named by email come
 // first, in that order (Order 1, 2, ...), then the others in their old order.
 // The account is changed, so the backend is not reused after this test.

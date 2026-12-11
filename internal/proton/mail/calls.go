@@ -301,14 +301,20 @@ func DraftState(ctx context.Context, c *api.Client, draftID string) (State, erro
 	return stateOf(m), nil
 }
 
+// ErrDraftUnread: Proton gave no usable answer to the read of a draft. It
+// says nothing about the draft, which a later read may show.
+var ErrDraftUnread = errors.New("the draft could not be read")
+
 // LoadDraft reads a draft back (after a restart): its state and, when the
 // ICS is attached, the attachment's key, opened with kr. A gone draft is
-// returned with StateGone and no error.
+// returned with StateGone and no error. A read that failed wraps
+// ErrDraftUnread; any other error is the draft's own (its ICS's key does
+// not open).
 func LoadDraft(ctx context.Context, c *api.Client, kr *crypto.KeyRing, draftID string) (Draft, State, error) {
 	m, gone, err := readMessage(ctx, c, draftID)
 	switch {
 	case err != nil:
-		return Draft{}, 0, err
+		return Draft{}, 0, fmt.Errorf("%w: %w", ErrDraftUnread, err)
 	case gone:
 		return Draft{ID: draftID}, StateGone, nil
 	}

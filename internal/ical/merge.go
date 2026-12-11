@@ -258,6 +258,13 @@ func ApplyNotifications(ev *Component, notifications, defaults json.RawMessage, 
 	return dropped, nil
 }
 
+// Partstat is the PARTSTAT the render serves for a row's attendee status
+// (ApplyRow); ok is false for a status Proton does not define.
+func Partstat(status int) (name string, ok bool) {
+	name, ok = partstat[status]
+	return name, ok
+}
+
 var partstat = map[int]string{0: "NEEDS-ACTION", 1: "TENTATIVE", 2: "DECLINED", 3: "ACCEPTED"}
 
 // ApplyRow renders the row-level data into the VEVENT: Color replaces any
@@ -325,7 +332,7 @@ func joinStatus(params string, statuses map[string]int) string {
 		return params
 	}
 	if st, ok := statuses[token]; ok {
-		if name, ok := partstat[st]; ok {
+		if name, ok := Partstat(st); ok {
 			set := false
 			for i, p := range kept {
 				if k, _, ok := strings.Cut(p, "="); ok && strings.EqualFold(k, "PARTSTAT") {
@@ -357,5 +364,27 @@ func MarkIntegrity(ev *Component, unverified bool) {
 	ev.removeProps(func(p Property) bool { return strings.EqualFold(p.Name, integrityProp) })
 	if unverified {
 		ev.addProp(Property{Name: integrityProp, Value: "unverified"})
+	}
+}
+
+// ScheduleAgentClient sets SCHEDULE-AGENT=CLIENT on every ATTENDEE of ev,
+// replacing any SCHEDULE-AGENT it carried, so the parameter appears exactly
+// once per line. It is a render-time marker (phase 2): the attendees a
+// calendar app receives tell it that the server sends nothing for them. It
+// is never stored.
+func ScheduleAgentClient(ev *Component) {
+	for i, it := range ev.Items {
+		if it.Comp != nil || !strings.EqualFold(it.Prop.Name, "ATTENDEE") {
+			continue
+		}
+		var kept []string
+		for _, p := range splitParams(it.Prop.Params) {
+			if k, _, ok := strings.Cut(p, "="); ok && strings.EqualFold(k, "SCHEDULE-AGENT") {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		kept = append(kept, "SCHEDULE-AGENT=CLIENT")
+		ev.Items[i].Prop.Params = ";" + strings.Join(kept, ";")
 	}
 }

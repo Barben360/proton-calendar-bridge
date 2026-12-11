@@ -2090,8 +2090,9 @@ func TestInvitationSummaryChangeRefused(t *testing.T) {
 	}
 }
 
-// The account's own answer is not written while phase 2's switch does not
-// exist (design §6.2): a PARTSTAT edit is ignored, nothing is planned.
+// The account's own answer is not written while the answers switch is off
+// (design §6.2; Defaults.Answers false): a PARTSTAT edit is ignored,
+// nothing is planned.
 func TestInvitationOwnPartstatIgnored(t *testing.T) {
 	g := group(t, upgradedInvitation())
 	accepted := with(t, invitationBody(), map[string]string{
