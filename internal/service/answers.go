@@ -108,19 +108,23 @@ func (l *Local) executeAnswer(ctx context.Context, w *write, uid string, p plann
 //  1. its turn (answerTurn): the account's one answer in progress. An equal
 //     answer still unfinished sends nothing more (answerAgain); a different
 //     one is waited for;
-//  2. a read again from the cache: an answer settled while this one waited
-//     may have upgraded the row, or recorded this very answer (a client that
-//     repeats its PUT), which then sends nothing;
-//  3. the rate (RefuseTooManyAnswers), NoReply answers aside;
-//  4. the intent, recorded before any call that changes anything. From here
+//  2. unless NoReply, how to seal the organizer's email, read before the
+//     calendar's lock is taken: a slow answer holds up no sync nor write;
+//  3. the rows, read again from Proton (answerNow): an answer settled while
+//     this one waited may have upgraded the row, or recorded this very answer
+//     (a client that repeats its PUT), which then sends nothing;
+//  4. the rate (RefuseTooManyAnswers), NoReply answers aside;
+//  5. the intent, recorded before any call that changes anything. From here
 //     on the answer runs to its end even when the caller hangs up;
-//  5. the upgrade of an auto-added row, the REPLY unless NoReply, then the
+//  6. the upgrade of an auto-added row, the REPLY unless NoReply, then the
 //     status, the exception rows' reset and the alarms (recordAnswer).
 //
-// Before the email leaves, any failure is RefuseReplyNotSent: the intent is
-// dropped and nothing is recorded. An email that may have left is
-// RefuseReplyOutcomeUnknown: the intent stays. Once it left, the answer
-// succeeds: what could not be recorded stays in the intent.
+// A failure of step 3, or a preparation (1 to 3) out of time, is the error
+// any write's is. Any other failure before the email leaves is
+// RefuseReplyNotSent: the intent is dropped and nothing is recorded. An
+// email that may have left is RefuseReplyOutcomeUnknown: the intent stays.
+// Once it left, the answer succeeds: what could not be recorded stays in the
+// intent.
 func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, personal []PersonalWrite, comment string) (AnswerOutcome, error) {
 	pre, cancel := l.preSendContext(ctx)
 	defer cancel()
@@ -135,14 +139,23 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, pe
 		return l.answerAgain(ctx, *pending, personal, unlock != nil)
 	}
 
+	var rcp mail.Recipient
+	var lookupErr error // told once the answer is known to need its email
+	if !a.NoReply {
+		rcp, lookupErr = l.recipient(pre, a.Organizer)
+	}
 	w, err := l.beginWrite(pre, calID)
 	if err != nil {
 		return AnswerOutcome{}, l.unsent(ctx, pre, calID, err)
 	}
 	defer w.unlock()
+	organizer := a.Organizer
 	a, master, err := l.answerNow(pre, w, uid, a)
 	if err != nil {
 		return AnswerOutcome{}, l.unsent(ctx, pre, calID, err)
+	}
+	if !strings.EqualFold(a.Organizer, organizer) {
+		return AnswerOutcome{}, preconditionFailed() // rcp is another person's
 	}
 	if a.Previous == a.Answer.Status() {
 		if len(personal) > 0 {
@@ -162,13 +175,10 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, pe
 	run, cancelRun := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(l.answerSend, sendBudget))
 	defer cancelRun()
 	in := newIntent(calID, uid, a, personal, comment, l.o.Now())
-	var rcp mail.Recipient
-	if !a.NoReply {
-		if rcp, err = l.recipient(run, w.account, a.Organizer); err != nil {
-			return AnswerOutcome{}, l.replyNotSent(ctx, &in, mail.Result{Cause: err})
-		}
-		in.ProtonOrganizer = rcp.Internal
+	if lookupErr != nil {
+		return AnswerOutcome{}, l.replyNotSent(ctx, &in, mail.Result{Cause: lookupErr})
 	}
+	in.ProtonOrganizer = rcp.Internal
 	if err := l.updateAnswers(ctx, func(log *store.AnswerLog) error { log.Intents = append(log.Intents, in); return nil }); err != nil {
 		return AnswerOutcome{}, err
 	}
@@ -302,10 +312,24 @@ func (l *Local) answerAgain(ctx context.Context, in store.AnswerIntent, personal
 	return AnswerOutcome{Reply: replyOf(in.NoReply)}, nil
 }
 
-// answerNow is a built again from the rows the cache holds now, its NoReply
-// kept, and the master row it is for. An event gone meanwhile is
-// ErrPreconditionFailed: the client reads again.
+// answerNow is a built again from the rows Proton holds now, its NoReply
+// kept, and the master row it is for. The cache alone would not do: it may
+// miss the answer before this one (its rows could not be stored), and a
+// second email would leave. The rows are stored like any refresh's, their
+// pins left as first seen: an answer sends no part, so a changed packet does
+// not refuse it (preparePut), and stays untrusted. An event gone meanwhile
+// is ErrPreconditionFailed: the client reads again.
 func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWrite) (AnswerWrite, cache.StoredRow, error) {
+	fresh, err := l.listRows(ctx, w, uid)
+	if err != nil {
+		return AnswerWrite{}, cache.StoredRow{}, err
+	}
+	if err = l.fault("refresh"); err == nil {
+		err = l.storeRows(ctx, w, uid, fresh)
+	}
+	if err != nil {
+		return AnswerWrite{}, cache.StoredRow{}, err
+	}
 	st, err := l.read(ctx, w, uid, "")
 	if err != nil {
 		return AnswerWrite{}, cache.StoredRow{}, err
@@ -440,14 +464,41 @@ func (l *Local) answerCall(ctx context.Context, account string, op func(context.
 	if err != nil && opErr != nil {
 		err = opErr
 	}
-	if humanVerificationAsked(err) {
-		l.noteHuman(hvWrite)
-	}
+	l.noteVerification(err)
 	return err
 }
 
-// recipient reads how an email to the organizer is sealed.
-func (l *Local) recipient(ctx context.Context, account, organizer string) (rcp mail.Recipient, err error) {
+// mailCall is answerCall for a send or its read back, which never runs
+// twice: the result says how it went, its Cause why it did not run.
+func (l *Local) mailCall(ctx context.Context, account string, res mail.Result, op func(context.Context, *api.Client) mail.Result) mail.Result {
+	err := l.answerCall(ctx, account, func(ctx context.Context, c *api.Client) error {
+		res = op(ctx, c)
+		return nil
+	})
+	if err != nil {
+		res.Cause = err
+		return res
+	}
+	l.noteVerification(res.Cause)
+	return res
+}
+
+// noteVerification raises the alert of a write when err is Proton asking for
+// a human verification (ruling M4-R44).
+func (l *Local) noteVerification(err error) {
+	if humanVerificationAsked(err) {
+		l.noteHuman(hvWrite)
+		l.serveLog().Warn("Proton asks for a human verification: a person must complete it in the Proton web app before pcb can answer an invitation")
+	}
+}
+
+// recipient reads how an email to the organizer is sealed, on the session of
+// Serve's account.
+func (l *Local) recipient(ctx context.Context, organizer string) (rcp mail.Recipient, err error) {
+	var account string
+	if err := l.onWriter(func(_ *cache.Cache, s *served) error { account = s.account; return nil }); err != nil {
+		return rcp, err
+	}
 	err = l.answerCall(ctx, account, func(ctx context.Context, c *api.Client) error {
 		var err error
 		rcp, err = mail.LookupRecipient(ctx, c, organizer)
@@ -540,14 +591,9 @@ func (l *Local) sendReply(ctx context.Context, account string, in *store.AnswerI
 		return mail.Result{Outcome: mail.OutcomeNotSent, Cause: err}
 	}
 	l.answerRate.add(l.o.Now())
-	res := mail.Result{Outcome: mail.OutcomeNotSent}
-	err = l.answerCall(ctx, account, func(ctx context.Context, c *api.Client) error {
-		res = mail.Send(ctx, c, from, kr, in.To, rcp, msg, in.DraftID, answerJournal{l, in}, l.o.Now)
-		return nil // never run again, whatever Send met
+	res := l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeNotSent}, func(ctx context.Context, c *api.Client) mail.Result {
+		return mail.Send(ctx, c, from, kr, in.To, rcp, msg, in.DraftID, answerJournal{l, in}, l.o.Now)
 	})
-	if err != nil { // Send did not run
-		res.Cause = err
-	}
 	if res.Outcome == mail.OutcomeUnknown && ctx.Err() != nil {
 		return l.resolveReply(context.WithoutCancel(ctx), account, *in)
 	}
@@ -559,15 +605,9 @@ func (l *Local) sendReply(ctx context.Context, account string, in *store.AnswerI
 func (l *Local) resolveReply(ctx context.Context, account string, in store.AnswerIntent) mail.Result {
 	ctx, cancel := context.WithTimeout(ctx, readBackTimeout)
 	defer cancel()
-	res := mail.Result{Outcome: mail.OutcomeUnknown, DraftID: in.DraftID}
-	err := l.answerCall(ctx, account, func(ctx context.Context, c *api.Client) error {
-		res = mail.Resolve(ctx, c, in.DraftID, in.SendAt, l.o.Now())
-		return nil
+	return l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeUnknown, DraftID: in.DraftID}, func(ctx context.Context, c *api.Client) mail.Result {
+		return mail.Resolve(ctx, c, in.DraftID, in.SendAt, l.o.Now())
 	})
-	if err != nil {
-		res.Cause = err
-	}
-	return res
 }
 
 // recordAnswer writes in's answer on the account's attendee of the master

@@ -174,7 +174,7 @@ Full rules (renewal, hostnames, your own certificate): [Thunderbird](thunderbird
 
 ## Email sent for your answers
 
-pcb sends email in one case only: with an account's **answers** switch on (`pcb account answers on`, off by default), it emails the organizer of an invitation when you answer it from a calendar app. The email leaves from your Proton address that was invited, at most 20 an hour for each account.
+pcb sends email in one case only: with an account's **answers** switch on (`pcb account answers on`, off by default), it emails the organizer of an invitation when you answer it from a calendar app. The email leaves from your Proton address that was invited, at most 20 an hour for each account. pcb keeps that count in memory only, so restarting it starts the count again from zero.
 
 - **Encryption.** pcb asks Proton for the organizer's keys, as Proton Mail does: the email is end-to-end encrypted to a Proton address, or to another address Proton knows a key for. Otherwise it leaves unencrypted, as a reply from Proton's apps would.
 - **Your Proton contacts are not read.** A key you pinned for an organizer there, or an "encrypt" or "sign" setting, is not applied: a reply Proton Mail would have encrypted with such a key can leave unencrypted.

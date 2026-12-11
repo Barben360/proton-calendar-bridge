@@ -443,7 +443,13 @@ calendar key, and reads our update. Defences:
   `pins` table keeps each row's `SharedKeyPacket`, `CalendarKeyPacket` and
   `AddressKeyPacket` as first stored, from every path that stores rows (sync
   passes, full listings, writes; rows already cached are pinned when the
-  file is upgraded to schema 2). A pin is never replaced. A PUT's pre-write
+  file is upgraded to schema 2). A pin moves in one case: pcb's own upgrade
+  of an auto-added invitation, when its account answers it. Once Proton accepted
+  the upgrade, the pin moves from the exact packets pcb rewrapped to the packets
+  pcb itself produced by the rewrap, never to packets read from Proton
+  (`cache.RepinRow`); a row whose packets already differed from its pin keeps the
+  pin and stays untrusted. No refresh, sync pass or read-back ever replaces a
+  pin. A PUT's pre-write
   refresh compares each refreshed row with its pin (base64-decoded bytes)
   and refuses a difference with 403 `pcb:untrusted-key` when the write sends
   parts, logged with the calendar, row and field only: refused before
@@ -458,11 +464,14 @@ calendar key, and reads our update. Defences:
   (`PUT …/personal`, `mapping.md` §8): it sends no card part and encrypts
   nothing to the row's session key, so a substituted packet learns nothing
   from it, and an invitation answered in Proton's web app changes its packets
-  (above). The PUT is planned first on the cached rows; a plan that sends
+  (above). Nor does an answer to an invitation (§9), with or without alarms: its
+  upgrade rewraps the row's own session key to our calendar key, its status
+  write carries no part, and its email is sealed to the organizer under a key of
+  its own. The PUT is planned first on the cached rows; a plan that sends
   parts is refused before storing; otherwise the refreshed rows are stored
   and it is planned again on them, and a plan that then sends parts is
-  refused after storing; one of alarms alone is sent, the pin unchanged
-  (issue #134). The account's own event takes no such exemption: its alarms
+  refused after storing; one of alarms alone or of an answer goes on, the pin
+  unchanged but for pcb's own upgrade (issue #134). The account's own event takes no such exemption: its alarms
   are an update with parts. Planning may seal parts to the fresh session
   key in memory before the refusal; they are discarded, never sent
   [verified: `TestChangedKeyPacketRefusesTheWrite`,
@@ -473,6 +482,8 @@ calendar key, and reads our update. Defences:
   `TestAlarmEditFirstToSeeTheUpgrade`,
   `TestHiddenRowKeepsItsPin`, `TestEachKeyPacketIsPinned`,
   `TestCreatePinsTheSentPackets`, `TestPinRowsNeverReplacesAPin`,
+  `TestRepinRowMovesOnlyThePinItNames`, `TestAnswerProtonOrganizerUpgrades`,
+  `TestAnswerDoesNotTrustASubstitutedPacket`,
   `TestPinsOutliveTheirRow`, `TestPinsDieWithTheEpochOnly`,
   `TestUpgradePinsTheStoredRows`].
 - **Secondary, a signature proof (`cards.Event.SessionKeys`):** a key is
@@ -847,8 +858,9 @@ cache records its account in `meta` and is emptied when opened for another):
   UID's deletion (a tombstone is reported at the name the client knows) and
   dies with the calendar's removal and a new epoch.
 - `pins` (M4-R30, M4-R35): (calendar, event ID) → the row's three key packets
-  as first stored (§5.3); never replaced, outliving rows and calendars, gone
-  only with a new epoch.
+  as first stored (§5.3); moved only by pcb's own upgrade of an invitation, from
+  the packets it rewrapped to those it produced; outliving rows and calendars,
+  gone only with a new epoch.
 - Not stored: members, settings, key material (the key chain stays in
   M1's sealed store and is re-derived per session).
 - **Nothing decrypted is ever written.** Event decryption, the iCalendar merge
@@ -1104,7 +1116,7 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
      `pcb:untrusted-key` (§5.3), nothing stored; otherwise the rows are
      stored and steps 5 and 6 run again on them, a plan that then sends
      parts being 403 `pcb:untrusted-key` too; a plan of an invitation's
-     alarms alone goes on.
+     alarms, its answer or both goes on.
   5. Conflicts and the precondition, on that fresh state: the UID served at
      another name, or the name serving another live UID → 409 (UIDs by their
      unescaped value, §5.3; a row whose column holds an escaped form of the
@@ -1342,18 +1354,21 @@ writes (PUT, DELETE) since M4.
   | Answer | When |
   |---|---|
   | 204 | all of it is done; or the email left and the rest is not recorded (the intent is kept); or an equal answer whose email left is unfinished (nothing is sent) |
-  | 502 `pcb:reply-not-sent` | a failure before the email left, or a definite refusal of it: the draft is deleted, nothing recorded, the intent dropped |
+  | 502 `pcb:reply-not-sent` | a failure before the email left (a refresh that failed or a preparation out of time is a plain 503), or a definite refusal of it: the draft is deleted, nothing recorded, the intent dropped |
   | 504 `pcb:reply-outcome-unknown` | the send's outcome is unknown after reading its draft back, or an equal answer is at an earlier step than `sent`: nothing written, the intent kept |
   | 429 `pcb:too-many-answers` | 20 replies left within the hour (in memory, per account); `Retry-After` until the oldest is an hour old |
   | 503 `pcb:answer-in-flight` | another answer is still unfinished after the pre-send budget; `Retry-After` until its next try, at least 30 s |
 
-  A client that repeats its PUT sends no second email: the answer is planned again from the cached rows
-  once its turn comes. After a series answer that reset an exception row, the same body again is 412
+  The organizer's keys are read before the calendar's lock is taken. Once its turn comes,
+  the answer is planned again from rows read again from Proton, so a client that
+  repeats its PUT sends no second email, even when the cache could not store the first
+  answer; if they cannot be read or stored, the answer is 503 and nothing is sent. After a series answer that reset an exception row, the same body again is 412
   under the old ETag and 403 `pcb:invitation-occurrence` without `If-Match` (it now answers that
   occurrence) [verified offline: `TestAnswerAcceptedExternal`, `TestAnswerProtonOrganizerUpgrades`,
   `TestAnswerReplyNotSent`, `TestAnswerOutcomeUnknown504`, `TestAnswerStatusWriteFails204`,
   `TestAnswerRateLimit`, `TestAnswerEqualInFlightSendsNothing`, `TestAnswerDifferentInFlight503`,
-  `TestAnswerRepeatedWhileRunningSendsOnce`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
+  `TestAnswerRepeatedWhileRunningSendsOnce`, `TestAnswerRepeatedAfterACacheFailureSendsOnce`,
+  `TestAnswerRefreshFailsSendsNothing`, `TestAnswerLookupLeavesTheCalendarFree`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
   `TestAnswerSeriesResetsExceptionRows`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when

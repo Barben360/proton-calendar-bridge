@@ -69,8 +69,8 @@ func (l *Local) LockCalendar(ctx context.Context, calID string) (func(), error) 
 func (l *Local) SetPreSendBudget(d time.Duration) { l.preSend = d }
 
 // SetWriteFault makes fn fail a write's cache steps: stage "pin" (the rows
-// Proton answered as created, before the read-back) and "store" (the rows
-// read back); a nil return lets the step run. Set it before Serve.
+// Proton answered as created, before the read-back), "store" (the rows
+// read back) and "refresh" (an answer's, before it is planned); a nil return lets the step run. Set it before Serve.
 func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
 
 // ErrorClass exposes errorClass.

@@ -154,10 +154,10 @@ const (
 // least that long (ruling M4-R42).
 //
 // An answer to an invitation takes the longest: the PUT's preparation and
-// the answer's own (its turn, the calendar's lock), each within
-// preSendBudget, its upgrade and email within sendBudget, the read of a send
-// cut short or the delete of its draft, then the status write, each within
-// readBackTimeout.
+// the answer's own (its turn, the organizer's keys, the calendar's lock, the
+// refresh), each within preSendBudget, its upgrade and email within
+// sendBudget, the read of a send cut short or the delete of its draft, then
+// the status write, each within readBackTimeout.
 const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
@@ -213,10 +213,15 @@ func humanVerification() error {
 }
 
 // humanVerificationAsked reports whether err is Proton asking for a human
-// verification (422, code 9001).
+// verification (422, code 9001), or joins such an answer with others.
 func humanVerificationAsked(err error) bool {
 	var ae *api.Error
-	return errors.As(err, &ae) && ae.Code == api.CodeHumanVerification
+	if errors.As(err, &ae) && ae.Code == api.CodeHumanVerification {
+		return true
+	}
+	// errors.As stops at the first answer joined.
+	var joined interface{ Unwrap() []error }
+	return errors.As(err, &joined) && slices.ContainsFunc(joined.Unwrap(), humanVerificationAsked)
 }
 
 func notConfirmed() error {

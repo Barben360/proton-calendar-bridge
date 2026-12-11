@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -435,13 +436,14 @@ func TestAnswerFailsBeforeTheEmail(t *testing.T) {
 		name   string
 		hits   func(req *http.Request) bool
 		status int
+		writes []string // the calls made before the failure, itself included
 	}{
-		{"the recipient lookup", func(req *http.Request) bool { return req.URL.Path == "/core/v4/keys" }, http.StatusUnprocessableEntity},
-		{"the upgrade refused", func(req *http.Request) bool { return strings.HasSuffix(req.URL.Path, "/upgrade") }, http.StatusUnprocessableEntity},
-		{"the upgrade unanswered", func(req *http.Request) bool { return strings.HasSuffix(req.URL.Path, "/upgrade") }, http.StatusBadGateway},
+		{"the recipient lookup", isLookup, http.StatusUnprocessableEntity, nil},
+		{"the upgrade refused", func(req *http.Request) bool { return strings.HasSuffix(req.URL.Path, "/upgrade") }, http.StatusUnprocessableEntity, []string{"upgrade"}},
+		{"the upgrade unanswered", func(req *http.Request) bool { return strings.HasSuffix(req.URL.Path, "/upgrade") }, http.StatusBadGateway, []string{"upgrade"}},
 		{"the draft refused", func(req *http.Request) bool {
 			return req.Method == http.MethodPost && req.URL.Path == "/mail/v4/messages"
-		}, http.StatusUnprocessableEntity},
+		}, http.StatusUnprocessableEntity, []string{"upgrade"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -458,6 +460,9 @@ func TestAnswerFailsBeforeTheEmail(t *testing.T) {
 			wantAnswer(t, a.putDAV(t, body), http.StatusBadGateway, "reply-not-sent")
 			if !hit {
 				t.Fatal("the failing call was never made")
+			}
+			if o := a.order(); !slices.Equal(o, tc.writes) {
+				t.Errorf("writes %v, want %v and nothing after the failure", o, tc.writes)
 			}
 			a.wantNothingRecorded(t)
 			if n := len(a.f.SentMail()); n != 0 {
@@ -864,6 +869,345 @@ func TestAnswerRepeatedWhileRunningSendsOnce(t *testing.T) {
 		t.Errorf("%d emails, statuses %v; want one of each", len(a.f.SentMail()), a.statuses())
 	}
 	a.wantLog(t, "", store.ActivityReplySent)
+}
+
+// The first answer is recorded at Proton but the cache cannot store it: a
+// repeat that was waiting for its turn reads Proton's rows, finds the answer
+// there and sends no second email.
+func TestAnswerRepeatedAfterACacheFailureSendsOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, seedInvitation(nil))
+	var failed atomic.Bool
+	r.svc.SetWriteFault(func(stage string) error {
+		if stage == "store" && failed.CompareAndSwap(false, true) {
+			return errors.New("disk I/O error")
+		}
+		return nil
+	})
+	a := startAnswerRig(t, r)
+	body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+	one, two := a.during(t, body, body)
+	wantAnswer(t, one, http.StatusNoContent, "")
+	wantAnswer(t, two, http.StatusNoContent, "")
+	if !failed.Load() {
+		t.Fatal("precondition: the cache never failed")
+	}
+	if o := a.order(); len(a.f.SentMail()) != 1 || !slices.Equal(o, []string{"send", "attendees"}) {
+		t.Errorf("%d emails, writes %v; want one answer", len(a.f.SentMail()), o)
+	}
+	contains(t, "the next GET", a.get(t), "PARTSTAT=ACCEPTED:mailto:"+answerMe)
+}
+
+// queued starts n PUTs of body while another answer holds the account's
+// turn, and returns once each is planned and waiting. Its result lets them
+// run, after before (nil for nothing), and returns their statuses, sorted.
+func (a *answerRig) queued(t *testing.T, n int, body []byte) func(before func()) []int {
+	t.Helper()
+	release, err := a.svc.HoldAnswers(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		refreshed := make(chan struct{})
+		var once sync.Once
+		a.hook(nil, func(req *http.Request) (*http.Response, error) {
+			if a.isReadBack(req) {
+				once.Do(func() { close(refreshed) })
+			}
+			return nil, nil
+		})
+		wg.Go(func() { codes[i] = a.putDAV(t, body).Code })
+		await(t, refreshed, "a PUT's refresh")
+		// The PUT holds the calendar's lock from its refresh to its plan.
+		unlock, err := a.svc.LockCalendar(t.Context(), a.cal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlock()
+	}
+	a.hook(nil, nil)
+	return func(before func()) []int {
+		if before != nil {
+			before()
+		}
+		release()
+		wg.Wait()
+		slices.Sort(codes)
+		return codes
+	}
+}
+
+// Two answers planned on the auto-added row before either runs: the first
+// upgrades the row, then its email is refused. The second finds the row
+// upgraded: it does not upgrade it again, and its email leaves.
+func TestAnswerAfterARefusedOneDoesNotUpgradeAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddUser("organizer", "organizer-password") //gitleaks:allow a fake account's throwaway password
+		e := invitation()
+		e.AddressKeyPacket = true
+		e.Card = strings.ReplaceAll(e.Card, answerBoss, "organizer@proton.local")
+		f.AddEvent(cal, e)
+	})
+	a := startAnswerRig(t, r)
+	run := a.queued(t, 2, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))
+	codes := run(func() {
+		var refused atomic.Bool
+		a.hook(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+			if refused.CompareAndSwap(false, true) {
+				return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+			}
+			return send()
+		}, nil)
+	})
+	if !slices.Equal(codes, []int{http.StatusNoContent, http.StatusBadGateway}) {
+		t.Errorf("answered %v, want the first 502 and the second 204", codes)
+	}
+	if o := a.order(); !slices.Equal(o, []string{"upgrade", "send", "send", "attendees"}) {
+		t.Errorf("writes in order %v, want one upgrade, the refused send, the second answer", o)
+	}
+	if n := len(a.f.SentMail()); n != 1 {
+		t.Errorf("%d emails, want 1", n)
+	}
+	a.wantLog(t, "", store.ActivityReplyNotSent, store.ActivityReplySent)
+}
+
+// The rows cannot be read again, or stored, once the answer's turn comes:
+// nothing is sent and no intent is left, whatever the PUT was planned on.
+func TestAnswerRefreshFailsSendsNothing(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"read", "store"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, protontest.Options{}, seedInvitation(nil))
+			var failing atomic.Bool
+			r.svc.SetWriteFault(func(stage string) error {
+				if what == "store" && stage == "refresh" && failing.Load() {
+					return errors.New("disk I/O error")
+				}
+				return nil
+			})
+			a := startAnswerRig(t, r)
+			run := a.queued(t, 1, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))
+			codes := run(func() {
+				failing.Store(true)
+				a.hook(nil, func(req *http.Request) (*http.Response, error) {
+					if what == "read" && a.isReadBack(req) {
+						return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+					}
+					return nil, nil
+				})
+			})
+			if !slices.Equal(codes, []int{http.StatusServiceUnavailable}) {
+				t.Errorf("answered %v, want 503", codes)
+			}
+			if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+				t.Errorf("writes %v, %d emails; want none", o, len(a.f.SentMail()))
+			}
+			a.wantLog(t, "")
+		})
+	}
+}
+
+// Proton serves the row under another packet than the one first seen by the
+// time the answer runs. The answer sends no part, so it goes through, but
+// its upgrade of that row does not make the packets trusted.
+func TestAnswerDoesNotTrustASubstitutedPacket(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id, autoAdded))
+	first := a.pins(t, id)[id]
+	run := a.queued(t, 1, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))
+	codes := run(func() {
+		e := invitation()
+		autoAdded(&e)
+		a.f.UpdateEvent(a.cal, id, e) // the same content under another session key
+		if now := cache.PinOf(a.proton(t, invUID)[0].Raw); now.Same(first) {
+			t.Fatal("precondition: the packet did not change")
+		}
+	})
+	if !slices.Equal(codes, []int{http.StatusNoContent}) {
+		t.Errorf("answered %v, want 204", codes)
+	}
+	if o := a.order(); !slices.Equal(o, []string{"upgrade", "send", "attendees"}) {
+		t.Errorf("writes in order %v", o)
+	}
+	if got := a.pins(t, id)[id]; !got.Same(first) {
+		t.Errorf("pin %+v, want the first seen %+v", got, first)
+	}
+}
+
+// A repeat of an answer already recorded needs no email, so the organizer's
+// keys failing to read do not fail it.
+func TestAnswerRepeatedNeedsNoLookup(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	run := a.queued(t, 2, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))
+	var lookups atomic.Int32
+	codes := run(func() {
+		a.hook(nil, func(req *http.Request) (*http.Response, error) {
+			if isLookup(req) && lookups.Add(1) > 1 {
+				return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+			}
+			return nil, nil
+		})
+	})
+	if !slices.Equal(codes, []int{http.StatusNoContent, http.StatusNoContent}) || lookups.Load() != 2 {
+		t.Errorf("answered %v after %d lookups, want 204 twice after 2", codes, lookups.Load())
+	}
+	a.wantLog(t, "", store.ActivityReplySent)
+}
+
+// The organizer changed between the PUT and its turn: the keys read are
+// another person's. 412, nothing sent: the client reads the event again.
+func TestAnswerOrganizerChangedSendsNothing(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	run := a.queued(t, 1, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))
+	codes := run(func() {
+		e := invitation()
+		e.Card = strings.ReplaceAll(e.Card, answerBoss, "other@example.org")
+		a.f.UpdateEvent(a.cal, id, e)
+	})
+	if !slices.Equal(codes, []int{http.StatusPreconditionFailed}) {
+		t.Errorf("answered %v, want 412", codes)
+	}
+	if o := a.order(); len(o) != 0 {
+		t.Errorf("writes %v, want none", o)
+	}
+	a.wantLog(t, "")
+}
+
+// isLookup reports whether req reads the organizer's keys.
+func isLookup(req *http.Request) bool {
+	return req.Method == http.MethodGet && req.URL.Path == "/core/v4/keys"
+}
+
+// A slow lookup of the organizer's keys holds neither the calendar's sync
+// nor its writes.
+func TestAnswerLookupLeavesTheCalendarFree(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+	looking, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if isLookup(req) {
+			once.Do(func() { close(looking); <-release })
+		}
+		return nil, nil
+	})
+	var rec *httptest.ResponseRecorder
+	var wg sync.WaitGroup
+	wg.Go(func() { rec = a.putDAV(t, body) })
+	await(t, looking, "the lookup")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	unlock, err := a.svc.LockCalendar(ctx, a.cal)
+	if err != nil {
+		t.Errorf("the calendar's lock is held during the lookup: %v", err)
+	} else {
+		unlock()
+	}
+	close(release)
+	wg.Wait()
+	wantAnswer(t, rec, http.StatusNoContent, "")
+}
+
+// A lookup that outlasts the preparation's budget is 503, and a client that
+// hangs up during it gets no email sent in its name: nothing is sent, and
+// nothing is left to resume.
+func TestAnswerLookupCutShortSendsNothing(t *testing.T) {
+	t.Parallel()
+	for _, hangsUp := range []bool{false, true} {
+		t.Run(map[bool]string{false: "out of time", true: "the client hangs up"}[hangsUp], func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, protontest.Options{}, seedInvitation(nil))
+			if !hangsUp {
+				r.svc.SetPreSendBudget(2 * time.Second)
+			}
+			a := startAnswerRig(t, r)
+			body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a.hook(nil, func(req *http.Request) (*http.Response, error) {
+				if !isLookup(req) {
+					return nil, nil
+				}
+				if hangsUp {
+					cancel()
+				}
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			})
+			rec := a.do(ctx, http.MethodPut, a.url(), body)
+			if !hangsUp {
+				wantAnswer(t, rec, http.StatusServiceUnavailable, "")
+			}
+			if o := a.order(); len(o) != 0 || a.f.Calls(http.MethodPost, "/mail/v4/messages") != 0 {
+				t.Errorf("writes %v, want none and no draft", o)
+			}
+			a.wantLog(t, "")
+		})
+	}
+}
+
+// Proton asking for a human verification on any of the reply's calls raises
+// the alert a write's does, and an answer that goes through ends it.
+func TestAnswerHumanVerificationRaisesTheAlert(t *testing.T) {
+	t.Parallel()
+	const messages = "/mail/v4/messages"
+	for _, tc := range []struct {
+		name   string
+		asked  func(req *http.Request) bool
+		lost   bool // the send's answer is a 500: its draft is read back
+		status int
+		code   string
+	}{
+		{"on the send", isSend, false, http.StatusBadGateway, "reply-not-sent"},
+		{"on the draft", func(req *http.Request) bool { return req.Method == http.MethodPost && req.URL.Path == messages }, false, http.StatusBadGateway, "reply-not-sent"},
+		{"on the read of a lost send", func(req *http.Request) bool {
+			return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, messages+"/")
+		}, true, http.StatusGatewayTimeout, "reply-outcome-unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, seedInvitation(nil))
+			body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+			a.hook(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+				if tc.lost {
+					return protonSays(req, http.StatusInternalServerError, 0), nil
+				}
+				if tc.asked(req) {
+					return protonSays(req, http.StatusUnprocessableEntity, api.CodeHumanVerification), nil
+				}
+				return send()
+			}, func(req *http.Request) (*http.Response, error) {
+				if tc.asked(req) {
+					return protonSays(req, http.StatusUnprocessableEntity, api.CodeHumanVerification), nil
+				}
+				return nil, nil
+			})
+			wantAnswer(t, a.putDAV(t, body), tc.status, tc.code)
+			if h := a.health(t).HumanVerification; len(h) != 1 || h[0].Source != "write" {
+				t.Errorf("human verification %+v, want the write's", h)
+			}
+			if !strings.Contains(a.logs.String(), "Proton asks for a human verification") {
+				t.Errorf("the log does not say a person is needed:\n%s", a.logs)
+			}
+			if tc.lost {
+				return // its intent stays: no other answer goes through yet
+			}
+			a.hook(nil, nil)
+			wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+			if h := a.health(t).HumanVerification; len(h) != 0 {
+				t.Errorf("human verification %+v after an answer went through, want none", h)
+			}
+		})
+	}
 }
 
 // A change of mind while the first answer is running waits for it, then
