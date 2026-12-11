@@ -649,9 +649,31 @@ func changedPackets(pins map[string]cache.Pin, fresh []events.Row) (id, field st
 	return "", ""
 }
 
+// accountURLKey marks a request's context as come on an account's own
+// URLs (WithAccountURL).
+type accountURLKey struct{}
+
+// WithAccountURL marks ctx as a request on an account's own URLs
+// (/dav/<local-id>/, AccountPath); the CalDAV server marks those requests,
+// never the compatibility URLs'. Only a marked PUT answers an invitation
+// (ruling S4): the compatibility URLs choose the account by password, which
+// OPTIONS does not carry, so calendar-auto-schedule is never advertised
+// there and Thunderbird sends its own reply by email.
+func WithAccountURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, accountURLKey{}, true)
+}
+
+// viaAccountURL reports whether ctx is a request WithAccountURL marked.
+func viaAccountURL(ctx context.Context) bool {
+	on, _ := ctx.Value(accountURLKey{}).(bool)
+	return on
+}
+
 // writeDefaults are a plan's calendar inputs: the default notifications,
-// the sealing keys, the write time and the account's addresses.
-func writeDefaults(a *calendar.Access, now time.Time, own func(string) bool) Defaults {
+// the sealing keys, the write time, the account's addresses and whether
+// an invitation's PARTSTAT is an answer: the answers switch (answers) is
+// on and ctx is a request on the account's own URLs (ruling S4).
+func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own func(string) bool, answers bool) Defaults {
 	conv := func(ns []calendar.Notification) []ical.Notification {
 		if ns == nil {
 			return nil
@@ -663,7 +685,7 @@ func writeDefaults(a *calendar.Access, now time.Time, own func(string) bool) Def
 		return out
 	}
 	return Defaults{PartDay: conv(a.Settings.DefaultPartDayNotifications), FullDay: conv(a.Settings.DefaultFullDayNotifications),
-		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own}
+		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers && viaAccountURL(ctx)}
 }
 
 // planned is a plan and what sending it needs.
@@ -996,8 +1018,9 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 		return objectState{}, planned{}, err
 	}
 	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
+	answers := l.answersOn()
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		return Plan(g, in, writeDefaults(a, l.o.Now(), own))
+		return Plan(g, in, writeDefaults(pre, a, l.o.Now(), own, answers))
 	})
 	if err != nil {
 		return objectState{}, planned{}, err

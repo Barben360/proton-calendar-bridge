@@ -137,6 +137,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, t := resolve(r.URL.Path)
+	if id != "" {
+		// A request on an account's own URLs may answer an invitation
+		// (ruling S4); the compatibility URLs never do.
+		r = r.WithContext(service.WithAccountURL(r.Context()))
+	}
 	if rs, ok := s.authenticate(w, r, id); ok {
 		rs.serve(w, r, t)
 	}

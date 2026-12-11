@@ -1178,6 +1178,35 @@ func TestCalDAVAlarmOnAnUpgradedProtonInvitation(t *testing.T) {
 	}
 }
 
+// Ruling S4: with the answers switch on, the account's PARTSTAT on an
+// invitation counts only on the account's own URLs; on the compatibility
+// ones it is ignored, as in phase 1. DELEGATED, which is no answer, tells
+// the two apart without sending anything.
+func TestInvitationPartstatCountsOnAccountURLsOnly(t *testing.T) {
+	t.Parallel()
+	const uid = "inv-7f3a@example.org"
+	var cal string
+	r := newServingRig(t, func(f *protontest.Fake) {
+		cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+		f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600,
+			Card: card(uid, "Planning", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+				"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tm:mailto:pcbfake@proton.local")})
+	})
+	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	delegated := strings.Replace(r.body(t, objPath(cal, uid)), "PARTSTAT=NEEDS-ACTION", "PARTSTAT=DELEGATED", 1)
+	if !strings.Contains(delegated, "PARTSTAT=DELEGATED") {
+		t.Fatalf("precondition: the account's PARTSTAT is not served:\n%s", delegated)
+	}
+	wantStatus(t, r.put(compat.objPath(cal, uid), delegated), http.StatusNoContent)
+	res := r.put(account.objPath(cal, uid), delegated)
+	wantStatus(t, res, http.StatusForbidden)
+	if calls := r.f.SyncCalls(); len(calls) != 0 {
+		t.Errorf("sync calls %+v, want none", calls)
+	}
+}
+
 // With the answers switch on, the attendees of an event the account
 // organises are served with SCHEDULE-AGENT=CLIENT. Thunderbird PUTs the
 // body back as it read it: the parameter is never stored, so no part of the
