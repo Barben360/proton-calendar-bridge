@@ -381,7 +381,7 @@
   - `Defaults.Answers bool`: the switch is on **and** the request came on a per-account URL (S4).
   - `service.WithAccountURL(ctx) context.Context` and `viaAccountURL(ctx) bool`: the CalDAV server marks a request on `/dav/<local-id>/`; the compatibility URLs are never marked.
   - `RefuseInvitationOccurrence = "pcb:invitation-occurrence"`.
-  - `answerWriteFor(g Group, answer mail.Answer, own func(string) bool) (AnswerWrite, error)`: the one builder of an `AnswerWrite` from the stored rows (the account's attendee, `Previous`, `Upgrade`, `Exceptions`, `Event`, `Ends`, `Sequence`, `Title`, `From`, `Organizer`). `planner.invitation` calls it once it sees a PARTSTAT change; Task 9 calls it on the rows read again, Task 13 on the event an agent names. It returns the "cannot find the account" refusal below.
+  - `answerWriteFor(g Group, answer mail.Answer, from string, own func(string) bool) (AnswerWrite, error)`: the one builder of an `AnswerWrite` from the stored rows (the account's attendee, `Previous`, `Upgrade`, `Exceptions`, `Event`, `Ends`, `Sequence`, `Title`, `From`, `Organizer`). `planner.invitation` calls it once it sees a PARTSTAT change; Task 9 calls it on the rows read again, Task 13 on the event an agent names. It returns the "cannot find the account" refusal below. `from` is the account's answering address (an invitation can list several): Task 9 passes the intent's `From`, Task 13 chooses it. The caller refuses a `from` whose key is not unlocked. `NoReply` is never set here: it comes from the client's line or the intent.
   - `WritePlan.Answer *AnswerWrite`:
     ```go
     type AnswerWrite struct {
