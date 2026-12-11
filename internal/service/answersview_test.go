@@ -5,6 +5,8 @@ package service_test
 // stranger's title may do to either.
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -268,7 +270,8 @@ func TestActivityText(t *testing.T) {
 			`Kickoff: "accepted" recorded in Proton; Proton refused the reminders: Proton answered HTTP 422, code 2001`},
 		{"recorded, older", at(store.ActivityStatusRecorded, older), `Kickoff: the answer recorded in Proton`},
 		{"dropped", at(store.ActivityAnswerDropped, both(held(store.HeldNo), detail("the event has ended; the reply had left"))), `Kickoff: "accepted" dropped: the event has ended; the reply had left`},
-		{"dropped, status unknown", at(store.ActivityAnswerDropped, both(held(store.HeldUnknown), detail("the event has ended; the reply had left"))), `Kickoff: "accepted" dropped: the event has ended; the reply had left`},
+		{"dropped, status unknown", at(store.ActivityAnswerDropped, both(held(store.HeldUnknown), detail("the event has ended; the reply had left"))),
+			`Kickoff: "accepted" dropped, and pcb could not check that Proton holds it: the event has ended; the reply had left`},
 		{"dropped, status recorded", at(store.ActivityAnswerDropped, both(held(store.HeldYes), detail("answering invitations was turned off; the reply had left"))),
 			`Kickoff: "accepted" recorded in Proton; anything still waiting was dropped: answering invitations was turned off; the reply had left`},
 		{"dropped, no email", at(store.ActivityAnswerDropped, both(noMail, held(store.HeldNo), detail("answering invitations was turned off; no reply was sent"))),
@@ -518,5 +521,163 @@ func TestAnswersViewMailAvailableFromServe(t *testing.T) {
 	a.s.done <- err
 	if got := a.view(t).MailAvailable; got != nil {
 		t.Errorf("MailAvailable = %v with no Serve running, want nil", *got)
+	}
+}
+
+// Proton acknowledged the status, the rows could not be read, and the switch
+// was turned off: pcb never saw the answer held, and says it cannot check.
+func TestAnswersViewDroppedAfterAnAcknowledgementOnly(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.hook(nil, a.cutReadBack())
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+	if err := store.UpdateState(a.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	v := a.view(t)
+	if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "accepted" dropped, and pcb could not check that Proton holds it: answering invitations was turned off; the reply had left` {
+		t.Fatalf("activity = %v", texts(v))
+	}
+}
+
+// The row shows another answer than pcb's when the answer is dropped: the
+// entry never says Proton holds pcb's.
+func TestAnswersViewDroppedWhenAnotherAnswerWasGiven(t *testing.T) {
+	t.Parallel()
+	t.Run("pcb's status was only acknowledged", func(t *testing.T) {
+		t.Parallel()
+		var id string
+		a := newAnswerRig(t, seedInvitation(&id, wasAccepted))
+		a.hook(nil, a.cutReadBack())
+		wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "ACCEPTED", "DECLINED")), http.StatusNoContent, "")
+		a.untilIdle(t, 30*time.Second)
+		a.elsewhere(t, id, events.StatusAccepted)
+		a.hook(nil, nil)
+		a.after(t, 30*time.Second)
+		v := a.view(t)
+		if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "declined" dropped: the invitation was answered elsewhere; the reply had left` {
+			t.Fatalf("activity = %v", texts(v))
+		}
+	})
+	t.Run("pcb's status was seen, its reminders wait", func(t *testing.T) {
+		t.Parallel()
+		var id string
+		a := newAnswerRig(t, seedInvitation(&id))
+		a.hook(nil, failing(http.StatusServiceUnavailable, isPersonal))
+		wantAnswer(t, a.putDAV(t, a.reminders(t)), http.StatusNoContent, "")
+		a.untilIdle(t, 30*time.Second)
+		a.elsewhere(t, id, events.StatusDeclined)
+		a.hook(nil, nil)
+		a.after(t, 30*time.Second)
+		v := a.view(t)
+		if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "accepted" dropped: the invitation was answered elsewhere; the reply had left` {
+			t.Fatalf("activity = %v", texts(v))
+		}
+	})
+}
+
+// An answer finished by the background after pcb stopped before its email:
+// the email leaves, the status is acknowledged and the rows cannot be read,
+// and the entry says pcb cannot check.
+func TestAnswersViewResumedAnswerStatusNotKnown(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.killedAt(t, false, isUpload)
+	a.reopen(t)
+	a.hook(nil, a.cutReadBack())
+	a.mu.Lock()
+	a.writes = nil
+	a.mu.Unlock()
+	a.wire()
+	a.run(t)
+	a.idle(t)
+	if n := len(a.f.SentMail()); n != 1 {
+		t.Fatalf("%d emails, want the resumed one", n)
+	}
+	wantTexts(t, a.view(t),
+		`Board review: "accepted" sent to `+answerBoss+`; pcb could not check that Proton holds it (Proton could not be read back to check it)`,
+		`Board review: "accepted" sent to `+answerBoss)
+}
+
+// A cause pcb has no words for is said to be so, and its own text goes to
+// the log (an error of pcb's own, never Proton's text, the address or the
+// title).
+func TestAnswersViewUnnamedCauseIsLogged(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if isLookup(req) {
+			return nil, errReset
+		}
+		return nil, nil
+	})
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusBadGateway, "reply-not-sent")
+	s := a.logs.String()
+	if !strings.Contains(s, `error="`) && !strings.Contains(s, "error=") || strings.Contains(s, answerBoss) || strings.Contains(s, "Board review") {
+		t.Errorf("the log lacks the underlying error, or names the event:\n%s", s)
+	}
+	if !strings.Contains(s, "looking up") {
+		t.Errorf("the log lacks the underlying error:\n%s", s)
+	}
+}
+
+// What answerCause says for each kind of cause, and that the cause of a
+// failure wins over the failure of a clean-up that joins it.
+func TestAnswerCause(t *testing.T) {
+	t.Parallel()
+	httpErr := func(status int) error { return &api.Error{Status: status, Code: 7} }
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no session or keys", fmt.Errorf("%w: %w", service.ErrNotTried, errors.New("the login ended")), "pcb had no usable Proton session or keys"},
+		{"draft unread", fmt.Errorf("%w: %w", mail.ErrDraftUnread, errors.New("x")), "the reply's draft could not be read"},
+		{"request not made", fmt.Errorf("encrypting the body: %w", api.ErrNotSent), "the request could not be made"},
+		{"draft gone beats the send's failure", errors.Join(httpErr(502), mail.ErrDraftGone), "the reply's draft is gone from Proton Mail"},
+		{"Proton's refusal", httpErr(422), "Proton answered HTTP 422, code 7"},
+		{"nothing names it", errors.New("a key does not parse"), "pcb could not complete it: see its log"},
+	} {
+		if got := service.AnswerCause(tc.err); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The row is gone, or the organizer changed the event, after pcb saw its
+// status held: the drop does not claim Proton holds the answer.
+func TestAnswersViewDroppedWhenTheRowIsGoneOrChanged(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(a *answerRig, id string)
+		want   string
+	}{
+		{"gone", func(a *answerRig, id string) { a.f.DeleteEvent(a.cal, id) },
+			`Board review: "accepted" dropped, and pcb could not check that Proton holds it: the invitation is gone; the reply had left`},
+		{"changed", func(a *answerRig, id string) {
+			e := invitation()
+			e.Card = strings.Replace(e.Card, "SEQUENCE:1", "SEQUENCE:2", 1)
+			a.f.UpdateEvent(a.cal, id, e)
+		}, `Board review: "accepted" dropped, and pcb could not check that Proton holds it: the organizer changed the event; the reply had left`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id))
+			a.hook(nil, failing(http.StatusServiceUnavailable, isPersonal))
+			wantAnswer(t, a.putDAV(t, a.reminders(t)), http.StatusNoContent, "")
+			a.untilIdle(t, 30*time.Second)
+			tc.change(a, id)
+			a.hook(nil, nil)
+			a.after(t, 30*time.Second)
+			if v := a.view(t); len(v.Activity) == 0 || v.Activity[0].Text != tc.want {
+				t.Fatalf("activity = %v", texts(v))
+			}
+		})
 	}
 }

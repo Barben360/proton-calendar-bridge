@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 )
@@ -444,6 +445,24 @@ func TestJournalOrder(t *testing.T) {
 	want := []string{"POST /mail/v4/messages", "Drafted", "POST /mail/v4/attachments", "Sending", "POST " + msgPath(res.DraftID)}
 	if got := log.all(); !slices.Equal(got, want) {
 		t.Errorf("order:\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A reply that was not sent for a reason of pcb's own, whose draft Proton then
+// refuses to delete, says the first as its cause: the failed delete is not
+// the reason the reply was not sent (it is DeleteErr).
+func TestNotSentCauseIsNotTheFailedDelete(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	r.f.FailNext(http.MethodPut, "/mail/v4/messages/delete", 503, 0, 0)
+	res := r.send(t, t.Context(), clearAddr, m, "", &journal{failSending: true})
+	var ae *api.Error
+	if res.Outcome != mail.OutcomeNotSent || !res.DraftLeft || !errors.Is(res.Cause, errJournal) || errors.As(res.Cause, &ae) {
+		t.Fatalf("Send = %+v, want not sent for the journal alone, the draft left", res)
+	}
+	if !errors.As(res.DeleteErr, &ae) || ae.Status != 503 {
+		t.Errorf("DeleteErr = %v, want the failed delete", res.DeleteErr)
 	}
 }
 

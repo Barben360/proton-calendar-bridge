@@ -60,12 +60,14 @@ func (o Outcome) String() string {
 
 // Result is a send's outcome: the draft's ID once one exists, and the
 // failure behind an outcome other than Sent. DraftLeft is set on NotSent
-// when the draft was not deleted: it is still in the mailbox.
+// when the draft was not deleted: it is still in the mailbox, and DeleteErr
+// is why (never part of Cause, which says why the reply was not sent).
 type Result struct {
 	Outcome   Outcome
 	DraftID   string
 	Cause     error
 	DraftLeft bool
+	DeleteErr error
 }
 
 // Send sends the REPLY m from from (kr: its unlocked keyring) to the
@@ -143,7 +145,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 // first. A delete that fails is joined to it and sets DraftLeft.
 func abandon(ctx context.Context, c *api.Client, draftID string, cause error) Result {
 	if err := deleteDetached(ctx, c, draftID); err != nil {
-		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: errors.Join(cause, err), DraftLeft: true}
+		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: cause, DraftLeft: true, DeleteErr: err}
 	}
 	return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: cause}
 }

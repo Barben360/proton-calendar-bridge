@@ -8,7 +8,7 @@ What to do when pcb stops, refuses or misbehaves. Each entry gives the symptom, 
 pcb doctor
 ```
 
-`pcb doctor` runs every check (service, daemon, listener, certificate, clients, sealer, key file; on Windows also the access lists, `elevated`, the DPAPI key, the time zone and "Start at login") and prints the fix for each failure. It exits 0 unless a check fails, 10 when you must act, 20 when only the daemon is unreachable. `pcb status` shows the live state and the alerts, each with its fix. In a stopped container, run it through `docker compose run` ([container](container.md#when-the-container-stops-or-restarts-in-a-loop)).
+`pcb doctor` runs every check (service, daemon, listener, certificate, clients, sealer, key file; on Windows also the access lists, `elevated`, the DPAPI key, the time zone and "Start at login") and prints the fix for each failure. It exits 0 unless a check fails, 10 when you must act, 20 when every failed check may pass without you (the daemon unreachable, or an answer to an invitation that pcb is retrying by itself). `pcb status` shows the live state and the alerts, each with its fix. In a stopped container, run it through `docker compose run` ([container](container.md#when-the-container-stops-or-restarts-in-a-loop)).
 
 ## Index
 

@@ -61,7 +61,8 @@ type AnswerIntent struct {
 	NoReply                      bool   // SCHEDULE-AGENT=CLIENT: record only, no email
 	Sequence                     int    // the organizer's SEQUENCE when answered
 	Meeting                      string // a digest of the event's times and recurrence when answered; "" in an intent written before it was kept
-	Previous                     int    // the account's status before the answer; the answer's once Proton was seen to hold it
+	Previous                     int    // the account's status before the answer; the answer's once Proton was seen to hold it, or acknowledged it
+	Unseen                       bool   // Previous is the answer's from Proton's acknowledgement alone: the rows were not read to see it (false in an intent written before)
 	AttendeeID                   string
 	Exceptions                   []IntentAttendee // exception rows to reset
 	Upgrade                      bool             // the master row carried an AddressKeyPacket
