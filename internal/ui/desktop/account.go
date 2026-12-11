@@ -112,6 +112,7 @@ type accountPane struct {
 	signBtn, removeBtn *widget.Button
 	caldav             *toggle
 	answers            *toggle
+	answersLock        *lockable // keeps the switch disabled for its reason, whatever enables the controls
 	answersHint        *widget.Label
 	invProton          *fyne.Container // Proton's own setting and its sentence, shown once signed in
 	activity           *fyne.Container // RECENT ACTIVITY, shown while the switch is on or entries exist
@@ -195,7 +196,8 @@ func newAccountPane(w *Window) *accountPane {
 	p.newPw = widget.NewButtonWithIcon("New password", theme.ViewRefreshIcon(), p.newPassword)
 	p.newPw.Alignment = widget.ButtonAlignLeading
 	p.newPw.Importance = widget.LowImportance
-	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.answers, p.newPw, p.pw.showBtn, p.pw.copyBtn)
+	p.answersLock = &lockable{Disableable: p.answers}
+	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.answersLock, p.newPw, p.pw.showBtn, p.pw.copyBtn)
 	p.pw.b = p.b
 	p.calendars, p.alertBox = vbox(0), vbox(8)
 	p.progBar, p.progWait = widget.NewProgressBar(), widget.NewProgressBarInfinite()
@@ -227,7 +229,7 @@ func newAccountPane(w *Window) *accountPane {
 		pad(0, 6, 4, 8, p.answersHint),
 	)
 	p.activityRows = vbox(0)
-	p.activity = group("RECENT ACTIVITY", pad(4, 4, 12, 8, p.activityRows))
+	p.activity = group("RECENT ACTIVITY", p.activityRows)
 	p.fpRow = divided(groupRow(key("Fingerprint"), keyWidth, p.fp))
 	p.conn = group("CALDAV CONNECTION",
 		groupRow(key("Server"), keyWidth, p.url, p.urlCopy),
@@ -444,7 +446,7 @@ func answersState(av ui.AccountView) (line string, usable bool) {
 func (p *accountPane) showAnswers(av ui.AccountView) {
 	line, usable := answersState(av)
 	p.answers.SetOn(av.Answers)
-	p.answers.locked = !usable
+	p.answersLock.locked = !usable
 	if usable && !p.b.on {
 		p.answers.Enable()
 	} else if !usable {
@@ -458,7 +460,9 @@ func (p *accountPane) showAnswers(av ui.AccountView) {
 // the pane already shows these: the window redraws every second while a pass
 // runs.
 func (p *accountPane) showActivity(av ui.AccountView) {
-	if !av.Answers && len(av.Activity) == 0 {
+	// Entries are shown whenever there are some; the switch on shows the
+	// box for a log read empty. A log that was not read (nil) says nothing.
+	if len(av.Activity) == 0 && (!av.Answers || av.Activity == nil) {
 		p.activity.Hide()
 		p.drawnActivity = nil
 		p.activityRows.Objects = nil
@@ -472,7 +476,7 @@ func (p *accountPane) showActivity(av ui.AccountView) {
 	if !slices.Equal(lines, p.drawnActivity) || len(lines) == 0 {
 		rows := make([]fyne.CanvasObject, 0, len(lines))
 		for i, l := range lines {
-			r := fyne.CanvasObject(pad(2, 2, 0, 0, wrapped(l)))
+			r := fyne.CanvasObject(pad(6, 6, 4, 8, wrapped(l))) // as the hints under the rows: a label has its own inset
 			if i > 0 {
 				r = divided(r)
 			}
@@ -481,7 +485,7 @@ func (p *accountPane) showActivity(av ui.AccountView) {
 		if len(rows) == 0 {
 			none := wrapped("No answers yet.")
 			none.Importance = widget.LowImportance
-			rows = append(rows, none)
+			rows = append(rows, pad(6, 6, 4, 8, none))
 		}
 		p.activityRows.Objects = rows
 		p.activityRows.Refresh()
@@ -503,6 +507,8 @@ func activityLabel(at, now time.Time) string {
 		return "today " + at.Format("15:04")
 	case days > 0 && days < 7:
 		return at.Format("Mon 15:04")
+	case at.Year() != now.Year():
+		return at.Format("2 Jan 2006")
 	}
 	return at.Format("2 Jan")
 }

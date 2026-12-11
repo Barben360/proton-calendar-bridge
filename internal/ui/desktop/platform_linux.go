@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +89,9 @@ type notifier struct {
 
 	omu   sync.Mutex
 	owner string // unique name of the notification server's owner, "" if none
+	// markup is whether the server renders markup in the body, asked once
+	// per server (nil: not asked yet); guarded by omu.
+	markup *bool
 }
 
 // setOwner records the server's owner; a change forgets every id (they
@@ -96,6 +100,9 @@ func (n *notifier) setOwner(o string) {
 	n.omu.Lock()
 	changed := n.owner != o
 	n.owner = o
+	if changed {
+		n.markup = nil
+	}
 	n.omu.Unlock()
 	if changed {
 		n.forget()
@@ -113,7 +120,7 @@ func (n *notifier) moveOwner(old, o string) {
 	n.omu.Lock()
 	changed := n.owner == old && old != o
 	if changed {
-		n.owner = o
+		n.owner, n.markup = o, nil
 	}
 	n.omu.Unlock()
 	if changed {
@@ -248,6 +255,31 @@ func (n *notifier) handle(s *dbus.Signal) {
 // a stranger wrote.
 var markupEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
+// body is text as the server shows it: escaped when the server renders
+// markup (its "body-markup" capability, asked once per server), unchanged
+// when it shows plain text, which would print "&amp;" as it is. A server that
+// does not answer is taken to render markup, and is asked again next time.
+func (n *notifier) body(ctx context.Context, text string) string {
+	n.omu.Lock()
+	known := n.markup
+	n.omu.Unlock()
+	if known == nil {
+		var caps []string
+		if err := n.conn.Object(notifBus, notifPath).CallWithContext(ctx, notifBus+".GetCapabilities", 0).Store(&caps); err != nil {
+			return markupEscape.Replace(text)
+		}
+		m := slices.Contains(caps, "body-markup")
+		n.omu.Lock()
+		n.markup = &m
+		n.omu.Unlock()
+		known = &m
+	}
+	if *known {
+		return markupEscape.Replace(text)
+	}
+	return text
+}
+
 // Notify shows n on the desktop through org.freedesktop.Notifications on the
 // session bus at addr ("" is DBUS_SESSION_BUS_ADDRESS). A click calls
 // onClick (nil: none) with n.Account, from a goroutine of its own (go through
@@ -271,7 +303,7 @@ func Notify(addr string, n ui.Notification, onClick func(account string)) error 
 	defer nt.mu.Unlock()
 	var id uint32
 	err = nt.conn.Object(notifBus, notifPath).CallWithContext(ctx, notifBus+".Notify", 0,
-		"pcb", uint32(0), "pcb-ui", n.Title, markupEscape.Replace(n.Body), []string{"default", "Open"}, map[string]dbus.Variant{}, int32(-1)).Store(&id)
+		"pcb", uint32(0), "pcb-ui", n.Title, nt.body(ctx, n.Body), []string{"default", "Open"}, map[string]dbus.Variant{}, int32(-1)).Store(&id)
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}

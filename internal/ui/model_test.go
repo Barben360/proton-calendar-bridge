@@ -680,6 +680,9 @@ func TestBuildCarriesProtonInvitationSetting(t *testing.T) {
 func TestBuildCarriesAnswersAndMail(t *testing.T) {
 	a := ready("a", time.Minute, 300)
 	v := ui.Build(status(a), now).Accounts[0]
+	if v.AnswersFrom != "a@proton.test" {
+		t.Errorf("AnswersFrom = %q, want the account's address", v.AnswersFrom)
+	}
 	if v.Answers || v.MailAvailable != nil {
 		t.Errorf("defaults = answers %v, mail %v; want off and unknown", v.Answers, v.MailAvailable)
 	}

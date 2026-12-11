@@ -23,9 +23,6 @@ type toggle struct {
 	On        bool
 	OnChanged func(on bool)
 	focused   bool
-	// locked keeps the switch disabled whatever enables the controls of its
-	// pane (a call that ends): its reason is on screen.
-	locked bool
 }
 
 func newToggle(label string, changed func(on bool)) *toggle {
@@ -38,14 +35,6 @@ func newToggle(label string, changed func(on bool)) *toggle {
 func (t *toggle) SetOn(on bool) {
 	t.On = on
 	t.Refresh()
-}
-
-// Enable enables the switch, unless it is locked.
-func (t *toggle) Enable() {
-	if t.locked {
-		return
-	}
-	t.DisableableWidget.Enable()
 }
 
 func (t *toggle) flip() {

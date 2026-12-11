@@ -232,15 +232,17 @@ func TestActivityDateLabels(t *testing.T) {
 			{At: time.Date(2026, 12, 3, 8, 0, 0, 0, loc), Text: "d"},
 			{At: time.Date(2026, 12, 2, 8, 0, 0, 0, loc), Text: "e"},
 			{At: time.Date(2025, 12, 9, 8, 0, 0, 0, loc), Text: "f"},
+			{At: time.Date(2026, 1, 9, 8, 0, 0, 0, loc), Text: "g"},
 		}
 	})
-	want := []string{"today 09:12  a", "Tue 23:59  b", "Mon 14:03  c", "Thu 08:00  d", "2 Dec  e", "9 Dec  f"}
+	want := []string{"today 09:12  a", "Tue 23:59  b", "Mon 14:03  c", "Thu 08:00  d", "2 Dec  e", "9 Dec 2025  f", "9 Jan  g"}
 	if got := f.activityLines(); !slices.Equal(got, want) {
 		t.Errorf("lines = %q, want %q", got, want)
 	}
 }
 
-// The section shows while the switch is on, or entries exist.
+// The section shows while the switch is on and the log was read, or entries
+// exist; a log that was not read (nil) says nothing, never "No answers yet.".
 func TestActivityHiddenWhenOffAndEmpty(t *testing.T) {
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
 	for _, c := range []struct {
@@ -250,13 +252,19 @@ func TestActivityHiddenWhenOffAndEmpty(t *testing.T) {
 		shown   bool
 	}{
 		{"off and empty", false, nil, false},
-		{"on and empty", true, nil, true},
+		{"on and read empty", true, []service.ActivityView{}, true},
+		{"on and not read", true, nil, false},
+		{"off and not read", false, nil, false},
 		{"off with entries", false, entries(1, at), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := answersFixture(t, func(a *ui.AccountView) { a.Answers, a.Activity = c.on, c.entries })
 			if got := f.visible(f.w.pane.activity); got != c.shown {
 				t.Errorf("RECENT ACTIVITY shown = %v, want %v", got, c.shown)
+			}
+			// "No answers yet." is true of a log that was read and is empty, of no other.
+			if got, want := slices.Contains(f.activityLines(), "No answers yet."), c.shown && len(c.entries) == 0; got != want {
+				t.Errorf("\"No answers yet.\" shown = %v, want %v (lines %q)", got, want, f.activityLines())
 			}
 		})
 	}
@@ -290,5 +298,21 @@ func TestInvitationsBlockHasNoEventButton(t *testing.T) {
 	}
 	if switches != 1 {
 		t.Errorf("%d switches, want the answers switch alone", switches)
+	}
+}
+
+// A switch that stays usable (mail lost while on, so it can be turned off)
+// is disabled during a call of the pane and enabled again after it.
+func TestAnswersSwitchEnabledAgainAfterABusyCallWhenUsable(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.Answers, a.MailAvailable = true, boolPtr(false) })
+	f.act.block = make(chan struct{})
+	test.Tap(f.button("Sign out"))
+	if !f.toggle(answersLabel).Disabled() {
+		t.Fatal("the switch is enabled while a call runs")
+	}
+	close(f.act.block)
+	f.wait()
+	if f.toggle(answersLabel).Disabled() {
+		t.Error("the switch stays disabled after the call, so it cannot be turned off")
 	}
 }

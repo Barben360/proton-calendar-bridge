@@ -27,6 +27,20 @@ type fakeNotifyServer struct {
 	mu    sync.Mutex
 	calls []call
 	next  uint32
+	// caps is what GetCapabilities lists (nil: body and body-markup);
+	// capCalls counts the asks.
+	caps     []string
+	capCalls int
+}
+
+func (s *fakeNotifyServer) GetCapabilities() ([]string, *dbus.Error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.capCalls++
+	if s.caps == nil {
+		return []string{"body", "body-markup", "actions"}, nil
+	}
+	return s.caps, nil
 }
 
 func (s *fakeNotifyServer) Notify(app string, _ uint32, icon, summary, body string, actions []string, _ map[string]dbus.Variant, timeout int32) (uint32, *dbus.Error) {
@@ -124,7 +138,8 @@ func TestNotifyClickOpensAccount(t *testing.T) {
 }
 
 // Many notification servers render markup in the body, and an answer alert
-// quotes an event title a stranger wrote: the body goes out as text.
+// quotes an event title a stranger wrote: for a server that lists
+// body-markup the body goes out as text, escaped.
 func TestNotifyEscapesMarkupInTheBody(t *testing.T) {
 	addr := dbustest.Start(t)
 	srv, _ := startFakeNotifier(t, addr)
@@ -140,6 +155,33 @@ func TestNotifyEscapesMarkupInTheBody(t *testing.T) {
 	want := `your reply to "&lt;b&gt;Pay&lt;/b&gt; &lt;a href="https://evil.example"&gt;here&lt;/a&gt; &lt;img src=x&gt; R&amp;D" left`
 	if calls[0].body != want {
 		t.Errorf("body = %q, want %q", calls[0].body, want)
+	}
+}
+
+// A server that shows the body as plain text (no body-markup) would show
+// "&amp;" as it is: the body goes out unchanged. The capabilities are asked
+// once for the connection.
+func TestNotifyLeavesTheBodyAloneWithoutBodyMarkup(t *testing.T) {
+	addr := dbustest.Start(t)
+	srv, _ := startFakeNotifier(t, addr)
+	srv.mu.Lock()
+	srv.caps = []string{"body", "actions"}
+	srv.mu.Unlock()
+	t.Cleanup(closeNotifier)
+	const body = `R&D <b>review</b>`
+	for range 2 {
+		if err := Notify(addr, ui.Notification{Account: "a1", Title: "t", Body: body}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := srv.got()
+	if len(calls) != 2 || calls[0].body != body || calls[1].body != body {
+		t.Fatalf("calls = %+v, want the body unchanged twice", calls)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if srv.capCalls != 1 {
+		t.Errorf("GetCapabilities called %d times, want once", srv.capCalls)
 	}
 }
 

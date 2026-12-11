@@ -856,8 +856,27 @@ func TestViewCarriesTheAnswersActivity(t *testing.T) {
 	if got, want := a.Activity[1].Text, `Kickoff: "accepted" sent to bob@partner.org`; got != want {
 		t.Errorf("text = %q, want %q", got, want)
 	}
-	if a.AnswersFrom != a.Address || a.AnswersFrom == "" {
-		t.Errorf("AnswersFrom = %q, want the account's address %q", a.AnswersFrom, a.Address)
+}
+
+// The activity is read for an account that is not signed in too (its log
+// needs no session), and an account with nothing in its log reads as an
+// empty activity, not as one that was not read.
+func TestViewReadsTheActivityOfASignedOutAccount(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	if a := b.View(t.Context(), time.Now()).Accounts[0]; a.Activity == nil || len(a.Activity) != 0 {
+		t.Fatalf("an empty log reads as %#v, want an empty, non-nil activity", a.Activity)
+	}
+	// Signing out wipes the log: entries seeded after it stand for the ones a
+	// signed-out account keeps (an expired session, a locked keyring).
+	if err := ui.NewActions(b).SignOut(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	l.seedActivity(t, id, store.ActivityEntry{At: time.Date(2026, 12, 9, 9, 12, 0, 0, time.UTC), Kind: store.ActivityReplySent, Title: "Kickoff", Counterparty: "bob@partner.org", Answer: "accepted", Emailed: true})
+	a := b.View(t.Context(), time.Now()).Accounts[0]
+	if a.SignedIn || len(a.Activity) != 1 {
+		t.Fatalf("signed in = %v, activity = %+v; want a signed-out account with its one entry", a.SignedIn, a.Activity)
 	}
 }
 
@@ -872,7 +891,7 @@ func TestViewWithAnUnreadableAnswersLogShowsNoActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := b.View(t.Context(), time.Now())
-	if len(v.Accounts) != 1 || len(v.Accounts[0].Activity) != 0 || v.Accounts[0].Address == "" {
-		t.Fatalf("view = %+v, want the account with no activity", v.Accounts)
+	if len(v.Accounts) != 1 || v.Accounts[0].Activity != nil || v.Accounts[0].Address == "" {
+		t.Fatalf("view = %+v, want the account with a nil activity (not read), not an empty one", v.Accounts)
 	}
 }
