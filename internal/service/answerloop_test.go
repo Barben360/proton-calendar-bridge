@@ -21,7 +21,6 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
-	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
 )
 
 // The unfinished answers: what pcb does on its own after a restart, a lost
@@ -1196,7 +1195,12 @@ func (a *answerHub) accept(t *testing.T, uid string) error {
 
 func (a *answerHub) log(t *testing.T) store.AnswerLog {
 	t.Helper()
-	log, err := store.NewAnswers(store.AccountDir(a.dirs.State, a.id), &seal.KeyFile{Path: a.cfg.Secrets.KeyFile}).Load()
+	// The sealer of the state: DPAPI on Windows, where the Hub chose it.
+	sealer, err := service.NewSealer(a.dirs.State, layoutSealer(t, a.hubEnv), a.cfg.Secrets.KeyFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := store.NewAnswers(store.AccountDir(a.dirs.State, a.id), sealer).Load()
 	if err != nil {
 		t.Fatal(err)
 	}
