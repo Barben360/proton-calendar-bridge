@@ -1081,6 +1081,99 @@ func TestAnswerOrganizerChangedSendsNothing(t *testing.T) {
 	a.wantLog(t, "")
 }
 
+// The organizer changes when the event is while the answer waits for its
+// turn: the person answered another meeting. 412, nothing sent, nothing left
+// to resume. A change of time counts without a higher SEQUENCE too.
+func TestAnswerToAnEventChangedMeanwhileIs412(t *testing.T) {
+	t.Parallel()
+	const rule = "SEQUENCE:1\r\nRRULE:FREQ=WEEKLY;COUNT=4"
+	move := func(e *protontest.Event, by int64) {
+		e.Start, e.End = e.Start+by, e.End+by
+		e.Card = strings.NewReplacer("DTSTART:"+stamp(base), "DTSTART:"+stamp(e.Start), "DTEND:"+stamp(base+3600), "DTEND:"+stamp(e.End)).Replace(e.Card)
+	}
+	for name, change := range map[string]func(*protontest.Event){
+		"moved, a higher SEQUENCE": func(e *protontest.Event) {
+			move(e, day)
+			e.Card = strings.Replace(e.Card, "SEQUENCE:1", "SEQUENCE:2", 1)
+		},
+		"a higher SEQUENCE alone":  func(e *protontest.Event) { e.Card = strings.Replace(e.Card, "SEQUENCE:1", "SEQUENCE:2", 1) },
+		"moved, the same SEQUENCE": func(e *protontest.Event) { move(e, day) },
+		"longer, the same SEQUENCE": func(e *protontest.Event) {
+			e.End += 3600
+			e.Card = strings.Replace(e.Card, "DTEND:"+stamp(base+3600), "DTEND:"+stamp(e.End), 1)
+		},
+		"made a series, the same SEQUENCE": func(e *protontest.Event) {
+			e.RRule = "FREQ=WEEKLY;COUNT=4"
+			e.Card = strings.Replace(e.Card, "SEQUENCE:1", rule, 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id, autoAdded))
+			run := a.queued(t, 1, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))
+			codes := run(func() {
+				e := invitation()
+				autoAdded(&e)
+				change(&e)
+				a.f.UpdateEvent(a.cal, id, e)
+			})
+			if !slices.Equal(codes, []int{http.StatusPreconditionFailed}) {
+				t.Errorf("answered %v, want 412", codes)
+			}
+			if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 || a.f.Calls(http.MethodPost, "/mail/v4/messages") != 0 {
+				t.Errorf("writes %v, %d emails; want none, and no draft", o, len(a.f.SentMail()))
+			}
+			a.wantLog(t, "")
+		})
+	}
+}
+
+// A change that leaves the meeting as it was does not refuse the answer that
+// waited.
+func TestAnswerSurvivesAnUnrelatedChange(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*protontest.Event){
+		"the alarms": func(e *protontest.Event) {
+			e.Notifications = []protontest.Notification{{Type: 1, Trigger: "-PT5M"}}
+		},
+		"the colour": func(e *protontest.Event) { e.Color = "#EC3E7C" },
+		"another attendee's status": func(e *protontest.Event) {
+			e.Card = strings.Replace(e.Card, bossAttendee, strings.Replace(bossAttendee, "ACCEPTED", "TENTATIVE", 1), 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id))
+			was := a.object(t, invUID).ETag
+			run := a.queued(t, 1, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"))
+			codes := run(func() {
+				e := invitation()
+				change(&e)
+				a.f.UpdateEvent(a.cal, id, e)
+			})
+			if !slices.Equal(codes, []int{http.StatusNoContent}) {
+				t.Errorf("answered %v, want 204", codes)
+			}
+			if a.object(t, invUID).ETag == was || len(a.f.SentMail()) != 1 || !slices.Equal(a.statuses(), []int{3}) {
+				t.Errorf("%d emails, statuses %v; want one, accepted", len(a.f.SentMail()), a.statuses())
+			}
+		})
+	}
+}
+
+// An answer that names no version a client saw (the background steps', an
+// agent's) is given to the event as it is.
+func TestAnswerWithoutASeenVersionIsNotRefused(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	out, err := a.svc.Answer(t.Context(), a.cal, invUID, service.AnswerWrite{Answer: mail.AnswerAccepted, From: answerMe, Organizer: answerBoss})
+	if err != nil || out != (service.AnswerOutcome{Reply: "sent", Recorded: true}) {
+		t.Fatalf("answer = %+v, %v; want it sent and recorded", out, err)
+	}
+}
+
 // isLookup reports whether req reads the organizer's keys.
 func isLookup(req *http.Request) bool {
 	return req.Method == http.MethodGet && req.URL.Path == "/core/v4/keys"

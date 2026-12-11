@@ -206,7 +206,7 @@ Thunderbird remembers a calendar it once saw as read-only and never clears that 
 ### 503 and 412 answers
 
 - **503, Thunderbird tries again later:** Proton is unavailable, rate limiting, or asking for a human verification (`pcb serve` logs it: open the Proton web app from the same network and complete it), or a change cannot be confirmed by reading it back. pcb's cache then holds whatever Proton holds, which Thunderbird sees at its next sync.
-- **412, Thunderbird offers its conflict dialog:** someone changed the same event elsewhere in the meantime.
+- **412, Thunderbird offers its conflict dialog:** someone changed the same event elsewhere in the meantime. For an answer to an invitation, it means no email left: the organizer may have moved the event, so look at its time again before you answer.
 
 ## Other CalDAV clients
 

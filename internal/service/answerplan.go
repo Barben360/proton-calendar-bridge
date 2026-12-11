@@ -41,6 +41,19 @@ type AnswerWrite struct {
 	Title                string
 	Event                ical.Component // the stored master, for the REPLY
 	Ends                 time.Time      // last occurrence's end; zero for no end
+	// Seen: the person answered the event as Event and Sequence hold it (a
+	// CalDAV PUT, executeAnswer). An event the organizer changed since is
+	// then not answered (answerNow).
+	Seen bool
+}
+
+// sameMeeting reports whether a and b answer the same version of the event:
+// the same SEQUENCE, and the same times and recurrence by meaning
+// (ical.IsSharedSignedChange), since an organizer's app may move an event
+// without raising its SEQUENCE. Alarms, colour, text and the attendees do
+// not count.
+func (a AnswerWrite) sameMeeting(b AnswerWrite) bool {
+	return a.Sequence == b.Sequence && !ical.IsSharedSignedChange(a.Event, b.Event)
 }
 
 // AttendeeRef is an attendee of one row: the row's ID, the attendee's.

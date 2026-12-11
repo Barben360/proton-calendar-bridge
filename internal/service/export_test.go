@@ -265,6 +265,12 @@ func (l *Local) HoldAnswers(ctx context.Context) (func(), error) { return l.lock
 // AnswerBackoff exposes answerBackoff.
 func AnswerBackoff(attempt int) time.Duration { return answerBackoff(attempt) }
 
+// Answer runs a as the background steps and the agents' tools do: on no
+// version of the event a client saw.
+func (l *Local) Answer(ctx context.Context, calID, uid string, a AnswerWrite) (AnswerOutcome, error) {
+	return l.answer(ctx, calID, uid, a, nil, "")
+}
+
 // OnAnswerWait makes fn run when an answer is about to wait for an
 // unfinished one to settle. Set it while no answer runs.
 func (l *Local) OnAnswerWait(fn func()) { l.answerWaiting = fn }

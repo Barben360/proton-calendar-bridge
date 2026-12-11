@@ -1362,13 +1362,16 @@ writes (PUT, DELETE) since M4.
   The organizer's keys are read before the calendar's lock is taken. Once its turn comes,
   the answer is planned again from rows read again from Proton, so a client that
   repeats its PUT sends no second email, even when the cache could not store the first
-  answer; if they cannot be read or stored, the answer is 503 and nothing is sent. After a series answer that reset an exception row, the same body again is 412
+  answer; if they cannot be read or stored, the answer is 503 and nothing is sent. If the
+  organizer changed the master's SEQUENCE, times or recurrence since the PUT was planned, it
+  is 412 and nothing is sent: the person answered another version. After a series answer that reset an exception row, the same body again is 412
   under the old ETag and 403 `pcb:invitation-occurrence` without `If-Match` (it now answers that
   occurrence) [verified offline: `TestAnswerAcceptedExternal`, `TestAnswerProtonOrganizerUpgrades`,
   `TestAnswerReplyNotSent`, `TestAnswerOutcomeUnknown504`, `TestAnswerStatusWriteFails204`,
   `TestAnswerRateLimit`, `TestAnswerEqualInFlightSendsNothing`, `TestAnswerDifferentInFlight503`,
   `TestAnswerRepeatedWhileRunningSendsOnce`, `TestAnswerRepeatedAfterACacheFailureSendsOnce`,
-  `TestAnswerRefreshFailsSendsNothing`, `TestAnswerLookupLeavesTheCalendarFree`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
+  `TestAnswerRefreshFailsSendsNothing`, `TestAnswerLookupLeavesTheCalendarFree`,
+  `TestAnswerToAnEventChangedMeanwhileIs412`, `TestAnswerSurvivesAnUnrelatedChange`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
   `TestAnswerSeriesResetsExceptionRows`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when

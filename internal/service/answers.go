@@ -98,7 +98,9 @@ func replyOf(noReply bool) string {
 // calendar's lock must not delay, and takes the lock itself.
 func (l *Local) executeAnswer(ctx context.Context, w *write, uid string, p planned) error {
 	w.unlock()
-	_, err := l.answer(ctx, w.calID, uid, *p.Answer, p.Personal, "")
+	a := *p.Answer
+	a.Seen = true // p was planned on the version the client's PUT holds
+	_, err := l.answer(ctx, w.calID, uid, a, p.Personal, "")
 	return err
 }
 
@@ -317,8 +319,9 @@ func (l *Local) answerAgain(ctx context.Context, in store.AnswerIntent, personal
 // miss the answer before this one (its rows could not be stored), and a
 // second email would leave. The rows are stored like any refresh's, their
 // pins left as first seen: an answer sends no part, so a changed packet does
-// not refuse it (preparePut), and stays untrusted. An event gone meanwhile
-// is ErrPreconditionFailed: the client reads again.
+// not refuse it (preparePut), and stays untrusted. An event gone meanwhile,
+// or, when a.Seen, no longer the meeting answered (sameMeeting), is
+// ErrPreconditionFailed: the client reads again.
 func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWrite) (AnswerWrite, cache.StoredRow, error) {
 	fresh, err := l.listRows(ctx, w, uid)
 	if err != nil {
@@ -348,6 +351,9 @@ func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWri
 	})
 	if err != nil {
 		return AnswerWrite{}, cache.StoredRow{}, err
+	}
+	if a.Seen && !a.sameMeeting(now) {
+		return AnswerWrite{}, cache.StoredRow{}, preconditionFailed()
 	}
 	now.NoReply = a.NoReply
 	i := slices.IndexFunc(st.group.Rows, func(r cache.StoredRow) bool { return r.ID == now.MasterID })
