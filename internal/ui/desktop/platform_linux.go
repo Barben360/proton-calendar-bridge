@@ -243,6 +243,11 @@ func (n *notifier) handle(s *dbus.Signal) {
 	}
 }
 
+// markupEscape makes a notification body plain text for servers that render
+// markup in it (<b>, <a>, <img>): an answer alert quotes an event title that
+// a stranger wrote.
+var markupEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 // Notify shows n on the desktop through org.freedesktop.Notifications on the
 // session bus at addr ("" is DBUS_SESSION_BUS_ADDRESS). A click calls
 // onClick (nil: none) with n.Account, from a goroutine of its own (go through
@@ -266,7 +271,7 @@ func Notify(addr string, n ui.Notification, onClick func(account string)) error 
 	defer nt.mu.Unlock()
 	var id uint32
 	err = nt.conn.Object(notifBus, notifPath).CallWithContext(ctx, notifBus+".Notify", 0,
-		"pcb", uint32(0), "pcb-ui", n.Title, n.Body, []string{"default", "Open"}, map[string]dbus.Variant{}, int32(-1)).Store(&id)
+		"pcb", uint32(0), "pcb-ui", n.Title, markupEscape.Replace(n.Body), []string{"default", "Open"}, map[string]dbus.Variant{}, int32(-1)).Store(&id)
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}

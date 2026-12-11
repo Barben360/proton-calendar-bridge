@@ -282,6 +282,7 @@ func TestNotifyCodes(t *testing.T) {
 	for code, want := range map[string]bool{
 		ctl.CodeNeedsLogin: true, ctl.CodeNeedsCaptcha: true, ctl.CodeHumanVerification: true,
 		ctl.CodeKeyringLocked: true, ctl.CodeKeyringUnavailable: true, ctl.CodeKeyUnavailable: true,
+		ctl.CodeAnswerOutcomeUnknown: true, ctl.CodeAnswerNotRecorded: true, ctl.CodeMailScopeMissing: true,
 		ctl.CodeAccountStopped: false, ctl.CodeTLSExpired: false, ctl.CodeClientsUnreadable: false,
 	} {
 		var n ui.Notifier
@@ -290,6 +291,21 @@ func TestNotifyCodes(t *testing.T) {
 		if got := len(n.Next(ui.Build(status(a), now))) == 1; got != want {
 			t.Errorf("%s: notified = %v, want %v", code, got, want)
 		}
+	}
+}
+
+// Two pending answers raise the same alert code twice: the person is told
+// once, and told again only after the alert cleared (the Notifier keys on
+// account and code, documented in docs/desktop.md).
+func TestNotifyAnswerAlertOncePerAccountAndCode(t *testing.T) {
+	var n ui.Notifier
+	a := ready("a", time.Minute, 300)
+	a.Alerts = []ctl.Alert{errAlert("a", ctl.CodeAnswerNotRecorded), errAlert("a", ctl.CodeAnswerNotRecorded)}
+	if got := n.Next(ui.Build(status(a), now)); len(got) != 1 || got[0].Code != ctl.CodeAnswerNotRecorded {
+		t.Fatalf("two alerts of one code: %+v, want one notification", got)
+	}
+	if got := n.Next(ui.Build(status(a), now)); len(got) != 0 {
+		t.Fatalf("same alerts again: %+v, want none", got)
 	}
 }
 

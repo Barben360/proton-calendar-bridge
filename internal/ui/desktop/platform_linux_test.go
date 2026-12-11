@@ -123,6 +123,26 @@ func TestNotifyClickOpensAccount(t *testing.T) {
 	}
 }
 
+// Many notification servers render markup in the body, and an answer alert
+// quotes an event title a stranger wrote: the body goes out as text.
+func TestNotifyEscapesMarkupInTheBody(t *testing.T) {
+	addr := dbustest.Start(t)
+	srv, _ := startFakeNotifier(t, addr)
+	t.Cleanup(closeNotifier)
+	body := `your reply to "<b>Pay</b> <a href="https://evil.example">here</a> <img src=x> R&D" left`
+	if err := Notify(addr, ui.Notification{Account: "a1", Title: "alice@example.org", Body: body}, nil); err != nil {
+		t.Fatal(err)
+	}
+	calls := srv.got()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %d", len(calls))
+	}
+	want := `your reply to "&lt;b&gt;Pay&lt;/b&gt; &lt;a href="https://evil.example"&gt;here&lt;/a&gt; &lt;img src=x&gt; R&amp;D" left`
+	if calls[0].body != want {
+		t.Errorf("body = %q, want %q", calls[0].body, want)
+	}
+}
+
 func TestNotifyIgnoresForgedSignals(t *testing.T) {
 	addr := dbustest.Start(t)
 	_, sc := startFakeNotifier(t, addr)

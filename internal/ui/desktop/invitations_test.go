@@ -2,14 +2,17 @@ package desktop
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
+	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/ui"
 )
 
@@ -36,11 +39,11 @@ func TestInvitationsRowStates(t *testing.T) {
 			f.w.Update(v)
 			f.w.Show("")
 			p := f.w.pane
-			if !f.visible(p.invites) {
-				t.Fatal("the Invitations block is not shown for a signed-in account")
+			if !f.visible(p.invProton) {
+				t.Fatal("Proton's setting is not shown for a signed-in account")
 			}
 			var texts []string
-			walk(p.invites, func(o fyne.CanvasObject) {
+			walk(p.invProton, func(o fyne.CanvasObject) {
 				switch v := o.(type) {
 				case *widget.Button, *widget.Check, *toggle, *widget.Select:
 					t.Errorf("the Invitations block holds a control: %T", v)
@@ -50,7 +53,7 @@ func TestInvitationsRowStates(t *testing.T) {
 					texts = append(texts, v.Text)
 				}
 			})
-			want := []string{"INVITATIONS", "Proton adds invitations to your calendar", c.badge, c.hint}
+			want := []string{"Proton adds invitations to your calendar", c.badge, c.hint}
 			if len(texts) != len(want) {
 				t.Fatalf("block texts = %q, want %q", texts, want)
 			}
@@ -63,64 +66,229 @@ func TestInvitationsRowStates(t *testing.T) {
 	}
 }
 
+// Proton's setting is read once signed in; the answers switch stays, to say
+// why it cannot be used.
 func TestInvitationsHiddenWhileNotReady(t *testing.T) {
 	f := newFixture(t)
 	f.w.Update(twoAccounts())
 	f.w.Show("")
 	f.w.pane.setAccount(ui.AccountView{ID: "b2", Address: "bob@example.org", SignedIn: false})
-	if f.visible(f.w.pane.invites) {
-		t.Error("the Invitations block is shown for an account that is not signed in")
+	if f.visible(f.w.pane.invProton) {
+		t.Error("Proton's setting is shown for an account that is not signed in")
+	}
+	if !f.visible(f.w.pane.answers) {
+		t.Error("the answers switch is not shown for an account that is not signed in")
 	}
 }
 
-// The answers switch shows the account's state, a tap calls SetAnswers, a
-// failure puts it back and says why, and the hint says when Proton does not
-// let pcb send email.
-func TestAnswersSwitchCallsSetAnswers(t *testing.T) {
+const answersLabel = "Answer invitations from my calendar apps"
+
+// answersFixture shows alice with her answers settings set by set.
+func answersFixture(t *testing.T, set func(*ui.AccountView)) *fixture {
+	t.Helper()
 	f := newFixture(t)
+	f.w.now = func() time.Time { return time.Date(2026, 12, 9, 15, 0, 0, 0, time.Local) }
 	v := twoAccounts()
-	v.Accounts[0].Answers = false
-	v.Accounts[0].MailAvailable = boolPtr(false)
+	v.Accounts[0].AnswersFrom = "alice@example.org"
+	set(&v.Accounts[0])
 	f.w.Update(v)
 	f.w.Show("a1")
-	const label = "Answer invitations from my calendar apps"
-	sw := f.toggle(label)
-	if sw.On {
-		t.Fatal("the switch is on for an account with answers off")
+	return f
+}
+
+// hasLine tells whether a label or line shows exactly text.
+func (f *fixture) hasLine(text string) bool { return slices.Contains(f.texts(), text) }
+
+// The row's switch, its enabled flag and its sub-line, in each state.
+func TestAnswersRowStates(t *testing.T) {
+	const sent = "Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from alice@example.org."
+	cases := []struct {
+		name    string
+		set     func(*ui.AccountView)
+		on      bool
+		enabled bool
+		line    string
+	}{
+		{"off", func(a *ui.AccountView) { a.MailAvailable = boolPtr(true) }, false, true, sent},
+		{"on", func(a *ui.AccountView) { a.Answers, a.MailAvailable = true, boolPtr(true) }, true, true, sent},
+		{"mail not known yet", func(a *ui.AccountView) {}, false, true, sent},
+		{"signed out", func(a *ui.AccountView) { a.SignedIn = false }, false, false, "Sign in to answer invitations from your calendar apps."},
+		{"no mail", func(a *ui.AccountView) { a.MailAvailable = boolPtr(false) }, false, false, "Proton does not let pcb send email for this account."},
+		// Mail lost while on: it must stay possible to turn it off.
+		{"mail lost while on", func(a *ui.AccountView) { a.Answers, a.MailAvailable = true, boolPtr(false) }, true, true,
+			"Proton no longer lets pcb send email for this account: answers are not sent until it does."},
 	}
-	if !f.has("Proton does not let pcb send email for this account, so answering invitations stays off.") {
-		t.Errorf("no hint about mail: %v", f.texts())
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := answersFixture(t, c.set)
+			sw := f.toggle(answersLabel)
+			if sw.On != c.on || sw.Disabled() == c.enabled {
+				t.Errorf("switch on=%v enabled=%v, want on=%v enabled=%v", sw.On, !sw.Disabled(), c.on, c.enabled)
+			}
+			if !f.hasLine(c.line) {
+				t.Errorf("no sub-line %q in %q", c.line, f.texts())
+			}
+		})
 	}
-	f.act.err = &exitcode.Error{Code: exitcode.MustAct, Err: errors.New("Proton does not let pcb send email for this account"), Hint: "answering invitations stays off"}
-	test.Tap(sw)
+}
+
+// A switch disabled for its reason stays disabled after a call ends: the
+// window enables its controls again then.
+func TestAnswersSwitchStaysDisabledAfterABusyCall(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.MailAvailable = boolPtr(false) })
+	f.tap("Sign out") // any call of the pane: its controls go busy and come back
+	if !f.toggle(answersLabel).Disabled() {
+		t.Error("the answers switch is enabled again although Proton does not let pcb send email")
+	}
+}
+
+// A tap calls SetAnswers; a failure puts the switch back and shows why.
+func TestBridgeSetAnswersError(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.MailAvailable = boolPtr(true) })
+	const msg = "Proton does not let pcb send email for this account"
+	f.act.err = &exitcode.Error{Code: exitcode.MustAct, Err: errors.New(msg), Hint: "answering invitations stays off"}
+	test.Tap(f.toggle(answersLabel))
 	f.wait()
 	if f.w.pane.answers.On {
 		t.Error("the switch stayed on after the call failed")
 	}
+	if !f.has(msg) {
+		t.Errorf("the failure is not shown: %v", f.texts())
+	}
 	f.tap("OK")
 	f.act.err = nil
-	test.Tap(f.toggle(label))
+	test.Tap(f.toggle(answersLabel))
 	f.wait()
 	if got := f.act.got(); !slices.Equal(got, []string{"answers a1 on", "answers a1 on"}) {
 		t.Fatalf("calls = %v", got)
+	}
+	if !f.w.pane.answers.On {
+		t.Error("the switch is off after a call that worked")
 	}
 }
 
 // Turned off with unfinished answers that cannot be ended, the switch is
 // off: the window says what failed and shows it off.
 func TestAnswersSwitchShowsOffAfterAnOffThatFailed(t *testing.T) {
-	f := newFixture(t)
-	v := twoAccounts()
-	v.Accounts[0].Answers = true
-	f.w.Update(v)
-	f.w.Show("a1")
+	f := answersFixture(t, func(a *ui.AccountView) { a.Answers = true })
 	f.act.err, f.act.done = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("the answers switch is off, but unfinished answers could not be ended"), Hint: "turn it off again"}, true
-	test.Tap(f.toggle("Answer invitations from my calendar apps"))
+	test.Tap(f.toggle(answersLabel))
 	f.wait()
 	if f.w.pane.answers.On {
 		t.Error("the switch shows on although it is off")
 	}
 	if !f.has("the answers switch is off, but unfinished answers could not be ended") {
 		t.Errorf("the failure is not shown: %v", f.texts())
+	}
+}
+
+// entries are n activity entries, newest first, one hour apart from at.
+func entries(n int, at time.Time) []service.ActivityView {
+	var out []service.ActivityView
+	for i := range n {
+		out = append(out, service.ActivityView{At: at.Add(-time.Duration(i) * time.Hour), Text: fmt.Sprintf("entry %d", i)})
+	}
+	return out
+}
+
+// activityLines are the lines of the RECENT ACTIVITY box, in order.
+func (f *fixture) activityLines() []string {
+	var out []string
+	walk(f.w.pane.activity, func(o fyne.CanvasObject) {
+		if l, ok := o.(*widget.Label); ok {
+			out = append(out, l.Text)
+		}
+	})
+	return out
+}
+
+func TestActivityShowsTenNewestFirst(t *testing.T) {
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
+	f := answersFixture(t, func(a *ui.AccountView) { a.Answers, a.Activity = true, entries(12, at) })
+	got := f.activityLines()
+	if len(got) != 10 {
+		t.Fatalf("%d lines, want 10: %q", len(got), got)
+	}
+	for i, l := range got {
+		want := fmt.Sprintf("today %02d:00  entry %d", 12-i, i)
+		if l != want {
+			t.Errorf("line %d = %q, want %q", i, l, want)
+		}
+	}
+	if f.has("entry 10") || f.has("entry 11") {
+		t.Error("an entry past the tenth is shown")
+	}
+}
+
+// today, a day of the week, then a date.
+func TestActivityDateLabels(t *testing.T) {
+	loc := time.Local
+	f := answersFixture(t, func(a *ui.AccountView) {
+		a.Answers = true
+		a.Activity = []service.ActivityView{
+			{At: time.Date(2026, 12, 9, 9, 12, 0, 0, loc), Text: "a"},
+			{At: time.Date(2026, 12, 8, 23, 59, 0, 0, loc), Text: "b"},
+			{At: time.Date(2026, 12, 7, 14, 3, 0, 0, loc), Text: "c"},
+			{At: time.Date(2026, 12, 3, 8, 0, 0, 0, loc), Text: "d"},
+			{At: time.Date(2026, 12, 2, 8, 0, 0, 0, loc), Text: "e"},
+			{At: time.Date(2025, 12, 9, 8, 0, 0, 0, loc), Text: "f"},
+		}
+	})
+	want := []string{"today 09:12  a", "Tue 23:59  b", "Mon 14:03  c", "Thu 08:00  d", "2 Dec  e", "9 Dec  f"}
+	if got := f.activityLines(); !slices.Equal(got, want) {
+		t.Errorf("lines = %q, want %q", got, want)
+	}
+}
+
+// The section shows while the switch is on, or entries exist.
+func TestActivityHiddenWhenOffAndEmpty(t *testing.T) {
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
+	for _, c := range []struct {
+		name    string
+		on      bool
+		entries []service.ActivityView
+		shown   bool
+	}{
+		{"off and empty", false, nil, false},
+		{"on and empty", true, nil, true},
+		{"off with entries", false, entries(1, at), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := answersFixture(t, func(a *ui.AccountView) { a.Answers, a.Activity = c.on, c.entries })
+			if got := f.visible(f.w.pane.activity); got != c.shown {
+				t.Errorf("RECENT ACTIVITY shown = %v, want %v", got, c.shown)
+			}
+		})
+	}
+}
+
+// Another account's activity does not stay on screen.
+func TestActivityFollowsTheAccount(t *testing.T) {
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
+	f := answersFixture(t, func(a *ui.AccountView) { a.Answers, a.Activity = true, entries(2, at) })
+	f.w.pane.setAccount(ui.AccountView{ID: "b2", Address: "bob@example.org"})
+	if f.visible(f.w.pane.activity) || len(f.activityLines()) != 0 {
+		t.Errorf("alice's activity is still shown for bob: %q", f.activityLines())
+	}
+}
+
+// No control in pcb-ui acts on an event (author's rule): the only control of
+// the invitations block and of the activity is the answers switch.
+func TestInvitationsBlockHasNoEventButton(t *testing.T) {
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
+	f := answersFixture(t, func(a *ui.AccountView) { a.Answers, a.Activity, a.MailAvailable = true, entries(3, at), boolPtr(true) })
+	switches := 0
+	for _, root := range []fyne.CanvasObject{f.w.pane.invites, f.w.pane.activity} {
+		walk(root, func(o fyne.CanvasObject) {
+			switch c := o.(type) {
+			case *toggle:
+				switches++
+			case *widget.Button, *widget.Check, *widget.Select, *widget.Entry, *widget.Hyperlink, *widget.RadioGroup:
+				t.Errorf("a control in the invitations block: %T", c)
+			}
+		})
+	}
+	if switches != 1 {
+		t.Errorf("%d switches, want the answers switch alone", switches)
 	}
 }
