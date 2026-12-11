@@ -75,11 +75,14 @@ func (r *answerRate) add(now time.Time) { r.at = append(r.at, now) }
 
 // AnswerOutcome is what became of an answer that did not fail. Reply is
 // "sent", or "none" when no email was to leave (NoReply, or the answer was
-// recorded already). Recorded is false when the status write is left to the
-// background, or the event changed before it (the activity says so).
+// recorded already). Recorded: Proton holds the answer. When it does not,
+// Dropped tells what comes next: "" leaves the status write to the
+// background; else pcb gave the answer up and will not record it, and
+// Dropped is why, in the activity's words (dropEnded and the others).
 type AnswerOutcome struct {
 	Reply    string
 	Recorded bool
+	Dropped  string
 }
 
 // AnswerOutcome.Reply's values.
@@ -99,15 +102,51 @@ func replyOf(noReply bool) string {
 // releases the PUT's write first: answer waits for its turn, which the
 // calendar's lock must not delay, and takes the lock itself.
 func (l *Local) executeAnswer(ctx context.Context, w *write, uid string, p planned) error {
+	alarms := l.holdAlarms(w.calID, uid, p.Personal)
+	defer l.releaseAlarms(alarms)
 	w.unlock()
 	a := *p.Answer
 	a.Seen = true // p was planned on the version the client's PUT holds
-	_, err := l.answer(ctx, w.calID, uid, a, p.Personal, "")
+	_, err := l.answer(ctx, w.calID, uid, a, alarms, "")
 	return err
 }
 
+// waitingAlarms is the alarm changes of a PUT whose answer waits: no lock
+// is held meanwhile, so newer ones may be saved, which take theirs out
+// (alarmsReplaced). Local.alarmsMu guards writes.
+type waitingAlarms struct {
+	calID, uid string
+	writes     []PersonalWrite
+}
+
+// holdAlarms records the alarm changes of an answer about to wait, until
+// releaseAlarms. The calendar's lock is held, as it is for any save.
+func (l *Local) holdAlarms(calID, uid string, writes []PersonalWrite) *waitingAlarms {
+	h := &waitingAlarms{calID: calID, uid: uid, writes: slices.Clone(writes)}
+	l.alarmsMu.Lock()
+	defer l.alarmsMu.Unlock()
+	l.alarmsWaiting[h] = true
+	return h
+}
+
+func (l *Local) releaseAlarms(h *waitingAlarms) {
+	l.alarmsMu.Lock()
+	defer l.alarmsMu.Unlock()
+	delete(l.alarmsWaiting, h)
+}
+
+// alarmsOf is what is left of h, nil for a nil h.
+func (l *Local) alarmsOf(h *waitingAlarms) []PersonalWrite {
+	if h == nil {
+		return nil
+	}
+	l.alarmsMu.Lock()
+	defer l.alarmsMu.Unlock()
+	return slices.Clone(h.writes)
+}
+
 // answer gives a to the invitation uid of calendar calID, with the alarm
-// changes personal and, in the email, comment. In order:
+// changes alarms (nil for none) and, in the email, comment. In order:
 //
 //  1. its turn (answerTurn): the account's one answer in progress. An equal
 //     answer still unfinished sends nothing more (answerAgain); a different
@@ -130,8 +169,9 @@ func (l *Local) executeAnswer(ctx context.Context, w *write, uid string, p plann
 // email that may have left is RefuseReplyOutcomeUnknown: the intent stays.
 // Once it left, the answer succeeds: what could not be recorded stays in the
 // intent, for answerLoop; an event that changed under it ends the answer
-// (dropAnswer), its status not written.
-func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, personal []PersonalWrite, comment string) (AnswerOutcome, error) {
+// (dropAnswer), its status not written: AnswerOutcome.Dropped, and without
+// an email ErrPreconditionFailed too, since nothing was done at all.
+func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, alarms *waitingAlarms, comment string) (AnswerOutcome, error) {
 	pre, cancel := l.preSendContext(ctx)
 	defer cancel()
 	unlock, pending, err := l.answerTurn(ctx, pre, calID, uid, a)
@@ -148,7 +188,7 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, pe
 		return AnswerOutcome{}, preconditionFailed() // turned off since a was planned
 	}
 	if pending != nil {
-		return l.answerAgain(ctx, *pending, personal, unlock != nil)
+		return l.answerAgain(ctx, *pending, alarms, unlock != nil)
 	}
 
 	var rcp mail.Recipient
@@ -169,6 +209,9 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, pe
 	if !strings.EqualFold(a.Organizer, organizer) {
 		return AnswerOutcome{}, preconditionFailed() // rcp is another person's
 	}
+	// From here to the intent the calendar's lock is held: alarms saved
+	// before are out of these, and those saved after find the intent.
+	personal := l.alarmsOf(alarms)
 	if a.Previous == a.Answer.Status() {
 		if len(personal) > 0 {
 			err = l.executePersonal(ctx, w, uid, recoloured(personal, group))
@@ -225,16 +268,24 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, pe
 	out := AnswerOutcome{Reply: replyOf(a.NoReply)}
 	rec, cancelRec := context.WithTimeout(context.WithoutCancel(ctx), readBackTimeout)
 	defer cancelRec()
-	switch drop, err := l.recordAnswer(rec, &in); {
+	switch got, err := l.recordAnswer(rec, &in); {
 	case err != nil:
 		l.answerPending(ctx, &in, err)
-	case drop != "":
-		if err := l.dropAnswer(ctx, in, drop); err != nil {
+	case got.drop != "":
+		out.Dropped = got.drop
+		if err := l.dropAnswer(ctx, in, got.drop); err != nil {
 			l.serveLog().Warn("an answer that no longer holds could not be dropped", "calendar", calID)
+		}
+		if a.NoReply {
+			return out, preconditionFailed()
 		}
 	default:
 		out.Recorded = true
-		if err := l.answerRecorded(ctx, in, nil); err != nil {
+		var entry *store.ActivityEntry // the reply's says enough, but for refused reminders
+		if got.refused != nil {
+			entry = l.recordedEntry(in, got.refused)
+		}
+		if err := l.answerRecorded(ctx, in, entry); err != nil {
 			l.serveLog().Warn("a recorded answer could not be removed from the answers in progress", "calendar", calID)
 		}
 	}
@@ -262,10 +313,12 @@ func (l *Local) lockAnswers(ctx context.Context) (func(), error) {
 // is running, and none to the same invitation is unfinished. It returns
 // answerMu's release. pending is the unfinished answer to the invitation
 // when it is a's equal; unlock is then nil when the wait ended while
-// another answer, pending itself or one to another event, was running. A
-// different one still unfinished when pre ends is RefuseAnswerInFlight.
+// another answer, pending itself or one to another event, was running. One
+// that is not a's equal is first taken further at once, whatever its next
+// try: it may be over already, or need only Proton to be back. Still
+// unfinished when pre ends, it is RefuseAnswerInFlight.
 func (l *Local) answerTurn(ctx, pre context.Context, calID, uid string, a AnswerWrite) (unlock func(), pending *store.AnswerIntent, err error) {
-	for {
+	for tried := false; ; {
 		unlock, lockErr := l.lockAnswers(pre)
 		if lockErr != nil && ctx.Err() != nil {
 			return nil, nil, l.fail(ctx.Err()) // the caller hung up
@@ -281,6 +334,11 @@ func (l *Local) answerTurn(ctx, pre context.Context, calID, uid string, a Answer
 			return unlock, pending, nil
 		case lockErr != nil:
 			return nil, nil, l.answerInFlight(pending)
+		case !tried:
+			tried = true
+			l.settleHeld(pre, pending, false)
+			unlock()
+			continue
 		}
 		// Read while answerMu is held, as it is replaced: no removal is
 		// missed.
@@ -301,10 +359,13 @@ func (l *Local) answerTurn(ctx, pre context.Context, calID, uid string, a Answer
 }
 
 // equalAnswer reports whether the unfinished answer in says what a does: the
-// same answer, from the same address, to the same version of the event. One
-// recorded without an email does not stand for one that asks for it.
+// same answer, from the same address, to the same version of the event, on
+// a row that shows no other answer given elsewhere since (in would not be
+// written over it, and a is the person's word on it). One recorded without
+// an email does not stand for one that asks for it.
 func equalAnswer(in store.AnswerIntent, a AnswerWrite) bool {
-	return in.Answer == string(a.Answer) && strings.EqualFold(in.From, a.From) && in.Sequence == a.Sequence && (a.NoReply || !in.NoReply)
+	return in.Answer == string(a.Answer) && strings.EqualFold(in.From, a.From) && in.Sequence == a.Sequence &&
+		(a.Previous == in.Previous || a.Previous == a.Answer.Status()) && (a.NoReply || !in.NoReply)
 }
 
 // answerAgain is an answer equal to the unfinished one in: no email. It
@@ -312,12 +373,11 @@ func equalAnswer(in store.AnswerIntent, a AnswerWrite) bool {
 // unknown. The alarms last sent are the ones to write: they replace in's
 // when answerMu is held; when it is not, in is being recorded with its own,
 // so other ones are RefuseAnswerInFlight.
-func (l *Local) answerAgain(ctx context.Context, in store.AnswerIntent, personal []PersonalWrite, held bool) (AnswerOutcome, error) {
+func (l *Local) answerAgain(ctx context.Context, in store.AnswerIntent, alarms *waitingAlarms, held bool) (AnswerOutcome, error) {
 	if in.Step != store.StepSent {
 		return AnswerOutcome{}, outcomeUnknown()
 	}
-	alarms := intentAlarms(personal)
-	same := slices.EqualFunc(in.Alarms, alarms, func(x, y store.IntentAlarm) bool {
+	same := slices.EqualFunc(in.Alarms, intentAlarms(l.alarmsOf(alarms)), func(x, y store.IntentAlarm) bool {
 		return x.EventID == y.EventID && bytes.Equal(x.Notifications, y.Notifications)
 	})
 	switch {
@@ -325,7 +385,9 @@ func (l *Local) answerAgain(ctx context.Context, in store.AnswerIntent, personal
 	case !held:
 		return AnswerOutcome{}, l.answerInFlight(&in)
 	default:
-		if err := l.advanceAnswer(ctx, &in, nil, func(n *store.AnswerIntent) { n.Alarms = alarms }); err != nil {
+		// Read as the log is written: a save of newer ones takes its rows out
+		// of alarms first, then out of the log.
+		if err := l.advanceAnswer(ctx, &in, nil, func(n *store.AnswerIntent) { n.Alarms = intentAlarms(l.alarmsOf(alarms)) }); err != nil {
 			return AnswerOutcome{}, err
 		}
 		delete(l.answerDone, in.ID) // these are still to be written
@@ -416,6 +478,7 @@ func newIntent(calID, uid string, a AnswerWrite, personal []PersonalWrite, comme
 	in := store.AnswerIntent{
 		ID: rand.Text(), CalendarID: calID, EventID: a.MasterID, UID: uid,
 		Answer: string(a.Answer), Comment: comment, NoReply: a.NoReply, Sequence: a.Sequence, Previous: a.Previous,
+		Meeting:    ical.SharedSignedDigest(a.Event),
 		AttendeeID: a.AttendeeID, Upgrade: a.Upgrade, From: a.From, To: a.Organizer, Title: a.Title,
 		Step: store.StepPrepared, Created: now, NextTry: now.Add(answerBackoff(0)), Ends: a.Ends, Alarms: intentAlarms(personal),
 	}
@@ -536,19 +599,31 @@ func (l *Local) answerRecorded(ctx context.Context, in store.AnswerIntent, entry
 }
 
 // alarmsReplaced takes the alarms of the rows writes was just written to out
-// of the unfinished answer to uid, if there is one: the last ones saved
-// stay. The calendar's lock is held, as it is while an answer's alarms are
-// written (recordAnswer).
+// of the answers to uid that wait, then out of the unfinished one, if there
+// is one: the last ones saved stay. The calendar's lock is held, as it is
+// while an answer's alarms are written (recordAnswer).
 func (l *Local) alarmsReplaced(ctx context.Context, calID, uid string, writes []PersonalWrite) {
 	stale := func(a store.IntentAlarm) bool {
 		return slices.ContainsFunc(writes, func(p PersonalWrite) bool { return p.EventID == a.EventID })
 	}
+	waited := false
+	l.alarmsMu.Lock()
+	for h := range l.alarmsWaiting {
+		if h.calID == calID && h.uid == uid {
+			n := len(h.writes)
+			h.writes = slices.DeleteFunc(h.writes, func(p PersonalWrite) bool { return stale(store.IntentAlarm{EventID: p.EventID}) })
+			waited = waited || len(h.writes) < n
+		}
+	}
+	l.alarmsMu.Unlock()
 	in, err := l.intentOf(calID, uid)
-	if err == nil && in != nil && slices.ContainsFunc(in.Alarms, stale) {
+	// waited: answerAgain may be writing them into the log right now, which
+	// the read just made would not show.
+	if err == nil && (waited || in != nil && slices.ContainsFunc(in.Alarms, stale)) {
 		err = l.updateAnswers(ctx, func(log *store.AnswerLog) error {
-			for i := range log.Intents {
-				if log.Intents[i].ID == in.ID {
-					log.Intents[i].Alarms = slices.DeleteFunc(log.Intents[i].Alarms, stale)
+			for i, x := range log.Intents {
+				if x.CalendarID == calID && x.UID == uid {
+					log.Intents[i].Alarms = slices.DeleteFunc(x.Alarms, stale)
 				}
 			}
 			return nil
@@ -702,12 +777,12 @@ func (l *Local) sendReply(ctx context.Context, account string, in *store.AnswerI
 	}
 	from, kr, ok := ks.sender(in.From)
 	if !ok {
-		return mail.Result{Outcome: mail.OutcomeNotSent, Cause: errors.New("the invited address has no unlocked key")}
+		return l.neverSent(ctx, account, *in, errors.New("the invited address has no unlocked key"))
 	}
 	msg, err := mail.BuildReply(mail.Reply{From: in.From, To: in.To, ProtonOrganizer: rcp.Internal,
 		Answer: mail.Answer(in.Answer), Comment: in.Comment, Event: event, Now: l.o.Now()})
 	if err != nil {
-		return mail.Result{Outcome: mail.OutcomeNotSent, Cause: err, DraftLeft: in.DraftID != ""}
+		return l.neverSent(ctx, account, *in, err)
 	}
 	res := l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeNotSent}, func(ctx context.Context, c *api.Client) mail.Result {
 		l.answerRate.add(l.o.Now())
@@ -729,45 +804,89 @@ func (l *Local) resolveReply(ctx context.Context, account string, in store.Answe
 	})
 }
 
+// discardDraft deletes the draft of in, which was never sent (StepDrafted),
+// and says what it found: mail.Resolve with no grace to wait for.
+func (l *Local) discardDraft(ctx context.Context, account string, in store.AnswerIntent) mail.Result {
+	in.SendAt = time.Time{}
+	return l.resolveReply(ctx, account, in)
+}
+
+// neverSent is the result of a reply pcb gives up before any send of it
+// (in is not at StepSending), for cause: its draft, if there is one, is
+// deleted.
+func (l *Local) neverSent(ctx context.Context, account string, in store.AnswerIntent, cause error) mail.Result {
+	res := mail.Result{Outcome: mail.OutcomeNotSent, DraftID: in.DraftID, Cause: cause}
+	if in.DraftID == "" {
+		return res
+	}
+	draft := l.discardDraft(ctx, account, in)
+	if draft.Outcome == mail.OutcomeSent {
+		return draft
+	}
+	res.DraftLeft = draft.Outcome != mail.OutcomeNotSent
+	return res
+}
+
+// refusedForGood reports whether err is Proton's refusal of one call, which
+// the same call would get again: not a call that may have applied, nor one
+// that the session, the network, a rate or a human verification stopped.
+func refusedForGood(ctx context.Context, err error) bool {
+	var ae *api.Error
+	return errors.As(err, &ae) && !api.MayHaveApplied(err) && !api.SessionWide(ctx, err) && !humanVerificationAsked(err)
+}
+
 // rowStatus is an attendee's status on one row.
 type rowStatus struct {
 	eventID, attendeeID string
 	status              int
 }
 
+// recorded is what recordAnswer did when it did not fail.
+type recorded struct {
+	drop    string // why the answer no longer holds, nothing written; "" when Proton holds it
+	refused error  // Proton's refusal of the alarms, which are then given up
+}
+
+// errNotReadBack: every write of an answer was acknowledged, and the rows
+// could not be read to check it.
+var errNotReadBack = errors.New("the answer could not be read back")
+
 // recordAnswer makes Proton hold in's answer: the status of the account's
 // attendee on the master row, status 0 on each exception row, then in's
 // alarms. It first reads the rows (standing) and writes only what they do
-// not hold yet: drop says why the answer no longer holds, with nothing
-// written. It then reads the rows back into the cache, and is nil only when
-// they hold all of it, whatever Proton answered: every write may be
-// repeated. What they do hold is marked in in, which the caller records: an
-// answer given elsewhere from then on is not written over. An exception row
-// that is gone, or was answered elsewhere since, is left alone. The caller
-// bounds ctx (readBackTimeout).
-func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (drop string, err error) {
+// not hold yet. It then reads the rows back into the cache, and does not
+// fail only when they hold all of it, whatever Proton answered: every write
+// may be repeated. Alarms that Proton refuses for good are left out.
+//
+// What was done is marked in in as soon as it is, an acknowledged write
+// before any read back: the caller records in on a failure, and an answer
+// given elsewhere from then on is not written over, even one that says what
+// the row said before. An exception row that is gone, or was answered
+// elsewhere since, is left alone. The caller bounds ctx (readBackTimeout).
+func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recorded, error) {
 	w, err := l.beginWrite(ctx, in.CalendarID)
 	if err != nil {
-		return calendarGone(err)
+		drop, err := calendarGone(err)
+		return recorded{drop: drop}, err
 	}
 	defer w.unlock()
-	s, err := l.standing(ctx, w, *in)
+	s, err := l.standing(ctx, w, in)
 	if err != nil || s.drop != "" {
-		return s.drop, err
+		return recorded{drop: s.drop}, err
 	}
 	// Read under the calendar's lock: no save of newer alarms comes between
 	// (alarmsReplaced).
 	kept, err := l.intentByID(in.ID)
 	if err != nil {
-		return "", err
+		return recorded{}, err
 	}
 	if kept == nil {
-		return "", errIntentGone
+		return recorded{}, errIntentGone
 	}
 	in.Alarms = kept.Alarms
-	personal, err := alarmsToWrite(*in, s.group)
+	alarms, err := alarmsToWrite(*in, s.group)
 	if err != nil {
-		return "", err
+		return recorded{}, err
 	}
 	answer := mail.Answer(in.Answer).Status()
 	want := []rowStatus{{in.EventID, s.now.AttendeeID, answer}}
@@ -775,53 +894,88 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (drop 
 	if s.now.Previous != answer {
 		writes = append(writes, want[0])
 	}
+	var resets []store.IntentAttendee
 	for _, x := range s.now.Exceptions {
 		i := slices.IndexFunc(in.Exceptions, func(y store.IntentAttendee) bool { return y.EventID == x.EventID })
 		if i >= 0 && x.Previous != events.StatusNeedsAction && x.Previous == in.Exceptions[i].Previous {
 			reset := rowStatus{x.EventID, x.AttendeeID, events.StatusNeedsAction}
-			want, writes = append(want, reset), append(writes, reset)
+			want, writes, resets = append(want, reset), append(writes, reset), append(resets, in.Exceptions[i])
 		}
 	}
-	if len(writes) == 0 && len(personal) == 0 {
-		return "", nil
+	in.Exceptions = resets
+	if len(writes) == 0 && len(alarms) == 0 {
+		return recorded{}, nil
 	}
 
+	done := func(x rowStatus) {
+		if x.eventID == in.EventID {
+			in.Previous = answer
+		}
+		in.Exceptions = slices.DeleteFunc(in.Exceptions, func(y store.IntentAttendee) bool { return y.EventID == x.eventID })
+	}
 	now := l.o.Now().Unix()
 	failed := l.answerCall(ctx, w.account, func(ctx context.Context, c *api.Client) error {
 		for _, x := range writes {
 			if err := events.PutAttendeeStatus(ctx, c, in.CalendarID, x.eventID, x.attendeeID, x.status, now); err != nil {
 				return err
 			}
+			done(x)
 		}
 		return nil
 	})
-	if failed == nil && len(personal) > 0 {
-		_, sendErr, err := l.sendPersonal(ctx, w, personal)
-		failed = errors.Join(sendErr, err)
+	var out recorded
+	var wantAlarms []PersonalWrite
+	for _, p := range alarms { // one at a time: a refused row does not keep the next from its own
+		if failed == nil {
+			_, sendErr, err := l.sendPersonal(ctx, w, []PersonalWrite{p})
+			if err == nil && refusedForGood(ctx, sendErr) {
+				out.refused = cmp.Or(out.refused, sendErr)
+				continue
+			}
+			failed = errors.Join(sendErr, err)
+		}
+		wantAlarms = append(wantAlarms, p)
 	}
 	rows, err := l.listRows(ctx, w, in.UID)
 	if err != nil {
-		return "", errors.Join(failed, err)
+		if failed == nil {
+			failed = errNotReadBack
+		}
+		return recorded{}, errors.Join(failed, err)
 	}
 	stored := l.fault("store")
 	if stored == nil {
 		stored = l.storeRows(ctx, w, in.UID, rows)
 	}
-	missing := slices.DeleteFunc(want, func(x rowStatus) bool { return statusHeld(x, rows) })
-	if !slices.ContainsFunc(missing, func(x rowStatus) bool { return x.eventID == in.EventID }) {
-		in.Previous = answer
+	held := true
+	for _, x := range want {
+		if statusHeld(x, rows) {
+			done(x)
+		} else {
+			held = false
+		}
 	}
-	in.Exceptions = slices.DeleteFunc(slices.Clone(in.Exceptions), func(x store.IntentAttendee) bool {
-		return !slices.ContainsFunc(missing, func(m rowStatus) bool { return m.eventID == x.EventID })
-	})
-	if len(missing) > 0 || !personalHeld(personal, rows) {
-		return "", errors.Join(failed, notConfirmed())
+	if !held || !personalHeld(wantAlarms, rows) {
+		return recorded{}, errors.Join(failed, notConfirmed())
 	}
 	l.clearHuman(hvWrite)
 	if stored != nil {
 		w.log.Warn("an answer was recorded but the cache could not store it; the next sync pass will", "calendar", w.calID)
 	}
-	return "", nil
+	if out.refused != nil {
+		w.log.Warn("Proton refused an answer's reminders: they are not set", "calendar", w.calID, "cause", answerCause(out.refused))
+	}
+	return out, nil
+}
+
+// recordedEntry is the status-recorded entry of in; refused, when not nil,
+// is Proton's refusal of its alarms.
+func (l *Local) recordedEntry(in store.AnswerIntent, refused error) *store.ActivityEntry {
+	detail := ""
+	if refused != nil {
+		detail = "Proton refused the reminders: " + answerCause(refused)
+	}
+	return l.activity(in, store.ActivityStatusRecorded, detail)
 }
 
 // statusHeld reports whether rows, read back, hold x.
@@ -888,8 +1042,10 @@ type standing struct {
 // on it any more, the organizer raised its SEQUENCE, or the row's status is
 // neither the one before the answer nor the answer: another one was given
 // elsewhere. A read that fails, like rows that cannot be read, is an error
-// and never a reason to drop. The calendar's lock is held.
-func (l *Local) standing(ctx context.Context, w *write, in store.AnswerIntent) (standing, error) {
+// and never a reason to drop. A row that shows the answer is marked in in
+// (Previous): from then on the one before it is an answer given elsewhere
+// too. The calendar's lock is held.
+func (l *Local) standing(ctx context.Context, w *write, in *store.AnswerIntent) (standing, error) {
 	g, live, err := l.refreshRows(ctx, w, in.UID)
 	if err != nil {
 		return standing{}, err
@@ -924,7 +1080,9 @@ func (l *Local) standing(ctx context.Context, w *write, in store.AnswerIntent) (
 		s.drop = dropGone
 	case s.now.Sequence > in.Sequence:
 		s.drop = dropChanged
-	case s.now.Previous != in.Previous && s.now.Previous != s.now.Answer.Status():
+	case s.now.Previous == s.now.Answer.Status():
+		in.Previous = s.now.Previous
+	case s.now.Previous != in.Previous:
 		s.drop = dropElsewhere
 	}
 	return s, nil
@@ -996,12 +1154,14 @@ func answerCause(err error) string {
 		ue *url.Error
 	)
 	switch {
+	case errors.Is(err, errNotReadBack):
+		return "Proton could not be read back to check it"
 	case errors.As(err, &ae):
 		return fmt.Sprintf("Proton answered HTTP %d, code %d", ae.Status, ae.Code)
 	case errors.Is(err, api.ErrSessionEnded):
 		return "the Proton session ended"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne), errors.As(err, &ue),
-		errors.Is(err, events.ErrAmbiguous), errors.Is(err, mail.ErrAmbiguous):
+		errors.Is(err, events.ErrAmbiguous), errors.Is(err, mail.ErrAmbiguous), errorClass(err) == classNetwork:
 		return "Proton gave no usable answer"
 	case errors.Is(err, ErrWriteNotConfirmed):
 		return "Proton does not show it yet"

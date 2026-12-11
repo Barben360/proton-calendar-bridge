@@ -556,3 +556,33 @@ func TestIsSharedSignedChange(t *testing.T) {
 		}
 	}
 }
+
+// The digest changes exactly when the comparison it stands for does.
+func TestSharedSignedDigest(t *testing.T) {
+	ev := func(lines ...string) Component {
+		t.Helper()
+		in, err := ParseLenient([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u@x\r\nDTSTAMP:20270115T080000Z\r\n" +
+			strings.Join(lines, "\r\n") + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in.Master.Comp
+	}
+	start, end, rule := "DTSTART:20270115T080000Z", "DTEND:20270115T090000Z", "RRULE:FREQ=WEEKLY;COUNT=4"
+	was := ev(start, end, rule, "SUMMARY:Lunch")
+	for name, tc := range map[string]struct {
+		ev   Component
+		same bool
+	}{
+		"another title":     {ev(start, end, rule, "SUMMARY:Dinner"), true},
+		"the rule reworded": {ev(start, end, "RRULE:COUNT=4;FREQ=WEEKLY;INTERVAL=1"), true},
+		"another start":     {ev("DTSTART:20270115T083000Z", end, rule), false},
+		"another end":       {ev(start, "DTEND:20270115T100000Z", rule), false},
+		"another rule":      {ev(start, end, "RRULE:FREQ=WEEKLY;COUNT=5"), false},
+		"an occurrence out": {ev(start, end, rule, "EXDATE:20270122T080000Z"), false},
+	} {
+		if got := SharedSignedDigest(was) == SharedSignedDigest(tc.ev); got != tc.same || got == IsSharedSignedChange(was, tc.ev) {
+			t.Errorf("%s: same digest %t, want %t", name, got, tc.same)
+		}
+	}
+}

@@ -189,16 +189,18 @@ When an answer fails, pcb says which part did:
 | 502 `pcb:reply-not-sent` | the email did not leave; nothing was recorded | answer again |
 | 504 `pcb:reply-outcome-unknown` | Proton did not say whether the email left; nothing was recorded yet, and pcb never sends it again by itself | nothing: pcb keeps checking. If it finds the email sent, it records your answer; if Proton still has not sent it after 15 minutes, pcb deletes the draft and records nothing: answer again |
 | 429 `pcb:too-many-answers` | the account sent 20 answers within the hour | wait for the time in `Retry-After` |
-| 503 `pcb:answer-in-flight` | an earlier answer is not finished | wait for the time in `Retry-After` |
+| 503 `pcb:answer-in-flight` | an earlier answer to this invitation is not finished, and pcb could not finish it now | wait for the time in `Retry-After` |
 
 When the email left but Proton did not record your answer, the save is answered as done (204), since the organizer has your answer: pcb keeps it as unfinished and logs `an answer could not be recorded yet`.
 
 `pcb serve` finishes such answers by itself, also after a restart: it tries again after 30 seconds, 2 minutes, 10 minutes, then every hour. It gives up, without changing your answer in Proton, when:
 
 - the event has ended, is gone, or no longer invites you;
-- the organizer changed the event since: answer the new version;
+- the organizer changed the event since: answer the new version (once the email left, a new time counts only if the organizer's app numbered the change, as most do);
 - you answered differently elsewhere since: that answer stays;
 - you turn the switch off.
+
+If Proton records your answer but refuses the reminders saved with it, pcb does not try them again: its log says `Proton refused an answer's reminders`, and the event keeps the reminders it had.
 
 Reminders you save while an answer is unfinished are the ones kept. Reminders you change in Proton's apps in that time are not seen: the ones saved with the answer replace them.
 

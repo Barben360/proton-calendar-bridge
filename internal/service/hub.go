@@ -1344,13 +1344,14 @@ func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (Account
 	}
 	a, err := h.pick(info.ID)
 	if err != nil {
-		return AccountInfo{}, err
+		return info, err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), MaxWriteDuration)
 	defer cancel()
 	ctx, leave, err := a.enterLong(ctx) // an account being removed does not wait for it
 	if err != nil {
-		return AccountInfo{}, err
+		a.local.wakeAnswers()
+		return info, err
 	}
 	defer leave()
 	if err := a.local.dropAnswers(ctx, dropSwitchOff); err != nil {

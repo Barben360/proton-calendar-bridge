@@ -75,7 +75,9 @@ type Local struct {
 	answerSettled chan struct{}                   // closed, and replaced, each time an intent is removed
 	answerRate    answerRate                      // the replies of the last hour
 	answerDone    map[string]*store.ActivityEntry // the intents (by ID) wholly recorded at Proton that answers.sealed still holds, with the entry their removal adds (may be nil)
-	answerWake    chan struct{}                   // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
+	alarmsMu      sync.Mutex
+	alarmsWaiting map[*waitingAlarms]bool // the alarm changes of the answers that wait (guarded by alarmsMu, a leaf lock)
+	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
 	mgr           *gpa.Manager
 
 	clients *access.Store               // CalDAV app passwords, <state>/clients.json, sealed by o.Sealer; survives logout (ruling M3-R17)
@@ -212,6 +214,7 @@ func NewLocal(o Options) (*Local, error) {
 		answerSettled: make(chan struct{}),
 		answerDone:    map[string]*store.ActivityEntry{},
 		answerWake:    make(chan struct{}, 1),
+		alarmsWaiting: map[*waitingAlarms]bool{},
 
 		touching:     map[string]bool{},
 		touchTimeout: defaultTouchTimeout,

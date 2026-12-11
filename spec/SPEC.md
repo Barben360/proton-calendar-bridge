@@ -1353,11 +1353,12 @@ writes (PUT, DELETE) since M4.
 
   | Answer | When |
   |---|---|
-  | 204 | all of it is done; or the email left and the rest is not recorded (the intent is kept); or an equal answer whose email left is unfinished (nothing is sent) |
+  | 204 | all of it is done, but for alarms Proton refused for good (the activity says so); or the email left and the rest is not recorded: the intent is kept, or the answer was dropped because the event changed during the send (the activity says which; `AnswerOutcome.Dropped` for pcb's own callers); or an equal answer whose email left is unfinished (nothing is sent) |
+  | 412 | nothing was sent nor written: the event changed since the PUT was planned, the switch was turned off, or an answer without an email was dropped |
   | 502 `pcb:reply-not-sent` | a failure before the email left (a refresh that failed or a preparation out of time is a plain 503), or a definite refusal of it: the draft is deleted, nothing recorded, the intent dropped |
   | 504 `pcb:reply-outcome-unknown` | the send's outcome is unknown after reading its draft back, or an equal answer is at an earlier step than `sent`: nothing written, the intent kept |
   | 429 `pcb:too-many-answers` | 20 replies left within the hour (in memory, per account); `Retry-After` until the oldest is an hour old |
-  | 503 `pcb:answer-in-flight` | another answer is still unfinished after the pre-send budget; `Retry-After` until its next try, at least 30 s |
+  | 503 `pcb:answer-in-flight` | another answer is still unfinished after the pre-send budget, although the PUT had it tried once more at once; `Retry-After` until its next try, at least 30 s |
 
   The organizer's keys are read before the calendar's lock is taken. Once its turn comes,
   the answer is planned again from rows read again from Proton, so a client that
@@ -1373,7 +1374,13 @@ writes (PUT, DELETE) since M4.
   `TestAnswerRepeatedWhileRunningSendsOnce`, `TestAnswerRepeatedAfterACacheFailureSendsOnce`,
   `TestAnswerRefreshFailsSendsNothing`, `TestAnswerLookupLeavesTheCalendarFree`,
   `TestAnswerToAnEventChangedMeanwhileIs412`, `TestAnswerSurvivesAnUnrelatedChange`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
-  `TestAnswerSeriesResetsExceptionRows`, `TestAnswerQueuedWhenSwitchedOffSendsNothing`].
+  `TestAnswerSeriesResetsExceptionRows`, `TestAnswerQueuedWhenSwitchedOffSendsNothing`,
+  `TestDroppedAnswerSaysSoToItsCaller`, `TestDroppedAnswerWithoutAnEmailIs412`].
+  An unfinished answer is equal when it says the same from the same address, to the same SEQUENCE, and the
+  row shows no other answer given elsewhere since. One that is not equal is tried at once, its schedule
+  unchanged: it is then finished, dropped, or still unfinished and waited for [verified offline:
+  `TestAnswerAgainAfterAChangeElsewhereIsGiven`, `TestDifferentAnswerFinishesTheWaitingOne`,
+  `TestAnswerEqualPartstatIsNotEnough`].
 - Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
   `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
   next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.
@@ -1388,15 +1395,21 @@ writes (PUT, DELETE) since M4.
 
   An answer is dropped (`answer-dropped` in the activity, with the reason and what became of
   the email), its status not written, when: the event ended; its row or its calendar is gone, or the account is no
-  longer invited on it; the organizer raised its SEQUENCE (or, before the email, is another person); the row's status is neither the
-  one before the answer nor the answer (answered elsewhere); the invited address's key is
+  longer invited on it; the organizer raised its SEQUENCE or, before the email, changed its times or recurrence
+  without raising it (the intent keeps a digest of them) or is another person; the row's status is neither the
+  one before the answer nor the answer (answered elsewhere), or is the one before again once Proton
+  took or showed the answer; the invited address's key is
   no longer unlocked, before the email; or the switch is off. A read that fails never drops one. A dropped answer's draft
   that was never sent is deleted; one whose send was called is read back once, and deleted only past the 15 min.
   When the row already shows the answer before the email left, it was given elsewhere: no email is sent.
   Turning the switch off waits for the answer being given, then drops the unfinished ones,
-  served or not. Alarms saved while an answer is unfinished replace its own; a row's colour is
-  read when its alarms are written. Not detected: alarms changed in Proton's apps meanwhile (the answer's
-  are written), and, when `answers.sealed` could not be updated and pcb was then restarted, a return in Proton's apps to the
+  served or not; whatever keeps it from dropping them, a running `serve` is told to look at once. When `serve` stops, the try it cuts does not count: the answer is
+  kept, back at `upgraded` if the try deleted its draft. Alarms saved while an answer waits for its turn or is
+  unfinished replace its own; a row's colour is read when its alarms are written. Alarms that Proton refuses for good
+  (a 4xx other than 401 and 429) end the answer with its status recorded, the activity saying they were refused;
+  any other failure of theirs is tried again. Not detected: alarms changed in Proton's apps meanwhile, or
+  saved as Proton already holds them (the answer's are written); an event moved without a higher SEQUENCE once the email left
+  (the status is written); and, when `answers.sealed` could not be updated and pcb was then restarted, a return in Proton's apps to the
   status before the answer [verified offline: `TestAnswerTimedOutSendCompletesLater`,
   `TestRestartResumesEachStep`, `TestBackoffSchedule`, `TestResolveNotSentAfterGrace`,
   `TestRetryDroppedWhenOrganizerUpdates`, `TestRetryDroppedWhenEventEnds`, `TestRetryDroppedWhenRowGone`,
@@ -1404,7 +1417,12 @@ writes (PUT, DELETE) since M4.
   `TestDroppedAnswerAndItsDraft`, `TestFailedReadNeverDrops`, `TestResumeDraftUnreadableBacksOff`,
   `TestResumeSameAnswerGivenElsewhereSendsNothing`, `TestRetryKeepsTheAnswerGivenBackElsewhere`,
   `TestAlarmsChangedWhileAnAnswerIsPendingWin`, `TestAnswerKeepsAColourChangedMeanwhile`,
-  `TestStuckAnswerDoesNotBlockTheOthers`, `TestSwitchOffDropsPending`, `TestSwitchOffLetsInFlightFinish`].
+  `TestStuckAnswerDoesNotBlockTheOthers`, `TestSwitchOffDropsPending`, `TestSwitchOffLetsInFlightFinish`,
+  `TestRetryAfterACutReadBackOverwritesNothing`, `TestServeStopDuringTheReadBackOverwritesNothing`,
+  `TestAnswerSeenThenTakenBackIsDropped`, `TestRetryKeepsAnOccurrenceAnsweredAgain`,
+  `TestResumeToAMovedMeetingIsDropped`, `TestSharedSignedDigest`, `TestRefusedRemindersEndTheAnswer`,
+  `TestRemindersSavedWhileAnAnswerWaitsWin`, `TestServeStopDuringAResumedUploadKeepsTheAnswer`,
+  `TestRefusedUpgradeDeletesTheDraft`, `TestSwitchOffThatCannotDropWakesTheWorker`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when
   its write gate is open (§5.3), read alone when the gate is closed; read always

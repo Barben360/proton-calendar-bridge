@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -93,7 +94,8 @@ func (l *Local) wakeAnswers() {
 // when the switch is off) one step of the way further, or ends it
 // (resumeAnswer). Each runs on its own turn: one that cannot go on, or that
 // makes pcb panic, is tried again later and holds up no other. It returns
-// early when ctx ends (Serve stops), the answer in progress left as it is.
+// early when ctx ends (Serve stops): the answer in progress is kept, its try
+// not counted, at a step the next start goes on from.
 func (l *Local) settleAnswers(ctx context.Context, all bool) {
 	log, err := l.answers.Load()
 	if err != nil {
@@ -124,17 +126,33 @@ func (l *Local) settleAnswer(ctx context.Context, id string, all bool) {
 	if err != nil || in == nil || !all && l.o.Now().Before(in.NextTry) {
 		return
 	}
+	l.settleHeld(ctx, in, true)
+}
+
+// settleHeld takes in one step of the way further (resumeAnswer), or records
+// what the failed try did and learned. scheduled: the try is answerLoop's,
+// and sets the next one; an answer that comes behind in also tries
+// (answerTurn), which changes nothing to the schedule. answerMu is held.
+func (l *Local) settleHeld(ctx context.Context, in *store.AnswerIntent, scheduled bool) {
 	step := in.Step
-	err = serveGuarded(l.serveLog(), "an unfinished answer", func() error { return l.resumeAnswer(ctx, in) })
-	if err != nil && ctx.Err() == nil {
-		l.retryAnswer(ctx, in, step, err)
+	err := serveGuarded(l.serveLog(), "an unfinished answer", func() error { return l.resumeAnswer(ctx, in) })
+	if err != nil {
+		l.retryAnswer(ctx, in, step, scheduled, err)
 	}
 }
 
-// retryAnswer postpones in after one more failed try, which began at step.
-// The activity gets an entry only for what the try changed: its email may
-// have left, or it left and its status waits.
-func (l *Local) retryAnswer(ctx context.Context, in *store.AnswerIntent, step store.AnswerStep, cause error) {
+// retryAnswer records in after a failed try, which began at step, and
+// postpones it when the try was a scheduled one. The activity gets an entry
+// only for what the try changed: its email may have left, or it left and its
+// status waits. A try cut by ctx's end is not a failure: in is recorded as
+// it is.
+func (l *Local) retryAnswer(ctx context.Context, in *store.AnswerIntent, step store.AnswerStep, scheduled bool, cause error) {
+	if ctx.Err() != nil {
+		if err := l.advanceAnswer(ctx, in, nil, func(*store.AnswerIntent) {}); err != nil {
+			l.serveLog().Warn("an unfinished answer's progress could not be recorded", "calendar", in.CalendarID)
+		}
+		return
+	}
 	detail := answerCause(cause)
 	l.serveLog().Warn("an unfinished answer could not be finished", "calendar", in.CalendarID, "step", in.Step, "cause", detail)
 	var entry *store.ActivityEntry
@@ -145,6 +163,9 @@ func (l *Local) retryAnswer(ctx context.Context, in *store.AnswerIntent, step st
 		entry = l.activity(*in, store.ActivityStatusPending, detail)
 	}
 	err := l.advanceAnswer(ctx, in, entry, func(n *store.AnswerIntent) {
+		if !scheduled {
+			return
+		}
 		n.Attempts++
 		n.NextTry = l.o.Now().Add(answerBackoff(n.Attempts))
 	})
@@ -184,14 +205,14 @@ func (l *Local) resumeAnswer(ctx context.Context, in *store.AnswerIntent) error 
 	}
 	rec, cancel := context.WithTimeout(ctx, readBackTimeout)
 	defer cancel()
-	drop, err := l.recordAnswer(rec, in)
+	got, err := l.recordAnswer(rec, in)
 	switch {
 	case err != nil:
 		return err
-	case drop != "":
-		return l.dropAnswer(ctx, *in, drop)
+	case got.drop != "":
+		return l.dropAnswer(ctx, *in, got.drop)
 	}
-	return l.answerRecorded(ctx, *in, l.activity(*in, store.ActivityStatusRecorded, ""))
+	return l.answerRecorded(ctx, *in, l.recordedEntry(*in, got.refused))
 }
 
 // resumeReply takes in, not at StepSent yet, there: the upgrade and the
@@ -208,7 +229,7 @@ func (l *Local) resumeReply(ctx context.Context, in *store.AnswerIntent) (ended 
 		s.drop, err = calendarGone(err)
 	} else {
 		defer w.unlock()
-		s, err = l.standing(pre, w, *in)
+		s, err = l.standing(pre, w, in)
 	}
 	if err != nil {
 		return false, err
@@ -216,8 +237,8 @@ func (l *Local) resumeReply(ctx context.Context, in *store.AnswerIntent) (ended 
 	sends := !in.NoReply && in.Step != store.StepSending
 	switch {
 	case s.drop != "":
-	case sends && !strings.EqualFold(s.now.Organizer, in.To):
-		s.drop = dropChanged
+	case sends && (!strings.EqualFold(s.now.Organizer, in.To) || in.Meeting != "" && in.Meeting != ical.SharedSignedDigest(s.now.Event)):
+		s.drop = dropChanged // another organizer, or times the person never saw (sameMeeting)
 	case sends && s.keyless:
 		s.drop = dropKeyless
 	}
@@ -237,11 +258,11 @@ func (l *Local) resumeReply(ctx context.Context, in *store.AnswerIntent) (ended 
 	recorded := s.now.Previous == s.now.Answer.Status()
 	if s.now.Upgrade && !recorded {
 		if err := l.upgradeInvitation(run, w, rowOf(s.group, in.EventID), in.From); err != nil {
-			var ae *api.Error
-			if errors.As(err, &ae) && !api.SessionWide(run, err) && !humanVerificationAsked(err) {
-				return true, l.endNotSent(ctx, *in, mail.Result{Cause: err, DraftLeft: in.DraftID != ""})
+			if !refusedForGood(run, err) {
+				return false, err
 			}
-			return false, err
+			w.unlock()
+			return l.replyResumed(ctx, in, l.neverSent(ctx, w.account, *in, err))
 		}
 		if err := l.advanceAnswer(ctx, in, nil, func(n *store.AnswerIntent) {
 			if n.Step == store.StepPrepared {
@@ -274,7 +295,9 @@ func (l *Local) resumeReply(ctx context.Context, in *store.AnswerIntent) (ended 
 // replyResumed goes on after the send or the read back of a resumed answer.
 // Sent, in is at StepSent, its status to be written. Not sent, in is ended,
 // unless nothing was decided for good: its draft could not be read, or no
-// draft was made and the cause may pass.
+// draft was made and the cause may pass, or ctx ended first (Serve stops)
+// with no send called: in then goes back to the step the next start can
+// send from, StepUpgraded when its draft was deleted.
 func (l *Local) replyResumed(ctx context.Context, in *store.AnswerIntent, res mail.Result) (ended bool, err error) {
 	switch res.Outcome {
 	case mail.OutcomeSent:
@@ -286,6 +309,18 @@ func (l *Local) replyResumed(ctx context.Context, in *store.AnswerIntent, res ma
 		return false, cmp.Or(res.Cause, outcomeUnknown())
 	case mail.OutcomeNotSent:
 	}
+	// ErrNotSent: the send was called and nothing left. Any other result at
+	// StepSending keeps to the rule: never a second send.
+	if ctx.Err() != nil && (in.Step != store.StepSending || errors.Is(res.Cause, api.ErrNotSent)) {
+		switch {
+		case in.DraftID == "":
+		case res.DraftLeft:
+			in.Step, in.SendAt = store.StepDrafted, time.Time{}
+		default:
+			in.Step, in.DraftID, in.SendAt = store.StepUpgraded, "", time.Time{}
+		}
+		return false, res.Cause
+	}
 	again := errors.Is(res.Cause, errNotTried) || errors.Is(res.Cause, mail.ErrDraftUnread) ||
 		in.DraftID == "" && api.SessionWide(ctx, res.Cause) && !errors.Is(res.Cause, mail.ErrAmbiguous)
 	if again {
@@ -294,21 +329,19 @@ func (l *Local) replyResumed(ctx context.Context, in *store.AnswerIntent, res ma
 	return true, l.endNotSent(ctx, *in, res)
 }
 
-// discardDraft deletes the draft of in, which was never sent (StepDrafted),
-// and says what it found: mail.Resolve with no grace to wait for.
-func (l *Local) discardDraft(ctx context.Context, account string, in store.AnswerIntent) mail.Result {
-	in.SendAt = time.Time{}
-	return l.resolveReply(ctx, account, in)
-}
-
 // dropAnswers ends every unfinished answer (dropAnswer), in Serve or not: the
 // switch is turned off. It waits for its turn on ctx, so an answer being
 // given finishes first. The drafts left are looked at within
-// readBackTimeout in all.
-func (l *Local) dropAnswers(ctx context.Context, reason string) error {
+// readBackTimeout in all. Whatever fails, answerLoop, which reads the switch
+// too, is woken to end what is left.
+func (l *Local) dropAnswers(ctx context.Context, reason string) (err error) {
+	defer func() {
+		if err != nil {
+			l.wakeAnswers()
+		}
+	}()
 	unlock, err := l.lockAnswers(ctx)
 	if err != nil {
-		l.wakeAnswers() // answerLoop reads the switch too
 		return l.fail(err)
 	}
 	defer unlock()

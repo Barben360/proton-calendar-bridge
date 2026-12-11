@@ -286,10 +286,11 @@ func partstat(t *testing.T, data []byte, from, to string) []byte {
 	return edit(t, data, "PARTSTAT="+from+":mailto:"+answerMe, "PARTSTAT="+to+":mailto:"+answerMe)
 }
 
-// pendingIntent is an unfinished "accepted" to the invitation, at step.
-func (a *answerRig) pendingIntent(t *testing.T, step store.AnswerStep) {
+// pendingIntent is an unfinished "accepted" to the invitation, at step. row
+// is the invitation's; none, and any try to finish it finds it over.
+func (a *answerRig) pendingIntent(t *testing.T, step store.AnswerStep, row ...string) {
 	t.Helper()
-	in := store.AnswerIntent{ID: "earlier", CalendarID: a.cal, EventID: "row", UID: invUID, Answer: "accepted", Sequence: 1,
+	in := store.AnswerIntent{ID: "earlier", CalendarID: a.cal, EventID: strings.Join(append(row, ""), ""), UID: invUID, Answer: "accepted", Sequence: 1,
 		AttendeeID: "att", From: answerMe, To: answerBoss, Title: "Board review", DraftID: "draft", Step: step,
 		Created: t0, SendAt: t0, NextTry: t0.Add(10 * time.Minute)}
 	if err := a.answers().Update(t.Context(), func(log *store.AnswerLog) error { log.Intents = append(log.Intents, in); return nil }); err != nil {
@@ -676,14 +677,14 @@ func TestAnswerWithAlarmChange(t *testing.T) {
 	a.wantLog(t, "", store.ActivityReplySent)
 }
 
-// Alarms that Proton refuses after the answer was recorded are kept for a
-// later try, the answer's own success told to the client.
+// Alarms that Proton could not take after the answer was recorded are kept
+// for a later try, the answer's own success told to the client.
 func TestAnswerAlarmsFailStaysPending(t *testing.T) {
 	t.Parallel()
 	a := newAnswerRig(t, seedInvitation(nil))
 	a.hook(nil, func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, "/personal") {
-			return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+			return protonSays(req, http.StatusServiceUnavailable, 0), nil
 		}
 		return nil, nil
 	})
@@ -759,7 +760,8 @@ func TestAnswerEqualInFlightSendsNothing(t *testing.T) {
 
 // What is not the same answer, although its PARTSTAT is: to a newer version
 // of the event, from another address, or with an email where the first had
-// none. It is never told "done" on the first one's account.
+// none. It is never told "done" on the first one's account: that one, over
+// here, is ended at once, and this one sends its own email.
 func TestAnswerEqualPartstatIsNotEnough(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*store.AnswerIntent){
@@ -769,27 +771,31 @@ func TestAnswerEqualPartstatIsNotEnough(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, protontest.Options{}, seedInvitation(nil))
-			r.svc.SetPreSendBudget(time.Second)
-			a := startAnswerRig(t, r)
+			a := newAnswerRig(t, seedInvitation(nil))
 			a.pendingIntent(t, store.StepSent)
 			if err := a.answers().Update(t.Context(), func(log *store.AnswerLog) error { change(&log.Intents[0]); return nil }); err != nil {
 				t.Fatal(err)
 			}
-			wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusServiceUnavailable, "answer-in-flight")
+			wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+			if n := len(a.f.SentMail()); n != 1 || !slices.Equal(a.statuses(), []int{3}) {
+				t.Errorf("%d emails, statuses %v; want this answer's own", n, a.statuses())
+			}
+			a.wantLog(t, "", store.ActivityAnswerDropped, store.ActivityReplySent)
 		})
 	}
 }
 
-// A different answer while the first is unfinished waits for the pre-send
-// budget, then 503 with the wait until the first's next try; nothing is
-// sent.
+// A different answer while the first is unfinished, and cannot be finished
+// yet, waits for the pre-send budget, then 503 with the wait until the
+// first's next try, which the PUT's own try does not move; nothing is sent.
 func TestAnswerDifferentInFlight503(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, protontest.Options{}, seedInvitation(nil))
+	var id string
+	r := newRig(t, protontest.Options{}, seedInvitation(&id))
 	r.svc.SetPreSendBudget(time.Second)
 	a := startAnswerRig(t, r)
-	a.pendingIntent(t, store.StepSending)
+	a.pendingIntent(t, store.StepSending, id)
+	a.hook(nil, failing(http.StatusForbidden, isDraftRead))
 	body := partstat(t, a.get(t), "NEEDS-ACTION", "DECLINED")
 	began := time.Now()
 	rec := a.putDAV(t, body)
@@ -807,7 +813,9 @@ func TestAnswerDifferentInFlight503(t *testing.T) {
 	if o := a.order(); len(o) != 0 {
 		t.Errorf("writes %v, want none", o)
 	}
-	a.wantLog(t, store.StepSending)
+	if in := a.wantLog(t, store.StepSending); in.Attempts != 0 {
+		t.Errorf("%d attempts, want the worker's alone counted", in.Attempts)
+	}
 }
 
 // An answer to another event holds the account's turn past the budget: the
@@ -1348,14 +1356,17 @@ func TestAnswerChangedWhileRunningSendsBothInOrder(t *testing.T) {
 // runs: the wait ends with the settling, not with the budget.
 func TestAnswerWaitsForTheUnfinishedOne(t *testing.T) {
 	t.Parallel()
-	a := newAnswerRig(t, seedInvitation(nil))
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
 	body := partstat(t, a.get(t), "NEEDS-ACTION", "DECLINED")
-	a.pendingIntent(t, store.StepSent)
+	a.pendingIntent(t, store.StepSent, id)
+	a.hook(nil, failing(http.StatusServiceUnavailable, isStatus))
 	waiting := make(chan struct{})
 	a.svc.OnAnswerWait(func() { close(waiting) })
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- a.do(t.Context(), http.MethodPut, a.url(), body) }()
 	await(t, waiting, "the second answer to wait")
+	a.hook(nil, nil)
 	if err := a.svc.SettleAnswer(t.Context(), "earlier"); err != nil {
 		t.Fatal(err)
 	}
