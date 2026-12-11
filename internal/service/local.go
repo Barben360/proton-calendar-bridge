@@ -77,6 +77,7 @@ type Local struct {
 	answerDone    map[string]*store.ActivityEntry // the intents (by ID) wholly recorded at Proton that answers.sealed still holds, with the entry their removal adds (may be nil)
 	alarmsMu      sync.Mutex
 	alarmsWaiting map[*waitingAlarms]bool // the alarm changes of the answers that wait (guarded by alarmsMu, a leaf lock)
+	answerAsked   sync.Map                // the intents (by ID) to try now, whatever their next try (askAnswer)
 	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
 	mgr           *gpa.Manager
 

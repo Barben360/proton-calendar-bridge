@@ -90,12 +90,20 @@ func (l *Local) wakeAnswers() {
 	}
 }
 
-// settleAnswers takes each unfinished answer that is due (all: every one, as
-// when the switch is off) one step of the way further, or ends it
-// (resumeAnswer). Each runs on its own turn: one that cannot go on, or that
-// makes pcb panic, is tried again later and holds up no other. It returns
-// early when ctx ends (Serve stops): the answer in progress is kept, its try
-// not counted, at a step the next start goes on from.
+// askAnswer makes answerLoop try the unfinished answer id now, whatever its
+// next try, which stays as it is.
+func (l *Local) askAnswer(id string) {
+	l.answerAsked.Store(id, true)
+	l.wakeAnswers()
+}
+
+// settleAnswers takes each unfinished answer that is due or asked for
+// (askAnswer; all: every one, as when the switch is off) one step of the way
+// further, or ends it (resumeAnswer). Each runs on its own turn: one that
+// cannot go on, or that makes pcb panic, is tried again later and holds up
+// no other. It returns early when ctx ends (Serve stops): the answer in
+// progress is kept, its try not counted, at a step the next start goes on
+// from.
 func (l *Local) settleAnswers(ctx context.Context, all bool) {
 	log, err := l.answers.Load()
 	if err != nil {
@@ -108,34 +116,32 @@ func (l *Local) settleAnswers(ctx context.Context, all bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		if all || !l.o.Now().Before(in.NextTry) {
+		if _, asked := l.answerAsked.Load(in.ID); all || asked || !l.o.Now().Before(in.NextTry) {
 			l.settleAnswer(ctx, in.ID, all)
 		}
 	}
 }
 
 // settleAnswer is settleAnswers for the answer id, read again once it has
-// its turn: the answer that had it may have ended it, or postponed it.
+// its turn: the answer that had it may have ended it, or postponed it. A try
+// that was only asked for changes nothing to the schedule.
 func (l *Local) settleAnswer(ctx context.Context, id string, all bool) {
 	unlock, err := l.lockAnswers(ctx)
 	if err != nil {
 		return
 	}
 	defer unlock()
+	_, asked := l.answerAsked.LoadAndDelete(id)
 	in, err := l.intentByID(id)
-	if err != nil || in == nil || !all && l.o.Now().Before(in.NextTry) {
+	if err != nil || in == nil {
 		return
 	}
-	l.settleHeld(ctx, in, true)
-}
-
-// settleHeld takes in one step of the way further (resumeAnswer), or records
-// what the failed try did and learned. scheduled: the try is answerLoop's,
-// and sets the next one; an answer that comes behind in also tries
-// (answerTurn), which changes nothing to the schedule. answerMu is held.
-func (l *Local) settleHeld(ctx context.Context, in *store.AnswerIntent, scheduled bool) {
+	scheduled := all || !l.o.Now().Before(in.NextTry)
+	if !scheduled && !asked {
+		return
+	}
 	step := in.Step
-	err := serveGuarded(l.serveLog(), "an unfinished answer", func() error { return l.resumeAnswer(ctx, in) })
+	err = serveGuarded(l.serveLog(), "an unfinished answer", func() error { return l.resumeAnswer(ctx, in) })
 	if err != nil {
 		l.retryAnswer(ctx, in, step, scheduled, err)
 	}

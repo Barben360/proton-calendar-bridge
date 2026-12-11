@@ -1376,11 +1376,13 @@ writes (PUT, DELETE) since M4.
   `TestAnswerToAnEventChangedMeanwhileIs412`, `TestAnswerSurvivesAnUnrelatedChange`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
   `TestAnswerSeriesResetsExceptionRows`, `TestAnswerQueuedWhenSwitchedOffSendsNothing`,
   `TestDroppedAnswerSaysSoToItsCaller`, `TestDroppedAnswerWithoutAnEmailIs412`].
-  An unfinished answer is equal when it says the same from the same address, to the same SEQUENCE, and the
+  An unfinished answer is equal when it says the same from the same address, to the same SEQUENCE, times and recurrence, and the
   row shows no other answer given elsewhere since. One that is not equal is tried at once, its schedule
-  unchanged: it is then finished, dropped, or still unfinished and waited for [verified offline:
+  unchanged: it is then finished, dropped, or still unfinished and waited for. The background makes that try: an
+  email it starts is not cut when the PUT's client hangs up or its 20 s budget ends (503) [verified offline:
   `TestAnswerAgainAfterAChangeElsewhereIsGiven`, `TestDifferentAnswerFinishesTheWaitingOne`,
-  `TestAnswerEqualPartstatIsNotEnough`].
+  `TestAnswerEqualPartstatIsNotEnough`, `TestSameAnswerToTheMovedMeetingIsGiven`,
+  `TestEmailOfTheEarlierAnswerOutlivesThePUT`].
 - Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
   `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
   next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.
@@ -1397,8 +1399,9 @@ writes (PUT, DELETE) since M4.
   the email), its status not written, when: the event ended; its row or its calendar is gone, or the account is no
   longer invited on it; the organizer raised its SEQUENCE or, before the email, changed its times or recurrence
   without raising it (the intent keeps a digest of them) or is another person; the row's status is neither the
-  one before the answer nor the answer (answered elsewhere), or is the one before again once Proton
-  took or showed the answer; the invited address's key is
+  one before the answer nor the answer (answered elsewhere), or is the one before again once pcb
+  read the answer in the rows, or could not read them after Proton acknowledged it (an acknowledged status that the
+  rows read do not show was not recorded: it is written again); the invited address's key is
   no longer unlocked, before the email; or the switch is off. A read that fails never drops one. A dropped answer's draft
   that was never sent is deleted; one whose send was called is read back once, and deleted only past the 15 min.
   When the row already shows the answer before the email left, it was given elsewhere: no email is sent.
@@ -1420,6 +1423,7 @@ writes (PUT, DELETE) since M4.
   `TestAlarmsChangedWhileAnAnswerIsPendingWin`, `TestAnswerKeepsAColourChangedMeanwhile`,
   `TestStuckAnswerDoesNotBlockTheOthers`, `TestSwitchOffDropsPending`, `TestSwitchOffLetsInFlightFinish`,
   `TestRetryAfterACutReadBackOverwritesNothing`, `TestServeStopDuringTheReadBackOverwritesNothing`,
+  `TestAcknowledgedStatusNotShownIsWrittenAgain`, `TestAcknowledgedResetNotShownIsMadeAgain`,
   `TestAnswerSeenThenTakenBackIsDropped`, `TestRetryKeepsAnOccurrenceAnsweredAgain`,
   `TestResumeToAMovedMeetingIsDropped`, `TestSharedSignedDigest`, `TestRefusedRemindersEndTheAnswer`,
   `TestRemindersSavedWhileAnAnswerWaitsWin`, `TestServeStopDuringAResumedUploadKeepsTheAnswer`,

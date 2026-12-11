@@ -314,11 +314,13 @@ func (l *Local) lockAnswers(ctx context.Context) (func(), error) {
 // answerMu's release. pending is the unfinished answer to the invitation
 // when it is a's equal; unlock is then nil when the wait ended while
 // another answer, pending itself or one to another event, was running. One
-// that is not a's equal is first taken further at once, whatever its next
-// try: it may be over already, or need only Proton to be back. Still
-// unfinished when pre ends, it is RefuseAnswerInFlight.
+// that is not a's equal is first tried at once, whatever its next try
+// (askAnswer): it may be over already, or need only Proton to be back. Still
+// unfinished when pre ends, it is RefuseAnswerInFlight. answerLoop makes that
+// try, not a: an email it starts is cut neither by a's caller hanging up nor
+// by the end of pre, and a waits for it no longer than pre.
 func (l *Local) answerTurn(ctx, pre context.Context, calID, uid string, a AnswerWrite) (unlock func(), pending *store.AnswerIntent, err error) {
-	for tried := false; ; {
+	for asked := false; ; {
 		unlock, lockErr := l.lockAnswers(pre)
 		if lockErr != nil && ctx.Err() != nil {
 			return nil, nil, l.fail(ctx.Err()) // the caller hung up
@@ -334,11 +336,9 @@ func (l *Local) answerTurn(ctx, pre context.Context, calID, uid string, a Answer
 			return unlock, pending, nil
 		case lockErr != nil:
 			return nil, nil, l.answerInFlight(pending)
-		case !tried:
-			tried = true
-			l.settleHeld(pre, pending, false)
-			unlock()
-			continue
+		case !asked:
+			asked = true
+			l.askAnswer(pending.ID)
 		}
 		// Read while answerMu is held, as it is replaced: no removal is
 		// missed.
@@ -359,12 +359,13 @@ func (l *Local) answerTurn(ctx, pre context.Context, calID, uid string, a Answer
 }
 
 // equalAnswer reports whether the unfinished answer in says what a does: the
-// same answer, from the same address, to the same version of the event, on
-// a row that shows no other answer given elsewhere since (in would not be
+// same answer, from the same address, to the same version of the event (its
+// SEQUENCE, and its times and recurrence when in keeps them), on a row that shows no other answer given elsewhere since (in would not be
 // written over it, and a is the person's word on it). One recorded without
 // an email does not stand for one that asks for it.
 func equalAnswer(in store.AnswerIntent, a AnswerWrite) bool {
 	return in.Answer == string(a.Answer) && strings.EqualFold(in.From, a.From) && in.Sequence == a.Sequence &&
+		(in.Meeting == "" || in.Meeting == ical.SharedSignedDigest(a.Event)) &&
 		(a.Previous == in.Previous || a.Previous == a.Answer.Status()) && (a.NoReply || !in.NoReply)
 }
 
@@ -847,7 +848,7 @@ type recorded struct {
 	refused error  // Proton's refusal of the alarms, which are then given up
 }
 
-// errNotReadBack: every write of an answer was acknowledged, and the rows
+// errNotReadBack: Proton acknowledged every write of an answer, and the rows
 // could not be read to check it.
 var errNotReadBack = errors.New("the answer could not be read back")
 
@@ -858,10 +859,12 @@ var errNotReadBack = errors.New("the answer could not be read back")
 // fail only when they hold all of it, whatever Proton answered: every write
 // may be repeated. Alarms that Proton refuses for good are left out.
 //
-// What was done is marked in in as soon as it is, an acknowledged write
-// before any read back: the caller records in on a failure, and an answer
-// given elsewhere from then on is not written over, even one that says what
-// the row said before. An exception row that is gone, or was answered
+// What the rows read back hold is marked in in (Previous, Exceptions): the
+// caller records in on a failure, and an answer given elsewhere from then on
+// is not written over, even one that says what the row said before. A write
+// Proton acknowledged and those rows do not show is to be made again; when
+// they could not be read, the acknowledgement is all there is, and counts as
+// done. An exception row that is gone, or was answered
 // elsewhere since, is left alone. The caller bounds ctx (readBackTimeout).
 func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recorded, error) {
 	w, err := l.beginWrite(ctx, in.CalendarID)
@@ -907,6 +910,7 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 		return recorded{}, nil
 	}
 
+	var acked []rowStatus
 	done := func(x rowStatus) {
 		if x.eventID == in.EventID {
 			in.Previous = answer
@@ -919,7 +923,7 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 			if err := events.PutAttendeeStatus(ctx, c, in.CalendarID, x.eventID, x.attendeeID, x.status, now); err != nil {
 				return err
 			}
-			done(x)
+			acked = append(acked, x)
 		}
 		return nil
 	})
@@ -938,6 +942,9 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 	}
 	rows, err := l.listRows(ctx, w, in.UID)
 	if err != nil {
+		for _, x := range acked {
+			done(x)
+		}
 		if failed == nil {
 			failed = errNotReadBack
 		}

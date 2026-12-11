@@ -1877,3 +1877,145 @@ func TestSwitchOffThatCannotDropWakesTheWorker(t *testing.T) {
 		t.Error("the worker did not look again")
 	}
 }
+
+// notKept answers the status writes of the row id (every row's when it is
+// "") as done, and keeps nothing of them.
+func notKept(id string) func(*http.Request) (*http.Response, error) {
+	return func(req *http.Request) (*http.Response, error) {
+		if isStatus(req) && strings.Contains(req.URL.Path, id) {
+			return protonSays(req, http.StatusOK, 1000), nil
+		}
+		return nil, nil
+	}
+}
+
+// Proton said it took the status, and the rows read after that do not show
+// it: the rows decide. Nobody answered elsewhere, so the retry writes it
+// again, and a client that repeats its PUT meanwhile gets no second email.
+func TestAcknowledgedStatusNotShownIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	for _, repeated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "retried", true: "repeated, then retried"}[repeated], func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id))
+			body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+			a.hook(nil, notKept(""))
+			wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+			a.untilIdle(t, 30*time.Second)
+			a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending)
+			a.hook(nil, nil)
+			if repeated {
+				wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+				a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending)
+			}
+			if d := a.after(t, 30*time.Second); d != 0 {
+				t.Errorf("waits %v, want nothing left", d)
+			}
+			if n := len(a.f.SentMail()); n != 1 || a.status(t, id) != events.StatusAccepted {
+				t.Errorf("%d emails, status %d; want one, accepted", n, a.status(t, id))
+			}
+			a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+		})
+	}
+}
+
+// The same for an occurrence's reset: it is made again.
+func TestAcknowledgedResetNotShownIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	var master, exception string
+	a := newAnswerRig(t, series(&master, &exception))
+	a.hook(nil, notKept(exception))
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+	a.untilIdle(t, 30*time.Second)
+	if m, x := a.status(t, master), a.status(t, exception); m != events.StatusAccepted || x != events.StatusAccepted {
+		t.Fatalf("precondition: statuses %d and %d, want the series answered and the occurrence not reset", m, x)
+	}
+	a.hook(nil, nil)
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("waits %v, want nothing left", d)
+	}
+	if st := a.status(t, exception); st != events.StatusNeedsAction {
+		t.Errorf("the occurrence's status %d, want it reset", st)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+}
+
+// unsentAnswer leaves an "accepted" whose email has not left, its draft
+// made, in a running Serve: the organizer's keys could not be read. Its next
+// try is in 2 min. budget, when set, is the writes' pre-send one.
+func (a *answerRig) unsentAnswer(t *testing.T, budget time.Duration) {
+	t.Helper()
+	a.killedAt(t, false, isUpload)
+	a.reopen(t)
+	if budget > 0 {
+		a.svc.SetPreSendBudget(budget)
+	}
+	a.hook(nil, failing(http.StatusForbidden, isLookup))
+	a.wire()
+	a.run(t)
+	a.untilIdle(t, 2*time.Minute)
+	a.wantLog(t, store.StepDrafted)
+}
+
+// The organizer moves the meeting without raising its SEQUENCE while an
+// answer to it has not left. The same answer to the new time is another one:
+// the first is dropped and this one sent.
+func TestSameAnswerToTheMovedMeetingIsGiven(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.unsentAnswer(t, 0)
+	a.f.UpdateEvent(a.cal, id, moved())
+	a.s.next(t, false)
+	a.hook(nil, nil)
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+	if m := a.f.SentMail(); len(m) != 1 || !strings.Contains(m[0].ICS, stamp(base+day)) {
+		t.Errorf("emails %+v, want one, for the new time", m)
+	}
+	if st := a.status(t, id); st != events.StatusAccepted {
+		t.Errorf("status %d, want accepted", st)
+	}
+	a.wantLog(t, "", store.ActivityAnswerDropped, store.ActivityReplySent)
+}
+
+// A different answer has the unfinished one finished first. The email that
+// starts then goes to its end whatever becomes of that PUT: its client hangs
+// up, or its budget ends, which it is told at once.
+func TestEmailOfTheEarlierAnswerOutlivesThePUT(t *testing.T) {
+	t.Parallel()
+	for name, budget := range map[string]time.Duration{"the client hangs up": 0, "the budget ends": 3 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id))
+			a.unsentAnswer(t, budget)
+			body := partstat(t, a.get(t), "NEEDS-ACTION", "DECLINED")
+			ctx, hangUp := context.WithCancel(t.Context())
+			defer hangUp()
+			over := make(chan struct{}) // the PUT
+			a.hook(func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+				if budget == 0 {
+					hangUp()
+				}
+				select {
+				case <-over:
+				case <-req.Context().Done():
+				case <-time.After(waitLimit):
+					t.Error("the PUT waits for the email")
+				}
+				return send()
+			}, nil)
+			res := a.do(ctx, http.MethodPut, a.url(), body)
+			close(over)
+			if budget > 0 {
+				wantAnswer(t, res, http.StatusServiceUnavailable, "answer-in-flight")
+			}
+			a.untilIdle(t, 0)
+			if n := len(a.f.SentMail()); n != 1 || a.status(t, id) != events.StatusAccepted {
+				t.Errorf("%d emails, status %d; want the earlier answer's alone, accepted", n, a.status(t, id))
+			}
+			a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusRecorded)
+		})
+	}
+}
