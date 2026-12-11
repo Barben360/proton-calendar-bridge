@@ -398,7 +398,12 @@ func (p *accountPane) drawCalendars(av ui.AccountView) {
 	}
 }
 
-func (p *accountPane) setCalDAV(on bool) { p.flip(p.caldav, p.w.act.SetCalDAV, on) }
+func (p *accountPane) setCalDAV(on bool) {
+	p.flip(p.caldav, func(ctx context.Context, id string, on bool) (bool, error) {
+		err := p.w.act.SetCalDAV(ctx, id, on)
+		return on == (err == nil), err
+	}, on)
+}
 
 func (p *accountPane) setAnswers(on bool) { p.flip(p.answers, p.w.act.SetAnswers, on) }
 
@@ -494,15 +499,19 @@ func (p *accountPane) setMCP(label string) {
 	})
 }
 
-// flip runs set for the person's tap on the switch sw; a failure puts sw
-// back, unless the pane shows another account by then.
-func (p *accountPane) flip(sw *toggle, set func(ctx context.Context, id string, on bool) error, on bool) {
-	id, prev := p.av.ID, !on
-	p.w.run(p.b, "Working…", func(ctx context.Context) error { return set(ctx, id, on) }, func(err error) {
+// flip runs set for the person's tap on the switch sw. After a failure sw
+// shows the state set returned, unless the pane shows another account by
+// then.
+func (p *accountPane) flip(sw *toggle, set func(ctx context.Context, id string, on bool) (bool, error), on bool) {
+	id, now := p.av.ID, !on
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		now, err = set(ctx, id, on)
+		return err
+	}, func(err error) {
 		if err != nil {
 			p.w.showErr(err)
 			if p.av.ID == id { // the pane may show another account by now
-				sw.SetOn(prev)
+				sw.SetOn(now)
 			}
 		}
 	})

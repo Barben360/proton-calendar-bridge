@@ -369,7 +369,9 @@ type Actions interface {
 	Remove(ctx context.Context, id string) error
 	SetCalDAV(ctx context.Context, id string, on bool) error
 	SetMCP(ctx context.Context, id string, mode service.MCPMode) error
-	SetAnswers(ctx context.Context, id string, on bool) error
+	// SetAnswers returns the switch as it then stands, with an error too:
+	// turned off, it may be off although unfinished answers are left.
+	SetAnswers(ctx context.Context, id string, on bool) (bool, error)
 	// Password is the account's CalDAV password (the client default,
 	// created when there is none).
 	Password(ctx context.Context, id string) (string, error)
@@ -436,13 +438,16 @@ func (a actions) SetCalDAV(ctx context.Context, id string, on bool) error {
 	return err
 }
 
-func (a actions) SetAnswers(ctx context.Context, id string, on bool) error {
+func (a actions) SetAnswers(ctx context.Context, id string, on bool) (bool, error) {
 	h, err := a.hub()
 	if err != nil {
-		return err
+		return !on, err
 	}
-	_, err = h.SetAnswers(ctx, id, on)
-	return err
+	info, err := h.SetAnswers(ctx, id, on)
+	if info.ID == "" { // refused before the switch was written
+		return !on, err
+	}
+	return info.Answers, err
 }
 
 func (a actions) SetMCP(ctx context.Context, id string, mode service.MCPMode) error {

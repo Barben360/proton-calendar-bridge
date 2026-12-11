@@ -33,6 +33,7 @@ type fakeActions struct {
 	pw    string
 	err   error
 	block chan struct{}
+	done  bool // SetAnswers sets the switch although it returns err
 }
 
 func (f *fakeActions) rec(s string) error {
@@ -59,11 +60,9 @@ func (f *fakeActions) SetCalDAV(_ context.Context, id string, on bool) error {
 	}
 	return f.rec("caldav " + id + " off")
 }
-func (f *fakeActions) SetAnswers(_ context.Context, id string, on bool) error {
-	if on {
-		return f.rec("answers " + id + " on")
-	}
-	return f.rec("answers " + id + " off")
+func (f *fakeActions) SetAnswers(_ context.Context, id string, on bool) (bool, error) {
+	err := f.rec("answers " + id + map[bool]string{true: " on", false: " off"}[on])
+	return on == (err == nil || f.done), err
 }
 func (f *fakeActions) SetMCP(_ context.Context, id string, mode service.MCPMode) error {
 	return f.rec("mcp " + id + " " + string(mode))

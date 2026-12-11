@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -548,6 +550,31 @@ func TestAccountActionsGoThroughTheHub(t *testing.T) {
 	}
 }
 
+// The answers switch is told as it stands: on, off, and off too when the
+// call fails for the unfinished answers it could not end.
+func TestSetAnswersTellsTheSwitchAsItStands(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	act := ui.NewActions(b)
+	if on, err := act.SetAnswers(t.Context(), id, true); err != nil || !on {
+		t.Fatalf("SetAnswers(on) = %t, %v", on, err)
+	}
+	if on, err := act.SetAnswers(t.Context(), "no-such-account", false); err == nil || !on {
+		t.Errorf("SetAnswers(off) of no account = %t, %v; want the switch unchanged and an error", on, err)
+	}
+	sealed := filepath.Join(l.dirs.State, "accounts", id, "answers.sealed")
+	if err := os.WriteFile(sealed, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := act.SetAnswers(t.Context(), id, false); err == nil || on {
+		t.Errorf("SetAnswers(off) with answers it cannot end = %t, %v; want off and an error", on, err)
+	}
+	if b.Hub().Accounts()[0].Answers {
+		t.Error("precondition: the switch is still on")
+	}
+}
+
 func TestActionsRefuseWhenTheBridgeIsNotRunning(t *testing.T) {
 	l := newLab(t)
 	never := l.bridge(t, nil)
@@ -600,7 +627,7 @@ func refused(t *testing.T, act ui.Actions) {
 		"Remove":      act.Remove(context.Background(), "a"),
 		"SetCalDAV":   act.SetCalDAV(context.Background(), "a", true),
 		"SetMCP":      act.SetMCP(context.Background(), "a", service.MCPReadWrite),
-		"SetAnswers":  act.SetAnswers(context.Background(), "a", true),
+		"SetAnswers":  func() error { _, err := act.SetAnswers(context.Background(), "a", true); return err }(),
 		"Password":    func() error { _, err := act.Password(context.Background(), "a"); return err }(),
 		"NewPassword": func() error { _, err := act.NewPassword(context.Background(), "a"); return err }(),
 	} {

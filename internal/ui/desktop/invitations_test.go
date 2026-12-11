@@ -105,3 +105,22 @@ func TestAnswersSwitchCallsSetAnswers(t *testing.T) {
 		t.Fatalf("calls = %v", got)
 	}
 }
+
+// Turned off with unfinished answers that cannot be ended, the switch is
+// off: the window says what failed and shows it off.
+func TestAnswersSwitchShowsOffAfterAnOffThatFailed(t *testing.T) {
+	f := newFixture(t)
+	v := twoAccounts()
+	v.Accounts[0].Answers = true
+	f.w.Update(v)
+	f.w.Show("a1")
+	f.act.err, f.act.done = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("the answers switch is off, but unfinished answers could not be ended"), Hint: "turn it off again"}, true
+	test.Tap(f.toggle("Answer invitations from my calendar apps"))
+	f.wait()
+	if f.w.pane.answers.On {
+		t.Error("the switch shows on although it is off")
+	}
+	if !f.has("the answers switch is off, but unfinished answers could not be ended") {
+		t.Errorf("the failure is not shown: %v", f.texts())
+	}
+}

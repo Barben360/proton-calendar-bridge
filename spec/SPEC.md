@@ -1403,7 +1403,8 @@ writes (PUT, DELETE) since M4.
   that was never sent is deleted; one whose send was called is read back once, and deleted only past the 15 min.
   When the row already shows the answer before the email left, it was given elsewhere: no email is sent.
   Turning the switch off waits for the answer being given, then drops the unfinished ones,
-  served or not; whatever keeps it from dropping them, a running `serve` is told to look at once. When `serve` stops, the try it cuts does not count: the answer is
+  served or not; whatever keeps it from dropping them, a running `serve` is told to look at once, and
+  `pcb-ui` shows the switch as it is, off. When `serve` stops, the try it cuts does not count: the answer is
   kept, back at `upgraded` if the try deleted its draft. Alarms saved while an answer waits for its turn or is
   unfinished replace its own; a row's colour is read when its alarms are written. Alarms that Proton refuses for good
   (a 4xx other than 401 and 429) end the answer with its status recorded, the activity saying they were refused;
@@ -1422,7 +1423,8 @@ writes (PUT, DELETE) since M4.
   `TestAnswerSeenThenTakenBackIsDropped`, `TestRetryKeepsAnOccurrenceAnsweredAgain`,
   `TestResumeToAMovedMeetingIsDropped`, `TestSharedSignedDigest`, `TestRefusedRemindersEndTheAnswer`,
   `TestRemindersSavedWhileAnAnswerWaitsWin`, `TestServeStopDuringAResumedUploadKeepsTheAnswer`,
-  `TestRefusedUpgradeDeletesTheDraft`, `TestSwitchOffThatCannotDropWakesTheWorker`].
+  `TestRefusedUpgradeDeletesTheDraft`, `TestSwitchOffThatCannotDropWakesTheWorker`,
+  `TestAnswersSwitchShowsOffAfterAnOffThatFailed`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when
   its write gate is open (§5.3), read alone when the gate is closed; read always
