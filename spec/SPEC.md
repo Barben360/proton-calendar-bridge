@@ -1424,7 +1424,9 @@ writes (PUT, DELETE) since M4.
   served or not; whatever keeps it from dropping them, a running `serve` is told to look at once, and
   `pcb-ui` shows the switch as it is, off. When `serve` stops, the try it cuts does not count: the answer is
   kept, back at `upgraded` if the try deleted its draft. Alarms saved while an answer waits for its turn or is
-  unfinished replace its own; a row's colour is read when its alarms are written. Alarms that Proton refuses for good
+  unfinished replace its own; so do those of an answer that finds, at its turn, the row already showing it (it writes
+  only its alarms): they replace those of the answers that waited before it, never those of the ones that came after
+  it; a row's colour is read when its alarms are written. Alarms that Proton refuses for good
   (a 4xx other than 401 and 429) end the answer with its status recorded, the activity saying they were refused;
   any other failure of theirs is tried again. Not detected: alarms changed in Proton's apps meanwhile, or
   saved as Proton already holds them (the answer's are written); an event moved without a higher SEQUENCE once the email left
@@ -1435,7 +1437,7 @@ writes (PUT, DELETE) since M4.
   `TestRetryDroppedWhenCalendarGone`, `TestRetryDroppedWhenNoLongerInvited`, `TestRetryDroppedWhenAnsweredElsewhere`,
   `TestDroppedAnswerAndItsDraft`, `TestFailedReadNeverDrops`, `TestResumeDraftUnreadableBacksOff`,
   `TestResumeSameAnswerGivenElsewhereSendsNothing`, `TestRetryKeepsTheAnswerGivenBackElsewhere`,
-  `TestAlarmsChangedWhileAnAnswerIsPendingWin`, `TestAnswerKeepsAColourChangedMeanwhile`,
+  `TestAlarmsChangedWhileAnAnswerIsPendingWin`, `TestEqualAnswerReplacesOlderWaitingAlarms`, `TestAnswerKeepsAColourChangedMeanwhile`,
   `TestStuckAnswerDoesNotBlockTheOthers`, `TestSwitchOffDropsPending`, `TestSwitchOffLetsInFlightFinish`,
   `TestRetryAfterACutReadBackOverwritesNothing`, `TestServeStopDuringTheReadBackOverwritesNothing`,
   `TestAcknowledgedStatusNotShownIsWrittenAgain`, `TestAcknowledgedResetNotShownIsMadeAgain`,

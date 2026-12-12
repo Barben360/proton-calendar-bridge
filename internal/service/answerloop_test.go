@@ -2023,3 +2023,34 @@ func TestEmailOfTheEarlierAnswerOutlivesThePUT(t *testing.T) {
 		})
 	}
 }
+
+// An answer that finds its answer given while it waited its turn (the row
+// shows it) writes only its reminders: a save of them, as an alarm-only PUT
+// is. Like that save, it takes the rows it wrote out of the answers that
+// waited before it, whose reminders are older, and leaves those of the
+// answers that came after it, whose reminders are newer.
+func TestEqualAnswerReplacesOlderWaitingAlarms(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	body := edit(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"), "TRIGGER:-PT30M", "TRIGGER:-PT5M")
+	older, releaseOlder := a.svc.HoldAlarms(a.cal, invUID, id)
+	defer releaseOlder()
+	var newer func() []string
+	a.queued(t, 1, body)(func() {
+		a.elsewhere(t, id, events.StatusAccepted)
+		var release func()
+		newer, release = a.svc.HoldAlarms(a.cal, invUID, id)
+		t.Cleanup(release)
+	})
+	contains(t, "the next GET", a.get(t), "TRIGGER:-PT5M\r\n", "PARTSTAT=ACCEPTED:mailto:"+answerMe)
+	if got := older(); len(got) != 0 {
+		t.Errorf("an answer that waited before still holds reminders for %v, older than the ones written", got)
+	}
+	if got := newer(); !slices.Equal(got, []string{id}) {
+		t.Errorf("an answer that came after holds %v, want its own reminders for %s kept", got, id)
+	}
+	if n := len(a.f.SentMail()); n != 0 {
+		t.Errorf("%d emails, want none: the answer was already given", n)
+	}
+}

@@ -826,7 +826,7 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 		if err := l.executePersonal(ctx, w, in.UID, p.Personal); err != nil {
 			return PutResult{}, err
 		}
-		l.alarmsReplaced(ctx, calID, in.UID, p.Personal)
+		l.alarmsReplaced(ctx, calID, in.UID, p.Personal, nil)
 		return PutResult{}, nil
 	case len(p.Ops) == 0:
 		return PutResult{}, nil
