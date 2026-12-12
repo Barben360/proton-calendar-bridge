@@ -26,6 +26,10 @@ type Property struct {
 // Line is the unfolded content line.
 func (p Property) Line() string { return p.Name + p.Params + ":" + p.Value }
 
+// Param is the value of the line's parameter name (case-insensitive), one
+// pair of surrounding quotes removed; ok is false when the line has none.
+func (p Property) Param(name string) (value string, ok bool) { return param(p.Params, name) }
+
 // UnescapeText is a TEXT value unescaped (RFC 5545 §3.3.11): "\\", "\;",
 // "\," and "\n" or "\N" (a newline) become what they stand for; any other
 // backslash is kept as written (ParseWrite refuses a UID holding one).

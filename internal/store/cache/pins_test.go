@@ -258,3 +258,37 @@ func TestPinRowsNeverReplacesAPin(t *testing.T) {
 		t.Errorf("a new ID's pin = %+v, want the given one", got["n"])
 	}
 }
+
+// RepinRow moves the pin of a row pcb upgraded itself, and only from the
+// packets it upgraded: a row whose packets had already changed since it was
+// first seen stays untrusted. Another row and another calendar keep theirs.
+func TestRepinRowMovesOnlyThePinItNames(t *testing.T) {
+	c, _ := openNew(t)
+	for _, cal := range []string{"cal", "other"} {
+		if _, err := c.ReplaceCalendar(bg, cal, "c1", []Row{prow("a", "", "", "AK", 1), prow("b", "S", "C", "", 1)}, time.Unix(100, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, upgraded := Pin{Address: "AK"}, Pin{Shared: "S2"}
+	if err := c.RepinRow(bg, "cal", "a", Pin{Address: "EVIL"}, upgraded); err != nil {
+		t.Fatal(err)
+	}
+	if got := pins(t, c, "cal", "a")["a"]; got != first {
+		t.Errorf("pin %+v moved from packets that are not its own", got)
+	}
+	if err := c.RepinRow(bg, "cal", "a", first, upgraded); err != nil {
+		t.Fatal(err)
+	}
+	if got := pins(t, c, "cal", "a", "b"); got["a"] != upgraded || got["b"] != (Pin{Shared: "S", Calendar: "C"}) {
+		t.Errorf("pins %+v, want a's alone moved", got)
+	}
+	if got := pins(t, c, "other", "a")["a"]; got != first {
+		t.Errorf("the other calendar's pin moved: %+v", got)
+	}
+	if err := c.RepinRow(bg, "cal", "new", first, upgraded); err != nil {
+		t.Fatal(err)
+	}
+	if got := pins(t, c, "cal", "new")["new"]; got != upgraded {
+		t.Errorf("a row without a pin got %+v, want the packets pcb sent", got)
+	}
+}

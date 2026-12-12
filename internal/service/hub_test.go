@@ -936,13 +936,14 @@ func TestExpiredTOTPAddIsRemovedLazily(t *testing.T) {
 
 // Ruling R11, at open: an abandoned add's directory goes once it is older
 // than the login TTL and a margin; a younger one may be another process's
-// add in flight and stays (unlisted).
+// add in flight and stays (unlisted). One that holds answers.sealed holds
+// data, so it is not an abandoned add, however old.
 func TestOpenHubRemovesOldAbandonedAdds(t *testing.T) {
 	t.Parallel()
 	e := newHubEnv(t)
 	_ = e.open(t).Close()
-	old, young := "0000000a", "0000000b"
-	for id, age := range map[string]time.Duration{old: 7 * time.Minute, young: time.Minute} {
+	old, young, answers := "0000000a", "0000000b", "0000000c"
+	for id, age := range map[string]time.Duration{old: 7 * time.Minute, young: time.Minute, answers: 7 * time.Minute} {
 		dir := store.AccountDir(e.dirs.State, id)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -950,17 +951,22 @@ func TestOpenHubRemovesOldAbandonedAdds(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "state.lock"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if id == answers {
+			if err := os.WriteFile(filepath.Join(dir, "answers.sealed"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		at := e.clk.Now().Add(-age)
 		if err := os.Chtimes(dir, at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
 	h := e.open(t)
-	if got := h.Accounts(); len(got) != 0 {
-		t.Errorf("Accounts = %+v, want none listed", got)
+	if got := h.Accounts(); len(got) != 1 || got[0].ID != answers {
+		t.Errorf("Accounts = %+v, want only %s listed", got, answers)
 	}
-	if got := e.accountDirs(t); !slices.Equal(got, []string{young}) {
-		t.Fatalf("accounts/ = %v, want only the young %s", got, young)
+	if got := e.accountDirs(t); !slices.Equal(got, []string{young, answers}) {
+		t.Fatalf("accounts/ = %v, want only the young %s and %s, which holds answers", got, young, answers)
 	}
 }
 
@@ -1625,5 +1631,150 @@ func TestUnavailableDPAPIKeyIsNotANeedsLogin(t *testing.T) {
 	sealer.fail.Store(false)
 	if _, err := api.Sync(t.Context(), service.SyncRequest{}); err != nil {
 		t.Errorf("Sync after the key opens again = %v", err)
+	}
+}
+
+func TestHubRemoveDeletesAnswers(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	dir := store.AccountDir(e.dirs.State, ra.Account)
+	answers := store.NewAnswers(dir, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	if err := answers.Update(t.Context(), func(l *store.AnswerLog) error {
+		l.Intents = append(l.Intents, store.AnswerIntent{ID: "i1", Step: store.StepPrepared})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(answers.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Remove(t.Context(), userA, service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(answers.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("answers.sealed remains after the account was removed: %v", err)
+	}
+}
+
+// answersState is the account's state.json, raw and decoded.
+func answersState(t *testing.T, e *hubEnv, id string) (string, store.State) {
+	t.Helper()
+	dir := store.AccountDir(e.dirs.State, id)
+	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.LoadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw), st
+}
+
+// Turning the answers switch on needs Proton to allow mail: without it the
+// call is a MustAct with the exact words, and nothing is written.
+func TestSetAnswersOnNeedsMail(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	e.f.DenyMail(true)
+	_, err := h.SetAnswers(t.Context(), userA, true)
+	if exitcode.From(err) != exitcode.MustAct {
+		t.Fatalf("SetAnswers(on) without mail = %v, want exit 10", err)
+	}
+	if got := err.Error(); !strings.Contains(got, "Proton does not let pcb send email for this account") {
+		t.Errorf("message = %q", got)
+	}
+	if got := exitcode.HintOf(err); got != "answering invitations stays off" {
+		t.Errorf("hint = %q", got)
+	}
+	raw, st := answersState(t, e, ra.Account)
+	if strings.Contains(raw, "answers") || st.Answers {
+		t.Errorf("state.json after the refusal: %s", raw)
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || got.Answers {
+		t.Errorf("account after the refusal: %+v, want Answers off", got)
+	}
+}
+
+// A mail settings call that fails without saying "no mail" is Blocked, and
+// nothing is written.
+func TestSetAnswersOnBlockedOnError(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	for range 3 { // a GET is tried three times on a 5xx
+		e.f.FailNext(http.MethodGet, "/mail/v4/settings", http.StatusServiceUnavailable, 0, 0)
+	}
+	_, err := h.SetAnswers(t.Context(), userA, true)
+	if exitcode.From(err) != exitcode.Blocked {
+		t.Fatalf("SetAnswers(on) on a 503 = %v, want exit 20", err)
+	}
+	if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, "answers") || st.Answers {
+		t.Errorf("state.json after the error: %s", raw)
+	}
+}
+
+func TestSetAnswersOnAndOff(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	if got := find(h.Accounts(), ra.Account); got == nil || got.Answers {
+		t.Fatalf("a new account: %+v, want Answers off", got)
+	}
+	info, err := h.SetAnswers(t.Context(), userA, true)
+	if err != nil || !info.Answers || info.ID != ra.Account || !info.CalDAV {
+		t.Fatalf("SetAnswers(on) = %+v, %v", info, err)
+	}
+	if _, st := answersState(t, e, ra.Account); !st.Answers {
+		t.Error("state.json after on: Answers false")
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || !got.Answers {
+		t.Errorf("Accounts after on: %+v", got)
+	}
+	// Off needs no mail: it writes at once.
+	e.f.DenyMail(true)
+	info, err = h.SetAnswers(t.Context(), userA, false)
+	if err != nil || info.Answers {
+		t.Fatalf("SetAnswers(off) = %+v, %v", info, err)
+	}
+	if raw, st := answersState(t, e, ra.Account); st.Answers || strings.Contains(raw, "answers") {
+		t.Errorf("state.json after off: %s", raw)
+	}
+	if _, err := h.SetAnswers(t.Context(), "nobody@x", false); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("SetAnswers of an unknown account = %v, want exit 2", err)
+	}
+}
+
+// A signed-out account cannot turn the switch on (it has no session to ask
+// Proton with); the refusal says to log in and writes nothing.
+func TestSetAnswersSignedOutRefused(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	if _, err := h.SignOut(t.Context(), ra.Account, service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.SetAnswers(t.Context(), userA, true)
+	if exitcode.From(err) != exitcode.MustAct || exitcode.HintOf(err) != "run pcb login" {
+		t.Fatalf("SetAnswers(on) signed out = %v (hint %q), want exit 10, run pcb login", err, exitcode.HintOf(err))
+	}
+	if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, "answers") || st.Answers {
+		t.Errorf("state.json after the refusal: %s", raw)
+	}
+	// Off is still allowed signed out.
+	if info, err := h.SetAnswers(t.Context(), userA, false); err != nil || info.Answers {
+		t.Errorf("SetAnswers(off) signed out = %+v, %v", info, err)
 	}
 }

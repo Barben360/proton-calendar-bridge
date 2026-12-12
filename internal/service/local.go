@@ -65,7 +65,23 @@ type Options struct {
 type Local struct {
 	o       Options
 	secrets *store.Secrets
-	mgr     *gpa.Manager
+	answers *store.Answers // answers.sealed: the answers in progress and their activity
+
+	// answerMu is held by the one answer to an invitation in progress
+	// (answers.go): a one-slot semaphore, so that waiting for it ends with
+	// the waiter's ctx. It is taken before a calendar's lock (cals), never
+	// while holding one. It guards answerSettled, answerRate and answerDone.
+	answerMu      chan struct{}
+	answerFirst   sync.Map                        // the IDs of the intents whose first try runs in this process (Health lists none of them)
+	answerSettled chan struct{}                   // closed, and replaced, each time an intent is removed
+	answerRate    answerRate                      // the replies of the last hour
+	answerDone    map[string]*store.ActivityEntry // the intents (by ID) wholly recorded at Proton that answers.sealed still holds, with the entry their removal adds (may be nil)
+	alarmsMu      sync.Mutex
+	alarmsWaiting map[*waitingAlarms]bool // the alarm changes of the answers that wait (guarded by alarmsMu, a leaf lock)
+	alarmsHeld    uint64                  // how many holdAlarms ran: each one's order (guarded by alarmsMu)
+	answerAsked   sync.Map                // the intents (by ID) to try now, whatever their next try (askAnswer)
+	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
+	mgr           *gpa.Manager
 
 	clients *access.Store               // CalDAV app passwords, <state>/clients.json, sealed by o.Sealer; survives logout (ruling M3-R17)
 	slog    atomic.Pointer[slog.Logger] // Serve's logger while it runs (log)
@@ -125,18 +141,21 @@ type Local struct {
 
 	// Tests only: a write's pre-send budget when set (preSendBudget
 	// otherwise), and a failure injected at a write's cache steps (fault).
-	preSend      time.Duration
-	agendaBudget int // the agenda's render budget when set (renderBudget otherwise)
-	writeFault   func(stage string) error
-	humanHook    func()                                 // runs once a needs-login mark is decided, before its write
-	keyPassHook  func([]byte)                           // sees a login's key passphrase before it is sealed
-	skipSRP      func(username string) *auth.Pending    // replaces Login's SRP step when set
-	stateTimeout time.Duration                          // bounds humanNeeded's wait for state.lock when set
-	checkHook    func()                                 // runs at each login check of a Serve waiting for a login
-	afterRelogin func()                                 // runs when a relogin returned, before the op runs again
-	wipeHook     func()                                 // runs in Logout just before the wipe
-	serveHook    func()                                 // runs between a ready login check and serveOn
-	pollHook     func(d time.Duration) <-chan time.Time // replaces the login poll's timer
+	preSend       time.Duration
+	answerSend    time.Duration // an answer's send budget when set (sendBudget otherwise)
+	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
+	writeFault    func(stage string) error
+	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one
+	answerTick    func(d time.Duration) <-chan time.Time // replaces answerLoop's timer
+	humanHook     func()                                 // runs once a needs-login mark is decided, before its write
+	keyPassHook   func([]byte)                           // sees a login's key passphrase before it is sealed
+	skipSRP       func(username string) *auth.Pending    // replaces Login's SRP step when set
+	stateTimeout  time.Duration                          // bounds humanNeeded's wait for state.lock when set
+	checkHook     func()                                 // runs at each login check of a Serve waiting for a login
+	afterRelogin  func()                                 // runs when a relogin returned, before the op runs again
+	wipeHook      func()                                 // runs in Logout just before the wipe
+	serveHook     func()                                 // runs between a ready login check and serveOn
+	pollHook      func(d time.Duration) <-chan time.Time // replaces the login poll's timer
 
 	// skipRelogin replaces an unattended relogin's SRP step when set.
 	skipRelogin func(username string) (*auth.Pending, error)
@@ -189,9 +208,16 @@ func NewLocal(o Options) (*Local, error) {
 	l := &Local{
 		o:       o,
 		secrets: store.NewSecrets(o.Dirs.State, o.Sealer),
+		answers: store.NewAnswers(o.Dirs.State, o.Sealer),
 		mgr:     auth.NewManager(o.Config.Proton.BaseURL, o.Config.Proton.AppVersion),
 		clients: access.NewStore(o.Dirs.State, o.Now),
 		limiter: o.Limiter,
+
+		answerMu:      make(chan struct{}, 1),
+		answerSettled: make(chan struct{}),
+		answerDone:    map[string]*store.ActivityEntry{},
+		answerWake:    make(chan struct{}, 1),
+		alarmsWaiting: map[*waitingAlarms]bool{},
 
 		touching:     map[string]bool{},
 		touchTimeout: defaultTouchTimeout,
@@ -422,6 +448,17 @@ func (l *Local) Logout(ctx context.Context, req LogoutRequest) (LogoutResult, er
 				return LogoutResult{}, storeError(werr, l.keyFile())
 			}
 		}
+	}
+	// The answers in progress go with the session they were made under: a
+	// reply is never sent from a later login. The person is told what is
+	// dropped, as it may have been emailed (haltServe stopped the worker, so
+	// the log read here is the one wiped). The wipe comes after the
+	// secrets': a failure here returns the error and leaves the intents
+	// until pcb logout runs again, which is idempotent (the secrets are
+	// already gone; it wipes again).
+	res.AnswersDropped = droppedAnswers(l.answers.Load())
+	if werr := l.answers.Wipe(wipe); werr != nil {
+		return LogoutResult{}, storeError(werr, l.keyFile())
 	}
 	unlockSync, held := l.logoutSyncLock()
 	err = cache.Remove(cache.Path(l.o.Dirs.State))

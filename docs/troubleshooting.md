@@ -8,7 +8,7 @@ What to do when pcb stops, refuses or misbehaves. Each entry gives the symptom, 
 pcb doctor
 ```
 
-`pcb doctor` runs every check (service, daemon, listener, certificate, clients, sealer, key file; on Windows also the access lists, `elevated`, the DPAPI key, the time zone and "Start at login") and prints the fix for each failure. It exits 0 unless a check fails, 10 when you must act, 20 when only the daemon is unreachable. `pcb status` shows the live state and the alerts, each with its fix. In a stopped container, run it through `docker compose run` ([container](container.md#when-the-container-stops-or-restarts-in-a-loop)).
+`pcb doctor` runs every check (service, daemon, listener, certificate, clients, sealer, key file; on Windows also the access lists, `elevated`, the DPAPI key, the time zone and "Start at login") and prints the fix for each failure. It exits 0 unless a check fails, 10 when you must act, 20 when every failed check may pass without you (the daemon unreachable, or an answer to an invitation that pcb is retrying by itself). `pcb status` shows the live state and the alerts, each with its fix. In a stopped container, run it through `docker compose run` ([container](container.md#when-the-container-stops-or-restarts-in-a-loop)).
 
 ## Index
 
@@ -24,6 +24,9 @@ pcb doctor
 | Exit 10 `the mailbox password does not unlock the account keys` | The mailbox password is wrong (not the login password) | Enter it again; 3 wrong ones cancel the login, then `pcb login`. [Security](security.md#login-through-the-daemon) |
 | `needs-login` with `the mailbox password or the account keys changed` | The mailbox password changed in Proton, so the stored key passphrase no longer opens the keys | `pcb login` with the new mailbox password. [Security](security.md#unattended-relogin) |
 | `human-verification`; Thunderbird gets 503 | Proton asks for a human verification | Open the Proton web app from the same network and complete it. [Thunderbird](thunderbird.md#503-and-412-answers) |
+| `answer-outcome-unknown` (error) | pcb sent your reply to an invitation and Proton did not say whether it left | Nothing to do: pcb checks again by itself (30 s, 2 min, 10 min, then every hour) and never sends it twice. Proton Mail's Sent folder shows it if it left. `pcb account answers off` stops it. [Commands](commands.md#accounts) |
+| `answer-not-recorded` (a warning, an error after 24 hours) | The reply was sent (or, with `SCHEDULE-AGENT=CLIENT`, none was to be) but Proton has not recorded your answer on the event | Nothing to do: pcb writes the answer again until the event ends. `pcb account answers` shows what is waiting; `pcb account answers off` stops it. [Commands](commands.md#accounts) |
+| `mail-scope-missing` (error) | The answers switch is on and Proton no longer lets this account's session send email | `pcb login`; if it stays, `pcb account answers off`. [Commands](commands.md#accounts) |
 | `account-stopped`; that account answers 503 | The account stopped on an error | `pcb account restart`, or a login. [Several accounts](thunderbird.md#several-accounts) |
 | A command exits 20 with `internal error`; or `account-stopped` with `internal error in the account's sync loop` | A bug in pcb: it recovered from a crash instead of stopping the process | The stack is on stderr (command) or in the log (daemon). Report it, then `pcb account restart` for a stopped account. |
 | `keyring-locked` | The desktop keyring is locked (a service started before you logged in) | Unlock it (Seahorse); pcb retries every 30 s. [Keyring](security.md#when-the-keyring-is-locked) |

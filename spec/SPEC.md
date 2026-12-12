@@ -223,7 +223,20 @@ a second account is a second `service.Local` in the same process, held by
   `TestSubmitTOTPWrongCodesLeaveNothing`].
 - **Sign out, remove.** `pcb logout` signs one account out: session revoked, `secrets.sealed` and
   `pcb.db` wiped, the login reset, the directory, the address and `clients.json` kept (CalDAV passwords
-  stay valid and viewable, decision 0013); it is listed as `logged-out`. `pcb account remove` signs
+  stay valid and viewable, decision 0013); it is listed as `logged-out`. `answers.sealed` is wiped after
+  `secrets.sealed` (the answers in progress and the activity log go with the session they were made
+  under: a reply is never sent from a later login; a failed wipe returns the error and leaves the intents
+  until `pcb logout` runs again, idempotent), and the answers switch is reset to off (`state.json` keeps
+  only the address, the adapter switches and the creation time). The unfinished answers it dropped are
+  counted in `LogoutResult.AnswersDropped` (`--json` `answers_dropped`, absent when none:
+  `{not_sent, outcome_unknown, not_recorded, unreadable}`, the zero ones omitted): `not_sent` before step
+  `sending` (no email left; a draft may be left in Proton Mail's Drafts), `outcome_unknown` at `sending`
+  (the email may or may not have left), `not_recorded` at `sent` with the status not held (the email left,
+  or none was to), `unreadable` when `answers.sealed` could not be read before its wipe; an answer at `sent`
+  whose status Proton holds is not counted. `pcb logout`, `pcb uninstall --delete-data` and pcb-ui's sign-out
+  name them, a line per kind [verified: `TestLogoutWipesAnswers`, `TestLogoutCountsTheAnswersItDrops`,
+  `TestLogoutAnswersNoneOrUnreadable`, `TestLogoutNamesTheAnswersItDropped`,
+  `TestSignOutNamesTheAnswersItDropped`]. `pcb account remove` signs
   out, then deletes the directory, confirmed as `logout --yes` is (`--non-interactive` without `--yes`:
   exit 10); a sign-out the store refuses keeps the directory, and calls in flight finish first;
   a CalDAV request does not wait for a removal: the account being removed is skipped (R39)
@@ -244,7 +257,16 @@ a second account is a second `service.Local` in the same process, held by
   relogin runs, or kept across a sign-out, is kept (R19) [verified: `TestSetCalDAVPersists`,
   `TestSetMCPPersists`, `TestBothAdaptersOffPausesTheLoop`, `TestCalDAVOffMCPOnKeepsSyncing`,
   `TestCalDAVSwitchDuringAReloginIsKept`, `TestCalDAVSwitchDuringACaptchaReloginIsKept`,
-  `TestMCPSwitchDuringAReloginIsKept`, `TestMCPSwitchDuringACaptchaReloginIsKept`].
+  `TestMCPSwitchDuringAReloginIsKept`, `TestMCPSwitchDuringACaptchaReloginIsKept`]. Invitations phase 2 adds the
+  answers switch: `pcb account answers on|off` (no operand: the switch and the activity, §"The answers' activity"),
+  stored as `answers: true` in `state.json` (absent: off, the default), shown as `answers` by `pcb account list --json`
+  and the `ANSWERS` column. On needs the account signed in and Proton to allow mail (exit 10 otherwise, nothing
+  written); off writes at once, then drops the unfinished answers; a sign-out resets it to off (Sign out, above). It
+  plays no part in pausing the loop: both adapters off pause it, and the unfinished answers then wait for it. The account's health carries `mail_available` (whether Proton lets the session use mail,
+  read with Proton's invitations setting at the first good pass and every 10 minutes; absent while unknown),
+  `answers_on` and `answers_pending` (the unfinished answers that raise an alert; Answers to invitations in §ctl's
+  alerts) [verified offline: `TestAccountAnswersOnExit10`, `TestAccountListAnswersColumn`,
+  `TestAnswersViewMailAvailableFromServe`].
 - **Daemon wiring** is `internal/daemon` (one entry point, `daemon.Run`: Hub.Serve, control socket,
   CalDAV listener with TLS, the 5 s drain), used by `pcb serve` and, later, `pcb-ui`; it follows the
   `cli` import rule and owns no account (the caller opens and closes the Hub, and closes it only after
@@ -432,25 +454,58 @@ decided privileges, none before any decision) [verified: `TestGateVerdicts`,
 
 Session-key reuse on write [call] (research G, rulings M4-R14 to M4-R20,
 M4-R30, M4-R35 to M4-R37). An update reuses a row's session keys and sends no
-key packet (Proton keeps a row's key packets on update, research B.5). The
+key packet (Proton keeps a row's key packets on update, research B.5
+[broken: live 2026-12-09, see `spec/experiments/E20-invitations-live.md`
+15.2.5 and 15.6: not on an invitation, where the account's answer replaces a
+Proton organizer's `AddressKeyPacket` with a `SharedKeyPacket` on the same
+row, finding F3]). The
 threat: the server substitutes a key packet, a key it chose wrapped to our
 calendar key, and reads our update. Defences:
 - **Primary, key-packet pinning (M4-R17, durable since M4-R30):** the cache's
   `pins` table keeps each row's `SharedKeyPacket`, `CalendarKeyPacket` and
   `AddressKeyPacket` as first stored, from every path that stores rows (sync
   passes, full listings, writes; rows already cached are pinned when the
-  file is upgraded to schema 2). A pin is never replaced. A PUT's pre-write
+  file is upgraded to schema 2). A pin moves in one case: pcb's own upgrade
+  of an auto-added invitation, when its account answers it. Once Proton accepted
+  the upgrade, the pin moves from the exact packets pcb rewrapped to the packets
+  pcb itself produced by the rewrap, never to packets read from Proton
+  (`cache.RepinRow`); a row whose packets already differed from its pin keeps the
+  pin and stays untrusted. No refresh, sync pass or read-back ever replaces a
+  pin. A PUT's pre-write
   refresh compares each refreshed row with its pin (base64-decoded bytes)
-  and refuses a difference with 403 `pcb:untrusted-key`, logged with the
-  calendar, row and field only, without storing the refreshed rows. Pins
+  and refuses a difference with 403 `pcb:untrusted-key` when the write sends
+  parts, logged with the calendar, row and field only: refused before
+  storing when the cached plan sends parts; refused after storing when only
+  the fresh plan does (below). Pins
   outlive their rows and calendars and die only with a new cache epoch
   (M4-R35), so hiding a row once and returning it with new packets does not
   reset its pin. A row pcb creates is pinned with the packets pcb sent: by the
   row ID of Proton's answer, before the read-back (M4-R37), and the read-back
   must show those packets, else 503 (M4-R36). A DELETE checks no pin: it
-  encrypts nothing (M4-R27) [verified: `TestChangedKeyPacketRefusesTheWrite`,
+  encrypts nothing (M4-R27). Nor does a PUT of an invitation's alarms alone
+  (`PUT …/personal`, `mapping.md` §8): it sends no card part and encrypts
+  nothing to the row's session key, so a substituted packet learns nothing
+  from it, and an invitation answered in Proton's web app changes its packets
+  (above). Nor does an answer to an invitation (§9), with or without alarms: its
+  upgrade rewraps the row's own session key to our calendar key, its status
+  write carries no part, and its email is sealed to the organizer under a key of
+  its own. The PUT is planned first on the cached rows; a plan that sends
+  parts is refused before storing; otherwise the refreshed rows are stored
+  and it is planned again on them, and a plan that then sends parts is
+  refused after storing; one of alarms alone or of an answer goes on, the pin
+  unchanged but for pcb's own upgrade (issue #134). The account's own event takes no such exemption: its alarms
+  are an update with parts. Planning may seal parts to the fresh session
+  key in memory before the refusal; they are discarded, never sent
+  [verified: `TestChangedKeyPacketRefusesTheWrite`,
+  `TestCalDAVAlarmOnAnUpgradedProtonInvitation`,
+  `TestAgentAlarmOnAnUpgradedProtonInvitation`,
+  `TestChangedPinRefusesTheFreshPlanOfParts`,
+  `TestChangedPinRefusesAnAlarmEditOfAnOwnEvent`,
+  `TestAlarmEditFirstToSeeTheUpgrade`,
   `TestHiddenRowKeepsItsPin`, `TestEachKeyPacketIsPinned`,
   `TestCreatePinsTheSentPackets`, `TestPinRowsNeverReplacesAPin`,
+  `TestRepinRowMovesOnlyThePinItNames`, `TestAnswerProtonOrganizerUpgrades`,
+  `TestAnswerDoesNotTrustASubstitutedPacket`,
   `TestPinsOutliveTheirRow`, `TestPinsDieWithTheEpochOnly`,
   `TestUpgradePinsTheStoredRows`].
 - **Secondary, a signature proof (`cards.Event.SessionKeys`):** a key is
@@ -517,7 +572,10 @@ clients reuse keys under the same trust model:
 8. A legitimate key-packet change (should Proton or another client ever
    rewrite a row's key packets) makes that event read only for pcb: 403
    `pcb:untrusted-key`, logged, fail closed. Whether it ever happens is a
-   live check (`HUMAN-CHECKS.md` §6, step 6.4.2).
+   live check (`HUMAN-CHECKS.md` §6, step 6.4.2). Proton does it to a Proton
+   organizer's invitation the account answers in Proton's web app (E20); an
+   invitation's parts are never written, and its alarms, the one write it
+   takes, check no pin (above), so that case is not refused.
 
 Rows an update refuses rather than risk a substituted key (fail closed, 403,
 M4-R19, M4-R20): a shared encrypted part holding only UID and DTSTAMP (an
@@ -822,8 +880,9 @@ cache records its account in `meta` and is emptied when opened for another):
   UID's deletion (a tombstone is reported at the name the client knows) and
   dies with the calendar's removal and a new epoch.
 - `pins` (M4-R30, M4-R35): (calendar, event ID) → the row's three key packets
-  as first stored (§5.3); never replaced, outliving rows and calendars, gone
-  only with a new epoch.
+  as first stored (§5.3); moved only by pcb's own upgrade of an invitation, from
+  the packets it rewrapped to those it produced; outliving rows and calendars,
+  gone only with a new epoch.
 - Not stored: members, settings, key material (the key chain stays in
   M1's sealed store and is re-derived per session).
 - **Nothing decrypted is ever written.** Event decryption, the iCalendar merge
@@ -1031,9 +1090,12 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
 - Waiting for a login (M5, `pcb serve --wait-for-login`, the default of the units and the image; M5-Rpre3, R8, R9,
   R10, P8, P9, P22): CTL and the CalDAV listener bind at once, and while there is no usable session every
   authenticated CalDAV request that reads or writes calendars answers 503 `Retry-After: 30` with no warning line;
-  authentication still comes first (no credentials: 401). The principal, the root and `/.well-known/caldav` call no
-  service and answer 207 or 308; a GET on a collection is 405, as when serving. A login is noticed at once when it
-  completes in the daemon, and by reading `state.json` every 5 s when another process's `pcb login` wrote it. Serve
+  authentication still comes first (no credentials: 401). The root and `/.well-known/caldav` call no service and
+  answer 207 or 308; the principal answers 207 too, but a PROPFIND naming `calendar-user-address-set` calls the
+  service's `Addresses` (which may load the account's keys): while waiting it answers `ErrWaitingForLogin` and that
+  property is a 404 in its propstat, never a failed request. A GET on a collection is 405, as when serving. A login
+  is noticed at once when it completes in the daemon, and by reading `state.json` every 5 s when another process's
+  `pcb login` wrote it. Serve
   goes back to waiting only for a stop a login fixes (not logged in, session ended or revoked, needs login or CAPTCHA,
   secrets rolled back); any other stop needing a person (a damaged cache, a config error) ends `pcb serve` with exit 10,
   and the units carry `RestartPreventExitStatus=10`. Until the first successful pass after a cache opens, an unknown
@@ -1041,7 +1103,7 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   (M5-P10). A second SIGINT or SIGTERM while stopping exits 20 at once (`a second signal cut the stop of pcb serve`)
   and the units set `TimeoutStopSec=30s` (M5-P22). Without the flag, M3's behaviour stays (exit 10 logged out,
   Proton's code at a session end) [verified: `TestServeWaitsForALogin`, `TestEveryReadAndWriteWaitsForTheLogin`,
-  `TestServeNoticesALoginFromAnotherProcess`, `TestSessionEndWaitsInsteadOfExiting`, `TestLoginFixableStopsWait`,
+  `TestPrincipalAddressSetWhileWaitingForALogin`, `TestServeNoticesALoginFromAnotherProcess`, `TestSessionEndWaitsInsteadOfExiting`, `TestLoginFixableStopsWait`,
   `TestDamagedCacheEndsServeUnderTheFlag`, `TestServeWithoutTheFlagKeepsM3`, `TestLogoutDuringServeClosesTheCacheFirst`,
   `TestWaitingForLoginIs503WithoutAWarning`, `TestServeWaitForLoginAnswers503ThenServes`, `TestSecondSignalForcesExit`].
 - Reads are served from the cache; a read never waits for Proton unless the
@@ -1069,9 +1131,14 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
      client.
   4. Refresh the UID's rows from Proton (`ListByUID`; rows of another UID
      in the answer are ignored and logged by ID, M4-R45). A PUT compares their
-     key packets with the pins (403 `pcb:untrusted-key`, §5.3); then the rows
-     are stored (`ApplyWrite`: the change counter moves, the feed cursor does
-     not).
+     key packets with the pins. With no changed packet the rows are stored
+     (`ApplyWrite`: the change counter moves, the feed cursor does not) and
+     steps 5 and 6 run on them. With a changed packet, steps 5 and 6 run
+     first on the cached rows: a plan that sends parts is 403
+     `pcb:untrusted-key` (§5.3), nothing stored; otherwise the rows are
+     stored and steps 5 and 6 run again on them, a plan that then sends
+     parts being 403 `pcb:untrusted-key` too; a plan of an invitation's
+     alarms, its answer or both goes on.
   5. Conflicts and the precondition, on that fresh state: the UID served at
      another name, or the name serving another live UID → 409 (UIDs by their
      unescaped value, §5.3; a row whose column holds an escaped form of the
@@ -1126,9 +1193,10 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   The lock is held across a GET's backoff (a 429's `Retry-After`, up to 60 s
   and at most twice, plus 5xx retries) so that nothing is stored between a
   write's refresh and its plan; a write waiting behind it gives up at its
-  pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), longer than
+  pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), and an answer to
+  an invitation up to 160 s (twice 20, 60, twice 30; §9), longer than
   the listener's 60 s write timeout: PUT and DELETE extend their response's
-  write deadline to 150 s, so a write that landed delivers its answer
+  write deadline to 200 s, so a write that landed delivers its answer
   (M4-R42) [verified: `TestSlowWriteStillDeliversItsAnswer`].
 - Read-your-writes: the written rows are in the cache before the answer, and a
   later feed read of the same row finds the same ETag and changes nothing
@@ -1224,9 +1292,14 @@ writes (PUT, DELETE) since M4.
   on every resource (decision 0024: RFC 3253 §3.8, PROPFIND's properties, hrefs expanded)
   [verified: `internal/caldav/freebusy_test.go`, `internal/caldav/expand_test.go`,
   `internal/ical/freebusy_test.go`]; GET, HEAD, PUT and DELETE on an object's name (below);
-  OPTIONS on any path with `DAV: 1, 3, calendar-access` (never the scheduling
-  classes). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
-  RFC 6638 scheduling [verified: the contract tests listed in E08, "What the bridge
+  OPTIONS on any path with `DAV: 1, 3, calendar-access`, plus
+  `calendar-auto-schedule` on the own URLs of an account whose answers switch is on
+  (Answers to invitations, below). Once it is advertised, Thunderbird stops emailing attendees itself; so, with the
+  switch on, an event whose `ORGANIZER` is one of the account's addresses is served with `SCHEDULE-AGENT=CLIENT` on
+  every `ATTENDEE` (any earlier `SCHEDULE-AGENT` replaced; `ical.ScheduleAgentClient`, at render time, never stored):
+  RFC 6638 §7.1's "the client sends", so Thunderbird keeps emailing the attendees of the person's own meetings
+  itself, as without the switch (invitations design §6.2). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
+  the rest of RFC 6638 scheduling (inboxes, outboxes) [verified: the contract tests listed in E08, "What the bridge
   does (M3)"], nor 507 paging: a report is answered whole or, past a limit, 507 [source: ruling M3-R23; no test asserts the absence of paging].
 - Thunderbird is the reference client: its requests and failure modes were read from
   its source [verified: E08 source]; the MUST/SHOULD/AVOID list of
@@ -1283,6 +1356,7 @@ writes (PUT, DELETE) since M4.
   | 409 + `<C:no-uid-conflict><D:href>…</D:href>` | the UID lives at another name, or the name holds a genuinely different UID (compared unescaped; the same event at its own name is a 503, never this) |
   | 403 `<D:need-privileges>` | the write gate is closed, decided from good data (write-content on the object for a PUT, unbind on the calendar for a DELETE) |
   | 403 `<pcb:CODE xmlns:pcb="urn:pcb"/><pcb:reason xmlns:pcb="urn:pcb">…</pcb:reason>` | the bridge refuses the change (among others `pcb:personal-part`: the row holds a personal part pcb cannot rewrite yet), or Proton refused it (`pcb:proton-refused`, its code only); the reason is a fixed text of ours, never event content or Proton's text (Thunderbird never shows it, E08 §4.2; it is for curl and logs) |
+  | 502, 504, 429 or 503 + `<pcb:CODE …/>`, with `Retry-After` on the last two | an answer to an invitation that failed (below) |
   | 404 | a DELETE of a name that serves nothing (Thunderbird: success) |
   | 503 + `Retry-After` | anything else: not serving, a pending calendar, an undecided write gate (M4-R39), Proton unavailable or rate limiting (its own `Retry-After` on a 429), a write not confirmed by the read-back, an event whose UID Proton stores in another form than its text, a `clients.json` that cannot be read; never a 4xx for a state that may pass (M3-R22) |
 
@@ -1293,6 +1367,105 @@ writes (PUT, DELETE) since M4.
   `TestWritesAre503WhenTheServiceCannotAnswer`,
   `TestRefusedWritesNeverReachProton`, `TestUnavailableWritesAre503WithRetryAfter`,
   `TestGoWebdavClientWritesAndReadsBack`].
+- Answers to invitations (design `spec/designs/2026-12-09-invitations-design.md` §6.3, §6.4;
+  `internal/service/answers.go`). With the account's answers switch on, a PUT on
+  its own URLs that changes the account's `PARTSTAT` on an invitation runs, one answer of
+  the account at a time, in this order: the upgrade of an auto-added row (its pin moves
+  to the packets pcb sent, `cache.RepinRow`, only from the packets it rewrapped), the REPLY
+  email from the invited address (none when the account's line carries `SCHEDULE-AGENT=CLIENT`), the
+  attendee status, status 0 on the exception rows, the alarms, then the read-back, which
+  decides. Every step is recorded in `answers.sealed` before it is taken; from the first
+  record on the answer runs to its end even if the client hangs up. On a compatibility URL the `PARTSTAT` is ignored.
+
+  | Answer | When |
+  |---|---|
+  | 204 | all of it is done, but for alarms Proton refused for good (the activity says so); or the email left and the rest is not recorded: the intent is kept, or the answer was dropped because the event changed during the send (the activity says which; `AnswerOutcome.Dropped` for pcb's own callers); or an equal answer whose email left is unfinished (nothing is sent) |
+  | 412 | nothing was sent nor written: the event changed since the PUT was planned (its organizer's address included: the email would go to another person), the switch was turned off, or an answer without an email was dropped |
+  | 502 `pcb:reply-not-sent` | a failure before the email left (a refresh that failed or a preparation out of time is a plain 503), or a definite refusal of it: the draft is deleted, nothing recorded, the intent dropped |
+  | 504 `pcb:reply-outcome-unknown` | the send's outcome is unknown after reading its draft back, or an equal answer is at an earlier step than `sent`: nothing written, the intent kept |
+  | 429 `pcb:too-many-answers` | 20 replies left within the hour (in memory, per account); `Retry-After` until the oldest is an hour old |
+  | 503 `pcb:answer-in-flight` | another answer is still unfinished after the pre-send budget, although the PUT had it tried once more at once; `Retry-After` until its next try, at least 30 s |
+
+  The organizer's keys are read before the calendar's lock is taken. Once its turn comes,
+  the answer is planned again from rows read again from Proton, so a client that
+  repeats its PUT sends no second email, even when the cache could not store the first
+  answer; if they cannot be read or stored, the answer is 503 and nothing is sent. If the
+  organizer changed the master's SEQUENCE, times or recurrence since the PUT was planned, it
+  is 412 and nothing is sent: the person answered another version; so is an answer still
+  waiting for its turn when the switch is turned off. After a series answer that reset an exception row, the same body again is 412
+  under the old ETag and 403 `pcb:invitation-occurrence` without `If-Match` (it now answers that
+  occurrence) [verified offline: `TestAnswerAcceptedExternal`, `TestAnswerProtonOrganizerUpgrades`,
+  `TestAnswerReplyNotSent`, `TestAnswerOutcomeUnknown504`, `TestAnswerStatusWriteFails204`,
+  `TestAnswerRateLimit`, `TestAnswerEqualInFlightSendsNothing`, `TestAnswerDifferentInFlight503`,
+  `TestAnswerRepeatedWhileRunningSendsOnce`, `TestAnswerRepeatedAfterACacheFailureSendsOnce`,
+  `TestAnswerRefreshFailsSendsNothing`, `TestAnswerLookupLeavesTheCalendarFree`,
+  `TestAnswerToAnEventChangedMeanwhileIs412`, `TestAnswerSurvivesAnUnrelatedChange`, `TestAnswerClientHangsUp`, `TestAnswerOnCompatURLIgnored`,
+  `TestAnswerSeriesResetsExceptionRows`, `TestAnswerQueuedWhenSwitchedOffSendsNothing`,
+  `TestDroppedAnswerSaysSoToItsCaller`, `TestDroppedAnswerWithoutAnEmailIs412`].
+  An unfinished answer is equal when it says the same from the same address, to the same SEQUENCE, times and recurrence, and the
+  row shows no other answer given elsewhere since. One that is not equal is tried at once, its schedule
+  unchanged: it is then finished, dropped, or still unfinished and waited for. The background makes that try: an
+  email it starts is not cut when the PUT's client hangs up or its 20 s budget ends (503) [verified offline:
+  `TestAnswerAgainAfterAChangeElsewhereIsGiven`, `TestDifferentAnswerFinishesTheWaitingOne`,
+  `TestAnswerEqualPartstatIsNotEnough`, `TestSameAnswerToTheMovedMeetingIsGiven`,
+  `TestEmailOfTheEarlierAnswerOutlivesThePUT`].
+- Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
+  `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
+  next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.
+  Each try first reads the event's rows again from Proton, then goes on from the recorded step:
+
+  | Step | What the try does |
+  |---|---|
+  | `prepared`, `upgraded` | the upgrade if the row still needs it, the email, the status |
+  | `drafted` | sends the recorded draft, after reading it back; a draft that cannot be read is kept for the next try; one that reads sent is sent, before its ICS's key is opened (a key that does not open never deletes what left) |
+  | `sending` | never sends: reads the draft back. Sent, the status; still a draft, waits until 15 min after the send, then deletes it and ends the answer (`reply-not-sent`) |
+  | `sent` | writes what the rows do not hold yet: status, exception rows, alarms (`status-recorded`) |
+
+  An answer is dropped (`answer-dropped` in the activity, with the reason and what became of
+  the email), its status not written, when: the event ended; its row or its calendar is gone, or the account is no
+  longer invited on it; the organizer raised its SEQUENCE or, before the email, changed its times or recurrence
+  without raising it (the intent keeps a digest of them) or is another person; the row's status is neither the
+  one before the answer nor the answer (answered elsewhere), or is the one before again once pcb
+  read the answer in the rows, or could not read them after Proton acknowledged it (an acknowledged status that the
+  rows read do not show was not recorded: it is written again; dropped after an acknowledgement alone, the entry
+  says `the invitation shows another answer` and that pcb could not tell whether Proton kept it, never that it was
+  answered elsewhere); the invited address's key is
+  no longer unlocked, before the email; or the switch is off. A read that fails never drops one. A dropped answer's draft
+  that was never sent is deleted; one whose send was called is read back once, and deleted only past the 15 min.
+  When the row already shows the answer before the email left, it was given elsewhere: no email is sent.
+  Turning the switch off waits for the answer being given, then drops the unfinished ones,
+  served or not; whatever keeps it from dropping them, a running `serve` is told to look at once, and
+  `pcb-ui` shows the switch as it is, off. When `serve` stops, the try it cuts does not count: the answer is
+  kept, back at `upgraded` if the try deleted its draft. Alarms saved while an answer waits for its turn or is
+  unfinished replace its own; so do those of an answer that finds, at its turn, the row already showing it (it writes
+  only its alarms): they replace those of the answers that waited before it, never those of the ones that came after
+  it; a row's colour is read when its alarms are written. Alarms that Proton refuses for good
+  (a 4xx other than 401 and 429) end the answer with its status recorded, the activity saying they were refused;
+  any other failure of theirs is tried again. Not detected: alarms changed in Proton's apps meanwhile, or
+  saved as Proton already holds them (the answer's are written); an event moved without a higher SEQUENCE once the email left
+  (the status is written); an event the organizer cancelled (`STATUS:CANCELLED`) without raising its SEQUENCE
+  (`sameMeeting` reads SEQUENCE, times and recurrence; both organizers measured in E20 raise it); a NoReply answer
+  (`SCHEDULE-AGENT=CLIENT`) recorded first, then the same answer asking for an email: the second finds the row showing
+  the answer and is a 204 with no email; two emails for one answer when Proton acknowledges the status, the read-back
+  fails, Proton did not in fact keep it, and the client repeats its PUT: the repeat is not the unfinished answer's equal
+  (its rows show the status before), so it waits for that answer's try, which reads the rows, drops it (`the invitation
+  shows another answer`, that pcb could not tell whether Proton kept it), and the repeat then emails again; and, when
+  `answers.sealed` could not be updated and pcb was then restarted, a return in Proton's apps to the
+  status before the answer [verified offline: `TestAnswerTimedOutSendCompletesLater`,
+  `TestRestartResumesEachStep`, `TestBackoffSchedule`, `TestResolveNotSentAfterGrace`,
+  `TestRetryDroppedWhenOrganizerUpdates`, `TestRetryDroppedWhenEventEnds`, `TestRetryDroppedWhenRowGone`,
+  `TestRetryDroppedWhenCalendarGone`, `TestRetryDroppedWhenNoLongerInvited`, `TestRetryDroppedWhenAnsweredElsewhere`,
+  `TestDroppedAnswerAndItsDraft`, `TestFailedReadNeverDrops`, `TestResumeDraftUnreadableBacksOff`,
+  `TestResumeSameAnswerGivenElsewhereSendsNothing`, `TestRetryKeepsTheAnswerGivenBackElsewhere`,
+  `TestAlarmsChangedWhileAnAnswerIsPendingWin`, `TestEqualAnswerReplacesOlderWaitingAlarms`, `TestAnswerKeepsAColourChangedMeanwhile`,
+  `TestStuckAnswerDoesNotBlockTheOthers`, `TestSwitchOffDropsPending`, `TestSwitchOffLetsInFlightFinish`,
+  `TestRetryAfterACutReadBackOverwritesNothing`, `TestServeStopDuringTheReadBackOverwritesNothing`,
+  `TestAcknowledgedStatusNotShownIsWrittenAgain`, `TestAcknowledgedResetNotShownIsMadeAgain`,
+  `TestAnswerSeenThenTakenBackIsDropped`, `TestRetryKeepsAnOccurrenceAnsweredAgain`,
+  `TestResumeToAMovedMeetingIsDropped`, `TestSharedSignedDigest`, `TestRefusedRemindersEndTheAnswer`,
+  `TestRemindersSavedWhileAnAnswerWaitsWin`, `TestServeStopDuringAResumedUploadKeepsTheAnswer`,
+  `TestRefusedUpgradeDeletesTheDraft`, `TestSwitchOffThatCannotDropWakesTheWorker`,
+  `TestAnswersSwitchShowsOffAfterAnOffThatFailed`].
 - Privileges (rulings M4-R1, M4-R39, M4-R40, replacing M3-R1): a calendar
   advertises read and write (`write`, `write-content`, `bind`, `unbind`) when
   its write gate is open (§5.3), read alone when the gate is closed; read always
@@ -1442,8 +1615,8 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
     listener) and serves the agent in process (§13) [verified: `TestMCPStdioBecomesTheDaemon`,
     `TestRunWithoutListenerOpensNoPort`; `make rehearse` step 22].
 - **Tools**, exactly: `status`, `calendars_list`, `free_busy` (capability `freebusy`); `events_list`, `event_get`,
-  `events_search` (`read`); `event_create`, `event_update` (`write`); `event_delete` (`delete`); `login` (`login`);
-  `logout` (`manage`). `tools/list` holds only what the grant allows, and `login` and `logout` are never built for
+  `events_search`, `invitations_list` (`read`); `event_create`, `event_update` (`write`); `event_delete` (`delete`);
+  `invitation_respond` (`respond`, 2026-12-12); `login` (`login`); `logout` (`manage`). `tools/list` holds only what the grant allows, and `login` and `logout` are never built for
   remote [verified: `TestToolsListFollowsTheGrant`, `TestWriteToolsAbsentForReadGrant`, `TestLoginAndLogoutNeverRemote`].
   Every result carries `structuredContent` with an `outputSchema` and a one-line text; annotations: `readOnlyHint`
   on the reads, `destructiveHint` on `event_delete` and `logout`. A tool error is a result with `isError` whose text
@@ -1453,18 +1626,22 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   schema) [verified: `TestErrorClasses`].
 - **Grants.** Capabilities `freebusy` < `read` < `write`, plus `delete` (needs `write`: refused otherwise),
   `unconfirmed-delete` (brings `delete`; a delete or sign-out nobody can confirm is refused without it, 2026-11-19, and so
-  is an update removing occurrences, 2026-11-25),
+  is an update removing occurrences, 2026-11-25), `respond` (brings `read`, never `write`) and `unconfirmed-respond` (brings
+  `respond`; an answer to an invitation nobody can confirm is refused without it, 2026-12-12),
   `login` and `manage` (stdio only, refused on tokens); `read` brings `freebusy`, `write` brings `read`
-  [verified: `TestParseCapsAppliesImplications`, `TestMCPTokenRefusesLoginCap`, `TestMCPTokenRefusesDeleteWithoutWrite`].
-  stdio profiles: `full` (all six, the default since 2026-11-14) and `read-only` (`read` + `login`); `--allow` replaces
-  the profile [verified: `TestProfiles`, `TestMCPStdioBecomesTheDaemon`, `TestMCPStdioRelaysToARunningDaemon`]. A grant names accounts (address, case-insensitive, or local ID; none: every account,
+  [verified: `TestParseCapsAppliesImplications`, `TestParseCapsRespondImplications`, `TestMCPTokenRefusesLoginCap`, `TestMCPTokenRefusesDeleteWithoutWrite`].
+  stdio profiles: `full` (`write`, `delete`, `respond`, `login`, `manage` and what they bring, never an `unconfirmed-*`; the
+  default since 2026-11-14, `respond` since 2026-12-12) and `read-only` (`read` + `login`); `--allow` replaces
+  the profile [verified: `TestProfiles`, `TestMCPStdioBecomesTheDaemon`, `TestMCPStdioRelaysToARunningDaemon`,
+  `TestFullProfileHasRespondNotUnconfirmed`]. A token stored before `respond` existed keeps the
+  capabilities it was saved with and lists no `invitation_respond` [verified: `TestOldTokenWithoutRespond`]. A grant names accounts (address, case-insensitive, or local ID; none: every account,
   later ones included) and, for a token, calendar IDs (none: all). An account outside the grant, pending, with
   MCP off (`pcb account mcp off`, the person's kill switch for every agent) or signed out (`logged-out`) is
   invisible: a call naming it or one of its `event_id`s answers as for something that does not exist (`no account
   X`, `no event X`), and its agenda is never asked [verified: `TestScopedGrantCannotSeeOtherAccounts`,
   `TestMCPOffAccountIsInvisible`, `TestAccountRemovedMidSessionIsNotFound`, `TestEventIDOfAnotherAccountOutsideGrant`,
   `TestEventIDToolsHideAccountsLikeMissing`]. An account whose MCP switch is read-only stays visible but caps every
-  grant at reads: `event_create`, `event_update` (`dry_run` included), `event_delete` and `logout` answer `refused`,
+  grant at reads: `event_create`, `event_update` (`dry_run` included), `event_delete`, `invitation_respond` and `logout` answer `refused`,
   reason `pcb:account-read-only`, before anything is asked of its agenda; `calendars_list` and `event_get` show its
   calendars and events `read_only`, `status` the account `read_only`; the switch is read at every call
   [verified: `TestReadOnlyAccountRefusesChanges`]. An account that needs a login stays visible, so `status` can name the
@@ -1554,6 +1731,50 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   `TestDeleteStillAsksWithOptIn`, `TestRemoteTokenWithoutOptInRefusesUnconfirmedDelete`, `TestRelayCarriesAConfirmation`]. Claude Code 2.1.325
   declares form elicitation and asked exactly `Delete the event on 2026-11-15 10:00 Europe/Paris: «pcb-m8 renamed»?`
   (decline: refused, nothing deleted; accept: deleted) `[verified: live 2026-11-14, spec/experiments/M8-live.md]`; what other clients declare is not known.
+- **Answering an invitation** (`invitation_respond`, 2026-12-12; invitations design §6.5). Input `event_id`, `answer`
+  (`accepted`, `tentative`, `declined`: the schema's enum), `comment` (at most 500 characters: the schema's bound). The checks
+  run in `event_delete`'s order: a client without form elicitation is `refused` before anything is read (reason
+  `pcb:unconfirmed-respond`, the hint naming a client with form elicitation and `unconfirmed-respond`) unless the grant
+  holds `unconfirmed-respond`; then the account's answers switch: off, `refused` with exactly `answering invitations is
+  off for this account: pcb account answers on` (reason `pcb:answers-off`); then the MCP switch and the calendar's write
+  gate (`pcb:account-read-only`, as every write); an occurrence's `event_id` is `refused` `pcb:invitation-occurrence`.
+  With form elicitation the agenda plans the answer without sending (`Agenda.PreviewRespond`) and asks `Answer "<title>"
+  from "<organizer>" with <answer>? pcb emails your answer to the organizer from <from>.`, the title and organizer
+  cleaned as the answers' activity is (one line, no control or direction-changing character, cut at 80 characters,
+  `(no title)` when empty), each inside quotes it cannot close; a `comment` adds ` and the note "<comment>"` after the
+  answer and `and the note` after `your answer`, cleaned the same way but never cut (`service.OneLine`: it is what is
+  emailed, so nothing may hide past the 80th character), and is left out when empty once cleaned; `decline` or
+  `cancel` is `refused`, nothing sent; the answer is bound to the call, the event's ETag and the address, as a delete's (`pcb:changed-since-asked`,
+  whose hint names `invitations_list`, as the tool takes no etag); the confirmed run passes the ETag it asked on to
+  `Agenda.RespondInvitation`, which compares it with the object's under the calendar's lock, so a sync between the
+  question and the planning is `ErrPreconditionFailed`, nothing sent; the address is bound by the digest only
+  (`RespondInvitation` plans it again, never compares it); once planned, an answer waiting its turn (`answerTurn`)
+  is stopped only by a change of the meeting (`sameMeeting`: SEQUENCE, times, recurrence), not of its text
+  [verified: `TestRespondAsksAndSends`, `TestRespondPromptCleansThirdPartyText`, `TestRespondPromptShowsTheNote`,
+  `TestRespondDeclinedElicitationDoesNothing`, `TestRespondNoFormRefused`, `TestRespondUnconfirmedGrant`, `TestRespondSwitchOffRefused`, `TestRespondReadOnlyRefused`,
+  `TestRespondOccurrenceRefused`, `TestRespondAnswerBoundToItsCall`, `TestRespondOnTheVersionAsked`].
+  `Agenda.RespondInvitation` runs §9's answer (the CalDAV path's `Local.answer`, exactly once): the `AnswerWrite` is built
+  by `answerWriteFor` from the cached rows, on the version the person saw (a newer one at Proton is a 412, `conflict`).
+  The address is the account's first address, in the order of the master row's `ATTENDEE` lines, that holds an attendee
+  of the row and that pcb can send from (the invited one, an alias included, never the primary by default): a keyless
+  one is skipped, and only when every invited address is keyless is it `pcb:invitation` (`pcb cannot send from the
+  invited address: its key is not unlocked`); the account's own event `pcb:invitation` (`the event is not an invitation`), before any call. `comment` is
+  the REPLY's `COMMENT` only: the attendees PUT carries `Status` and `UpdateTime` alone (the shape of Proton's `Comment`
+  is unmeasured). Alarms follow Proton's rule on the master row (`PUT …/personal`): `"Notifications": null` (the
+  calendar's defaults) on accepted or tentative, `[]` on declined, kept as `null` in the intent when they wait for a
+  retry; written only when the status changes as `Local.answer` reads it from Proton (`AnswerWrite.AlarmsOnChange`),
+  not as the cache had it: none when Proton already holds this answer, the rule when the cache was behind; a repeat
+  of an answer still unfinished leaves its intent's alarms as they are, the person's saved since included
+  (`answerAgain`) [verified: `TestRespondAlarmsFollowProton`, `TestRespondRepeatKeepsThePersonsAlarms`]. The result's `reply` is `sent` (recorded), `recorded-later`
+  (the email left, the rest in the background), `not-recorded` (the email left, the event changed: given up, `note`
+  says why) or `none` (already the answer, nothing sent). Its failures keep their codes: `pcb:reply-not-sent` and
+  `pcb:too-many-answers` and `pcb:answer-in-flight` are `retry` (the last two with `retry_after_s`),
+  `pcb:reply-outcome-unknown` `must-act` [verified: `TestRespondSendsAndRecords`, `TestRespondAlarmsRule`,
+  `TestRespondCommentInReply`, `TestRespondNotInvitationRefused`, `TestRespondOccurrenceRefused`,
+  `TestRespondFromTheInvitedAddress`, `TestAnswerFromChoosesTheInvitedAddress`, `TestRespondSwitchOffRefused`,
+  `TestRespondErrors`, `TestRespondErrorMapping`, `TestPutPersonalDefaults`]. The `status` tool keeps its alerts but
+  carries no answer to an invitation, no alert of the answers and no event title or third party's address
+  [verified: `TestStatusKeepsAnswerTitlesAway`].
 - **An update that removes occurrences** (2026-11-25). A series change of `event_update` that removes occurrences
   starting after now is held to a delete's rules. The agenda's dry run decides (`UpdateResult.Dropped`, with the
   expansion `events_list` uses). It drops when fewer occurrences start in the window (from now to the original's last
@@ -1690,7 +1911,7 @@ pcb version
 ```
 Several accounts per process since M6 (decision 0014, §4.1); the "one account per daemon in v1" rule is gone.
 The account selector (`--account A`, else `PCB_ACCOUNT`) is taken by `logout`, `login resume`, `status`, `calendar list`,
-`event list`, `sync`, `client add|list|show|rotate|remove` and `account caldav|mcp|restart|remove`; every other command
+`event list`, `sync`, `client add|list|show|rotate|remove` and `account caldav|mcp|answers|restart|remove`; every other command
 refuses `--account` (exit 2, `pcb login takes no --account: the username decides ...`).
 Secrets are entered only at a terminal, a file descriptor or the
 environment, never argv; tokens are printed once.
@@ -1720,8 +1941,8 @@ Initial-version audit behaviour (`spec/audits/2026-11-12-initial-version.md`; `i
 - The JSON envelope: `data` carries what happened and `error` what stopped it, so both may be present: a CAPTCHA puts `captcha_token` and `captcha_url` in
   `data` and the CAPTCHA error in `error` (`HUMAN-CHECKS.md` M1.3 reads `.data.captcha_token`), and a partial `pcb sync` (exit 40) carries its counts beside its error.
   A usage failure before a command is resolved reports `"command": "pcb"`. A consumer reads `ok` first, then `error` when present, and uses `data` when present.
-- `pcb doctor` exit code: 0 when no result is an error (warnings never change it); otherwise 20 only when every error is transient (today only the `daemon` result when the control
-  socket cannot be dialled or answers badly), else 10. A control socket pcb refuses (a file that is not a socket, a symlink, another user's socket) is 10. The summary is `pcb doctor found N error(s)` with
+- `pcb doctor` exit code: 0 when no result is an error (warnings never change it); otherwise 20 only when every error is transient (the `daemon` result when the control
+  socket cannot be dialled or answers badly, a DPAPI key out of this logon's reach, and the error alerts `answer-outcome-unknown` and `answer-not-recorded`, which pcb retries by itself: `TestDoctorAnswersPcbRetriesAreExit20`), else 10. A control socket pcb refuses (a file that is not a socket, a symlink, another user's socket) is 10. The summary is `pcb doctor found N error(s)` with
   hint `fix what the failed checks name (marked ✗), then run pcb doctor again`. The `needs-login` alert is a warning (`!`) while the daemon waits for a login, an
   error otherwise; a bad `config.toml` is 10; per CalDAV client whose sealed password the key no longer opens, a warning `caldav client NAME: password cannot be shown`, fix
   `pcb client rotate NAME` (not shown when the key file cannot be read or is missing beside `secrets.sealed`: the key file and secrets checks report that)
@@ -1909,7 +2130,7 @@ M7 behaviour (decision 0015; `cmd/pcb-ui`, `internal/ui`, `internal/ui/desktop`,
   `TestNotificationCarriesNoSecret`]. The wizard is the CLI's login (`Hub.Login`, `SubmitTOTP`; its errors are the CLI's message and hint); a CAPTCHA retry logs in again with the token Proton returned (ruling P4) and may wait up to 10 s on the login guard (the CAPTCHA retry's spacing, above), which the window shows
   (`Retrying in N s, then waiting for Proton…`, else `Waiting for Proton…`) [verified: `TestWizardShowsWaitingAfterCaptcha`, `TestFlowCaptchaWait`]. Account changes go through the Hub's own methods and are refused (`the bridge is not running`) once the daemon has ended [verified: `TestAccountActionsGoThroughTheHub`,
   `TestActionsRefuseWhenTheBridgeIsNotRunning`, `TestActionsRefuseAfterTheDaemonEnded`, `TestPasswordCreatesDefaultWhenMissing`, `TestNewPasswordStopsTheOldOne`].
-- Notifications (the desktop's `org.freedesktop.Notifications`, over the session bus; Windows toasts, decision 0018): one per occurrence of `needs-login`, `needs-captcha`, `human-verification`, `sync-stalled`, `keyring-locked`, `keyring-unavailable` (R15) and `key-unavailable` (Windows), whatever the alert's severity (ruling R9: `sync-stalled` is a warning, the code list is
+- Notifications (the desktop's `org.freedesktop.Notifications`, over the session bus; Windows toasts, decision 0018): one per occurrence of `needs-login`, `needs-captcha`, `human-verification`, `sync-stalled`, `keyring-locked`, `keyring-unavailable` (R15), `key-unavailable` (Windows) and the answers' `answer-outcome-unknown`, `answer-not-recorded` and `mail-scope-missing` (keyed by account and code, so a second pending answer under the same code adds no notification; the Linux body is escaped as markup (`&`, `<`, `>`) when the server lists `body-markup` among its capabilities (asked once per server), as an event title is a stranger's text, and left as it is for a server that shows plain text) [verified: `TestNotifyCodes`, `TestNotifyAnswerAlertOncePerAccountAndCode`, `TestNotifyEscapesMarkupInTheBody`, `TestNotifyLeavesTheBodyAloneWithoutBodyMarkup`], whatever the alert's severity (ruling R9: `sync-stalled` is a warning, the code list is
   the contract); an alert that clears and comes back notifies again; the title is the account's address, the body the alert's message and fix. A pending add (a first login waiting for its 2FA code or CAPTCHA) is not notified: the wizard, or the `pcb login` that started it, is on that step. A click opens the window on that account (on Linux: Fyne reports no click of a Windows toast); only the notification server's own signals count (the bus owner is checked, a forged click opens nothing).
   While the wizard waits for the person (the 2FA or CAPTCHA step), showing the window on an account (a notification click, a tray line, a tap on the add's own row) keeps the wizard and only raises the window: leaving it would cancel the login and remove the add (live 2026-11-13, F2: pcb-ui's own `needs-captcha` notification, clicked, deleted the add)
   [verified: `TestNotifySkipsAPendingAdd`, `TestShowKeepsAWizardWaitingForThePerson`, `TestShowLeavesAWizardOnItsFirstScreen`, `TestCaptchaAddSurvivesShowingItsAccount`, `TestNotifyOncePerOccurrence`, `TestNotifyTitleAndBody`, `TestNotifyCodes`, `TestNotifyStalledSyncWarning`, `TestNotifyIgnoresOtherCodes`, `TestNotifierIsSafeConcurrently`, `TestNotifyClickOpensAccount`, `TestNotifyIgnoresForgedSignals`,
@@ -1963,7 +2184,8 @@ M8 behaviour (decision 0016; `internal/cli` `mcp*.go`, `internal/mcp`, `internal
   same hint; `pcb status` and `pcb doctor` show `kind mcp` on their daemon line (`daemon: running since T (pid N,
   version V, kind mcp)`) and no listener (§4.1, §15) [verified: `TestStatusAndDoctorNameTheDaemonsKind`, `TestBridgeNamesAnAgentSession`,
   `TestServeLockNamesTheKind`; `make rehearse` step 22].
-- `pcb mcp token add NAME --allow CAPS`: `CAPS` among `freebusy`, `read`, `write`, `delete`, `unconfirmed-delete` (duplicates dropped); `login` or
+- `pcb mcp token add NAME --allow CAPS`: `CAPS` among `freebusy`, `read`, `write`, `delete`, `unconfirmed-delete`, `respond`,
+  `unconfirmed-respond` (duplicates dropped); `login` or
   `manage` is exit 2 `login and manage are stdio only: grant them with pcb mcp --profile`, `delete` without `write` exit 2
   `delete needs write: a grant that may delete may also edit` (ruling R19), an unknown one exit 2 naming the valid ones.
   `--account` (repeatable) must name an account (the daemon's view when one answers; else `no account X`, exit 2) and is
@@ -2090,7 +2312,7 @@ Render counters and the read path (initial-version audit; `internal/service/rend
 Control socket (M5, `internal/ctl`; M5-Rpre1, R2, P2 to P5):
 - `pcb serve` listens on `<state>/pcb.sock` (§7.1). The API is HTTP/1.1 under `/v2/` since M6 (`/v1/` is gone and answers 404, as does any unclean path), internal and versioned:
   `GET /v2/accounts`, `GET /v2/status` (every account; one account that cannot be read still gets its entry, with an `account-unreadable` alert, instead of failing the others),
-  `POST /v2/login` (the username decides, §4.1), and per account, `{id}` being its local ID: `POST /v2/accounts/{id}/login/totp`, `/logout` (an optional body `{"discard": true}` is the confirmed discard of a store pcb cannot read, §7.3; an empty body is the zero request), `/remove`, `/caldav` and `/mcp` (M8; body `{"on": bool}`, required) and `/restart`. Each of them goes through the Hub (ruling R14), so its rules apply. `Daemon` carries `kind`, `serve` or `ui` (M7), and a `pcb-ui` daemon adds `POST /v2/ui/show` (below). Each answer is one `output.Envelope`:
+  `POST /v2/login` (the username decides, §4.1), and per account, `{id}` being its local ID: `POST /v2/accounts/{id}/login/totp`, `/logout` (an optional body `{"discard": true}` is the confirmed discard of a store pcb cannot read, §7.3; an empty body is the zero request), `/remove`, `/caldav` and `/mcp` (M8; body `{"on": bool}`, required), `/answers` (phase 2: `POST` with the body `{"on": bool}`, required, is `Hub.SetAnswers`; `GET /v2/accounts/{id}/answers` is `Hub.Answers`, the switch and the activity) and `/restart`. Each of them goes through the Hub (ruling R14), so its rules apply. `Daemon` carries `kind`, `serve` or `ui` (M7), and a `pcb-ui` daemon adds `POST /v2/ui/show` (below). Each answer is one `output.Envelope`:
   200 ok, 422 a command error (its exit code, message and hint), 400, 403, 404, 405 or 413 a transport error. Request bodies
   are at most 64 KiB and never logged (the log line holds method, path, status and exit). Client timeouts: 2 s to
   dial, 10 s for status, 180 s for login. Secrets travel only in request bodies.
@@ -2151,6 +2373,11 @@ Control socket (M5, `internal/ctl`; M5-Rpre1, R2, P2 to P5):
   443 rejected (cadence 30 s, back-off waits 31 s, 56 s, 2m6s) `pcb status` showed no alert after 3m41s without a sync, because the
   threshold was 5 × `interval_seconds`, the back-off wait, so a longer outage delayed the warning; fixed by measuring against
   `cadence_seconds`; the second cut on build ede976e showed `sync-stalled` once five cadences passed (`[verified: live 2026-11-13]`, `spec/experiments/M5-live.md` 7.5).
+- Answers to invitations (design §7.3; `internal/service/answersview.go`, `internal/ctl/alerts.go`). `Health.answers_pending` lists the unfinished answers of the account's sealed log, one each, from a log that can be read (else none: an unreadable log raises no alert of its own, `pcb account answers` fails with the cause), leaving out an answer whose first try is still running in the process (it is going normally; one a killed process left behind is listed at once): `{title, counterparty, stage, no_reply?, since, next_try}`; `stage` is `outcome-unknown` for an intent at `sending`, `not-recorded` for one at `sent` whose row at Proton does not show the answer's status yet (`Previous` is not the answer's; reminders or exception rows alone raise nothing), none for any other step. An
+answer whose status Proton acknowledged but whose rows could not be read back (`Unseen`) has `Previous` set to the
+answer's, so it raises no alert although pcb does not know whether Proton holds the status: the alert comes, if at
+all, at its next try (30 s, then the backoff), which reads the rows and writes the status again when they do not show it. Alerts (per account, no calendar): `answer-outcome-unknown` (error) `pcb is checking whether your reply to "<title>" left: Proton did not say (Proton Mail's Sent folder shows it if it did)`, fix `nothing to do: pcb checks again by itself; pcb account answers off stops it`; `answer-not-recorded` (warning; error once `since` is 24 h old or more) `your reply to "<title>" was sent, but Proton has not recorded your answer yet: pcb writes it again`, or, for an answer that sends no email (`SCHEDULE-AGENT=CLIENT`), `Proton has not recorded your answer to "<title>" yet: pcb writes it again`, fix `nothing to do: pcb retries until the event ends; pcb account answers off stops it`; `mail-scope-missing` (error) while `answers_on` and `mail_available` is false (unknown raises nothing) `Proton no longer lets pcb send email for this account: answers from your calendar apps are not sent`, fix `run pcb login; if it stays, run pcb account answers off`. A title is another person's text: the alert shows it on one line, without control or direction-changing characters, cut at 80 characters with an ellipsis, `(no title)` when empty. The MCP `status` tool builds its own alerts and shows none of these. [verified offline: `TestAlertsAnswerOutcomeUnknown`, `TestAlertsAnswerNotRecordedTurnsError`, `TestAlertsAnswerNotRecordedWithoutAReply`, `TestAlertsMailScopeMissingOnlyWhenOn`, `TestAlertsClearWhenNoPending`, `TestAlertsAnswerTitleIsCleaned`, `TestHealthAnswersNeedsTheStatusNotRecorded`, `TestStatusKeepsAnswerTitlesAway`]
+- The answers' activity (design §7.3). `GET /v2/accounts/{id}/answers` (`Hub.Answers`, `ctl.Client.Answers`) and `pcb account answers` with no operand give `AnswersView`: `{on, mail_available (null outside Serve), from (the account's address: the one replies usually leave from, each leaving from the address invited, an alias included; the text says `Replies are sent from the address you were invited on (usually <from>).`), activity[]}`, newest first (the sealed log keeps the last 100, oldest first), each `{at, kind, title, counterparty, text}`. `title` and `counterparty` are as stored; `text` is one clean line that is true of the entry: `Kickoff: "accepted" sent to bob@partner.org`, `... not sent to ... (cause)`, `... may have been sent to ... (cause)`, `... sent to ...; pcb could not record it in Proton yet (cause)` (Proton does not hold the status; without an email `pcb could not record "accepted" in Proton yet`), `... sent to ... and recorded in Proton; its reminders or single dates are not yet (cause)` (Proton holds the status), `... sent to ...; pcb could not check that Proton holds it (cause)` (the rows could not be read back), `... recorded in Proton`, `... dropped: reason; what became of the reply` (when Proton holds the status: `... recorded in Proton; anything still waiting was dropped: ...`). The entry keeps `Answer`, `Emailed` and `Held` (held, not-held, unknown) for this; the intent keeps `Unseen` (its status is only acknowledged, the rows not read since: `unknown`). A drop because the row shows another answer is `not-held` (`... dropped: the invitation was answered elsewhere; ...`), but `unknown` when Proton only acknowledged pcb's status and the rows were not read since (`Unseen`): pcb cannot tell an answer given elsewhere from its own that Proton did not keep, so the reason is `the invitation shows another answer`; because the row is gone, the account no longer invited or the organizer changed the event, `unknown` when pcb had written the status and `not-held` when it never did; `unknown` reads `... dropped, and pcb could not tell whether Proton kept it: ...`. Causes are fixed words, never a reason pcb does not have: Proton's status and code, `the reply's draft is gone from Proton Mail`, `... still read unsent 15 minutes after the send`, `... still reads unsent: the send may yet complete`, `pcb had no usable Proton session or keys`, `the request could not be made`, else `pcb could not complete it: see its log`. An entry written before entries held the answer (`Answer`, `Emailed`) says `the answer` and claims no email it cannot tell of. A log that cannot be read is an error, never an empty activity. `pcb account list` has an `ANSWERS` column. `pcb-ui` shows the switch in its INVITATIONS box (below Proton's own setting; disabled with its reason, as the sub-line, while signed out and the switch is off (`Sign in to answer invitations from your calendar apps.`) or while `mail_available` is false and the switch is off (`Proton does not let pcb send email for this account.`); on with mail lost, or on while signed out (a session that expired or a CAPTCHA: `Signed out: answers are not sent until you sign in again.`), it stays usable, to turn it off; signed in, the sub-line is `Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from the address you were invited on (usually <address>).`) and, in a RECENT ACTIVITY box, the last 10 entries newest first, each `<today HH:MM | Mon HH:MM within the week | D Mon, with the year when it is not this one>  <text>` in the local zone, with `text` as given and no control on an entry; it reads the activity at each redraw of the window (no timer of its own) and shows none when the log cannot be read (for every account, signed in or not: the log needs no session; a sign-out wipes it, so only an account whose session expired or that waits on a CAPTCHA shows one while signed out; "No answers yet." is said only of a log that was read and is empty, never of one that was not read). [verified offline: `TestAnswersRowStates`, `TestAnswersSwitchStaysDisabledAfterABusyCall`, `TestBridgeSetAnswersError`, `TestActivityShowsTenNewestFirst`, `TestActivityDateLabels`, `TestActivityHiddenWhenOffAndEmpty`, `TestInvitationsBlockHasNoEventButton`, `TestViewCarriesTheAnswersActivity`, `TestViewWithAnUnreadableAnswersLogShowsNoActivity`, `TestViewReadsTheActivityOfASignedOutAccount`; `TestAnswersViewFollowsAnAnswerToItsEnd`, `TestAnswersViewOutcomeUnknown`, `TestAnswersViewNoReplyNeverSaysSent`, `TestAnswersViewDropped`, `TestAnswersViewReplyNotSent`, `TestAnswersViewStatusHeldRemindersWaiting`, `TestAnswersViewStatusNotKnown`, `TestAnswersViewAnsweredElsewhereThenRemindersFail`, `TestAnswersViewDroppedWhenAnotherAnswerWasGiven`, `TestAnswersViewDroppedWhileOnlyRemindersWait`, `TestAnswersViewNotSentAfterTheSendWasCalled`, `TestAnswersViewCausesAreTrue`, `TestAnswersViewMailAvailableFromServe`, `TestHealthAnswersLeavesAFirstTryRunning`, `TestHealthAnswersListsWhatAKilledProcessLeft`, `TestAnswersViewUnreadableLog`, `TestAnswersViewOlderEntries`, `TestActivityText`, `TestCtlAnswers`, `TestAccountAnswersJSON`, `TestAccountAnswersText`, `TestAccountAnswersWithoutDaemon`, `TestAccountAnswersOnExit10`, `TestAccountListAnswersColumn`]
 - `keyring-locked` (M7; error, per account): the desktop keyring that seals the account is locked; message `the desktop keyring is locked`, fix `unlock it (log in to the desktop session), pcb retries every 30 s`; it clears by itself once the
   keyring unlocks (§7.3) [verified: `TestKeyringLockedAlert`].
 - `keyring-unavailable` (M7; error, per account): no Secret Service answers for a keyring state (ruling R15); message `the desktop keyring is not available`, fix `run pcb inside the desktop session that holds the keyring (pcb doctor checks it); [secrets] backend only chooses for a new state`;

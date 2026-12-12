@@ -30,6 +30,7 @@ func readTools() []toolDef {
 		{name: "events_list", cap: CapRead, add: addEventsList},
 		{name: "event_get", cap: CapRead, add: addEventGet},
 		{name: "events_search", cap: CapRead, add: addEventsSearch},
+		{name: "invitations_list", cap: CapRead, add: addInvitationsList},
 	}
 }
 
@@ -379,6 +380,8 @@ type listIn struct {
 	Calendars []string `json:"calendars,omitempty" jsonschema:"calendar IDs; default every calendar"`
 	Limit     int      `json:"limit,omitempty" jsonschema:"occurrences per page, 1 to 500; 0 or left out: the default, 100"`
 	Cursor    string   `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other arguments"`
+	// Invitations is listIn's own: events_search does not take it.
+	Invitations string `json:"invitations,omitempty" jsonschema:"all: only invitations (events organised by someone else, with attendees); unanswered: only those you have not answered; left out: every event"`
 }
 
 type searchIn struct {
@@ -397,6 +400,23 @@ type occurrenceText struct {
 	Location             string `json:"location,omitempty"`
 	Description          string `json:"description,omitempty" jsonschema:"cut at 4 KiB; event_get gives up to 64 KiB"`
 	DescriptionTruncated bool   `json:"description_truncated,omitempty"`
+	// Invitation sits here: its organizer is a third party's address.
+	Invitation *invitationView `json:"invitation,omitempty" jsonschema:"set when the event is someone else's invitation"`
+}
+
+// invitationView is service.InvitationInfo as agents read it. Answer is
+// pcb's own value (needs-action, accepted, tentative or declined, the
+// account's PARTSTAT); Organizer is third-party text.
+type invitationView struct {
+	Organizer string `json:"organizer"`
+	Answer    string `json:"answer" jsonschema:"your own answer: needs-action, accepted, tentative or declined"`
+}
+
+func invitationOf(i *service.InvitationInfo) *invitationView {
+	if i == nil {
+		return nil
+	}
+	return &invitationView{Organizer: i.Organizer, Answer: i.Answer}
 }
 
 type occurrenceView struct {
@@ -433,7 +453,7 @@ func addEventsList(ss *session) {
 	addTool(ss, &sdkmcp.Tool{Name: "events_list", Description: listDescription, Annotations: readOnly("List events")},
 		func(ctx context.Context, in listIn) (eventsOut, string, error) {
 			return ss.listEvents(ctx, listQuery{listIn: in})
-		}, limitBounds)
+		}, limitBounds, invitationsEnum)
 }
 
 func addEventsSearch(ss *session) {
@@ -547,7 +567,7 @@ func (ss *session) listEvents(ctx context.Context, q listQuery) (eventsOut, stri
 		var p service.OccurrencePage
 		if err == nil {
 			p, err = ag.Occurrences(ctx, service.OccurrencesRequest{Calendars: t.cals, From: sp.from, To: sp.to, Loc: sp.loc,
-				Text: q.text, Limit: limit, Cursor: cur})
+				Text: q.text, Invitations: q.Invitations, Limit: limit, Cursor: cur})
 		}
 		if err != nil {
 			f.add(t, err)
@@ -644,7 +664,8 @@ func (ss *session) occurrenceView(a service.AccountInfo, o service.AgendaOccurre
 		ETag:              o.ETag,
 		ExternalOrganizer: o.ExternalOrganizer,
 		ThirdParty:        o.ExternalOrganizer || o.CalendarType != "normal",
-		Untrusted:         occurrenceText{Summary: o.Summary, Location: o.Location, Description: desc, DescriptionTruncated: cut},
+		Untrusted: occurrenceText{Summary: o.Summary, Location: o.Location, Description: desc, DescriptionTruncated: cut,
+			Invitation: invitationOf(o.Invitation)},
 	}
 }
 
@@ -674,6 +695,8 @@ type eventText struct {
 	URL                  string       `json:"url,omitempty"`
 	Organizer            *personView  `json:"organizer,omitempty"`
 	Attendees            []personView `json:"attendees,omitempty"`
+	// Invitation: on the event and on each override (which may carry its own answer).
+	Invitation *invitationView `json:"invitation,omitempty" jsonschema:"set when the event is someone else's invitation"`
 }
 
 type componentView struct {
@@ -722,20 +745,25 @@ func addEventGet(ss *session) {
 		out := eventOut{
 			EventID: in.EventID, Account: info.Address, CalendarID: ref.CalendarID, CalendarType: d.CalendarType,
 			ReadOnly: d.ReadOnly || mayWrite(info) != nil, ETag: d.ETag, ExternalOrganizer: external, ThirdParty: external || d.CalendarType != "normal",
-			Event: component(d.Data),
+			Event: component(d.Data, d.Busy(d.Data)),
 		}
+		out.Event.Untrusted.Invitation = invitationOf(d.Invitation)
 		for _, ov := range d.Data.Overrides {
-			out.Overrides = append(out.Overrides, component(ov))
+			c := component(ov, d.Busy(ov))
+			c.Untrusted.Invitation = invitationOf(d.InvitationFor(ov))
+			out.Overrides = append(out.Overrides, c)
 		}
 		return out, fmt.Sprintf("one event, %d overridden occurrences", len(out.Overrides)), nil
 	})
 }
 
-func component(d service.EventData) componentView {
+// component shows d; busy is the account's: neither transparent nor
+// cancelled nor declined by it (service.EventDetail.Busy).
+func component(d service.EventData, busy bool) componentView {
 	desc, cut := cutText(d.Description, eventDescriptionMax)
 	c := componentView{
 		Start: eventTime(d.Start), End: eventTime(d.End), RRule: d.RRule, Status: d.Status, Transp: d.Transp,
-		Busy: d.Transp != "TRANSPARENT" && d.Status != "CANCELLED", UnknownProperties: d.Unknown,
+		Busy: busy, UnknownProperties: d.Unknown,
 		Untrusted: eventText{Summary: d.Summary, Description: desc, DescriptionTruncated: cut, Location: d.Location, URL: d.URL},
 	}
 	if d.RecurrenceID != nil {
@@ -755,4 +783,166 @@ func component(d service.EventData) componentView {
 		c.Untrusted.Attendees = append(c.Untrusted.Attendees, personView{Name: p.Name, Email: p.Email, Role: p.Role, Status: p.Status})
 	}
 	return c
+}
+
+// ---- invitations_list ----
+
+// invitationsWindow is how far ahead invitations_list looks by default.
+const invitationsWindow = 90 * 24 * time.Hour
+
+type invitationsIn struct {
+	Account        string `json:"account,omitempty" jsonschema:"one account by address or local ID; default every account this session can see"`
+	From           string `json:"from,omitempty" jsonschema:"start: RFC 3339 with an offset, or a wall clock or a date read in the status zone; default now"`
+	To             string `json:"to,omitempty" jsonschema:"end (exclusive), as from; default 90 days after from; at most 366 days after it"`
+	UnansweredOnly bool   `json:"unanswered_only,omitempty" jsonschema:"only the invitations you have not answered"`
+}
+
+type invitationText struct {
+	Title     string `json:"title,omitempty"`
+	Organizer string `json:"organizer,omitempty"`
+}
+
+type invitationEntry struct {
+	EventID    string         `json:"event_id" jsonschema:"opaque: the series' (or the single event's) id, never an occurrence's"`
+	ETag       string         `json:"etag"`
+	Account    string         `json:"account"`
+	CalendarID string         `json:"calendar_id"`
+	Start      timeView       `json:"start" jsonschema:"of the occurrence shown: the first in the range"`
+	End        timeView       `json:"end"`
+	Answer     string         `json:"answer" jsonschema:"your own answer: needs-action, accepted, tentative or declined"`
+	Unanswered bool           `json:"unanswered"`
+	Untrusted  invitationText `json:"untrusted"`
+}
+
+type invitationsOut struct {
+	Invitations []invitationEntry `json:"invitations" jsonschema:"unanswered first, then by start; one per event, a series once"`
+	Note        string            `json:"note,omitempty"`
+	Unavailable []accountError    `json:"unavailable,omitempty"`
+}
+
+// foundInvitation is an entry with the instant it sorts by.
+type foundInvitation struct {
+	start time.Time
+	entry invitationEntry
+}
+
+func addInvitationsList(ss *session) {
+	addTool(ss, &sdkmcp.Tool{
+		Name: "invitations_list",
+		Description: "The invitations (events organised by someone else that have attendees) over a range, by default from now to 90 days ahead: one entry per event, a series once, " +
+			"with its event_id, the times and your own answer of its first occurrence in the range and whether it is unanswered; unanswered first, then by start. Title and organizer under untrusted.",
+		Annotations: readOnly("List invitations"),
+	}, func(ctx context.Context, in invitationsIn) (invitationsOut, string, error) {
+		loc := ss.srv.o.Zone
+		from := ss.srv.o.Now()
+		var to time.Time
+		var err error
+		if in.From != "" {
+			if from, err = parseTime("from", in.From, loc); err != nil {
+				return invitationsOut{}, "", err
+			}
+		}
+		if in.To != "" {
+			if to, err = parseTime("to", in.To, loc); err != nil {
+				return invitationsOut{}, "", err
+			}
+		} else {
+			to = from.Add(invitationsWindow)
+		}
+		sp, err := spanOf(from, to, loc)
+		if err != nil {
+			return invitationsOut{}, "", err
+		}
+		var names []string
+		if in.Account != "" {
+			names = []string{in.Account}
+		}
+		ts, err := ss.accounts(ctx, names)
+		if err == nil {
+			ts, err = ss.withCalendars(ctx, ts, nil)
+		}
+		if err != nil {
+			return invitationsOut{}, "", err
+		}
+		out := invitationsOut{Invitations: []invitationEntry{}}
+		var found []foundInvitation
+		var f failures
+		skipped := 0
+		rec := auditOf(ctx)
+		for _, t := range ts {
+			rec.account(t.info.ID)
+			for _, c := range t.cals {
+				rec.calendar(c)
+			}
+			ag, err := ss.agenda(t)
+			var items []service.AgendaOccurrence
+			var left int
+			if err == nil {
+				items, left, err = allInvitations(ctx, ag, service.OccurrencesRequest{Calendars: t.cals, From: sp.from, To: sp.to, Loc: sp.loc,
+					Invitations: service.InvitationsAll, Limit: service.MaxAgendaLimit})
+			}
+			if err != nil {
+				f.add(t, err)
+				continue
+			}
+			f.answered++
+			skipped += left
+			seen := map[string]bool{}
+			for _, o := range items { // by start: a series is shown by its first occurrence in the range
+				key := o.Ref.CalendarID + "\x00" + o.Ref.UID
+				if seen[key] || o.Invitation == nil {
+					continue
+				}
+				seen[key] = true
+				answer := o.Invitation.Answer
+				if in.UnansweredOnly && answer != service.AnswerNeedsAction {
+					continue
+				}
+				ref := service.EventRef{CalendarID: o.Ref.CalendarID, UID: o.Ref.UID} // the series: no RecurrenceID
+				start, end := occurrenceTimes(o.Occurrence, sp.loc)
+				found = append(found, foundInvitation{start: o.Occurrence.Start, entry: invitationEntry{
+					EventID: encodeEventID(t.info.ID, ref), ETag: o.ETag, Account: t.info.Address, CalendarID: o.Ref.CalendarID,
+					Start: start, End: end, Answer: answer, Unanswered: answer == service.AnswerNeedsAction,
+					Untrusted: invitationText{Title: o.Summary, Organizer: o.Invitation.Organizer},
+				}})
+			}
+		}
+		if err := f.err(); err != nil {
+			return invitationsOut{}, "", err
+		}
+		slices.SortStableFunc(found, func(a, b foundInvitation) int {
+			if a.entry.Unanswered != b.entry.Unanswered {
+				if a.entry.Unanswered {
+					return -1
+				}
+				return 1
+			}
+			return a.start.Compare(b.start)
+		})
+		for _, fi := range found {
+			out.Invitations = append(out.Invitations, fi.entry)
+		}
+		out.Unavailable = f.list
+		out.Note = skippedNote(skipped)
+		return out, fmt.Sprintf("%d invitations", len(out.Invitations)), nil
+	})
+}
+
+// allInvitations reads every page of req, and says how many events it could
+// not read (a lower bound: a page counts those it met).
+func allInvitations(ctx context.Context, ag service.Agenda, req service.OccurrencesRequest) ([]service.AgendaOccurrence, int, error) {
+	var items []service.AgendaOccurrence
+	skipped := 0
+	for {
+		p, err := ag.Occurrences(ctx, req)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, p.Items...)
+		skipped = max(skipped, p.Skipped)
+		if !p.Truncated || p.Next == "" {
+			return items, skipped, nil
+		}
+		req.Cursor = p.Next
+	}
 }

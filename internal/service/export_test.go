@@ -7,6 +7,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/auth"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
 // SessionClient exposes the stored session's client so tests can tell a
@@ -68,8 +69,8 @@ func (l *Local) LockCalendar(ctx context.Context, calID string) (func(), error) 
 func (l *Local) SetPreSendBudget(d time.Duration) { l.preSend = d }
 
 // SetWriteFault makes fn fail a write's cache steps: stage "pin" (the rows
-// Proton answered as created, before the read-back) and "store" (the rows
-// read back); a nil return lets the step run. Set it before Serve.
+// Proton answered as created, before the read-back), "store" (the rows
+// read back) and "refresh" (an answer's, before it is planned); a nil return lets the step run. Set it before Serve.
 func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
 
 // ErrorClass exposes errorClass.
@@ -246,3 +247,73 @@ func ChooseSealerOn(goos, backend string, kr Keyring) (name, reason string, err 
 
 // ServeGuarded exposes serveGuarded.
 var ServeGuarded = serveGuarded
+
+// EnabledAddresses exposes enabledAddresses.
+var EnabledAddresses = enabledAddresses
+
+// AnswersSent makes the account's reply rate count n replies sent at at.
+// Call it while no answer runs.
+func (l *Local) AnswersSent(n int, at time.Time) {
+	for range n {
+		l.answerRate.add(at)
+	}
+}
+
+// HoldAnswers takes the account's answer turn, as a running answer does.
+func (l *Local) HoldAnswers(ctx context.Context) (func(), error) { return l.lockAnswers(ctx) }
+
+// AnswerBackoff exposes answerBackoff.
+func AnswerBackoff(attempt int) time.Duration { return answerBackoff(attempt) }
+
+// Answer runs a as the background steps and the agents' tools do: on no
+// version of the event a client saw, with no alarms of its own.
+func (l *Local) Answer(ctx context.Context, calID, uid string, a AnswerWrite) (AnswerOutcome, error) {
+	return l.answer(ctx, calID, uid, a, nil, "")
+}
+
+// OnAnswerWait makes fn run when an answer is about to wait for an
+// unfinished one to settle. Set it while no answer runs.
+func (l *Local) OnAnswerWait(fn func()) { l.answerWaiting = fn }
+
+// SettleAnswer ends the unfinished answer id, as its background steps do.
+func (l *Local) SettleAnswer(ctx context.Context, id string) error {
+	release, err := l.lockAnswers(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return l.removeIntent(ctx, store.AnswerIntent{ID: id}, nil)
+}
+
+// SetAnswerSendBudget sets how long an answer's upgrade and email may take.
+// Set it while no answer runs.
+func (l *Local) SetAnswerSendBudget(d time.Duration) { l.answerSend = d }
+
+// SetAnswerTimer replaces the timer of the unfinished answers' worker: f is
+// called each time the worker has nothing more to do now, with the wait
+// until its next try (0: no answer is unfinished), and returns the channel
+// that ends the wait. Set it before Serve.
+func (l *Local) SetAnswerTimer(f func(d time.Duration) <-chan time.Time) { l.answerTick = f }
+
+// AnswerCause is answerCause, and ErrNotTried the cause of a call never made.
+func AnswerCause(err error) string { return answerCause(err) }
+
+var ErrNotTried = errNotTried
+
+// HoldAlarms registers alarm writes to the rows eventIDs of uid, as an
+// answer waiting for its turn does. left is the rows still to be written,
+// release ends the hold.
+func (l *Local) HoldAlarms(calID, uid string, eventIDs ...string) (left func() []string, release func()) {
+	writes := make([]PersonalWrite, 0, len(eventIDs))
+	for _, id := range eventIDs {
+		writes = append(writes, PersonalWrite{EventID: id})
+	}
+	h := l.holdAlarms(calID, uid, writes)
+	return func() []string {
+		var out []string
+		for _, p := range l.alarmsOf(h) {
+			out = append(out, p.EventID)
+		}
+		return out
+	}, func() { l.releaseAlarms(h) }
+}

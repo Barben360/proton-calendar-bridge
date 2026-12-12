@@ -95,9 +95,11 @@ func NewEvent(uid string, f Fields, now time.Time) ([]byte, error) {
 // an occurrence starting exactly there (BadData otherwise); an RRULE is
 // refused.
 //
-// Every VEVENT changed gets DTSTAMP now and its SEQUENCE bumped. The input
-// is not modified. Errors are *Refusal, except a stored object that does
-// not parse.
+// Every VEVENT changed gets DTSTAMP now and its SEQUENCE bumped, but for
+// an edit of its alarms alone (alarmsOnly): alarms are no revision of the
+// event (RFC 5545 §3.8.7.4) and an invitation, whose SEQUENCE is the
+// organizer's, takes nothing but them. The input is not modified. Errors
+// are *Refusal, except a stored object that does not parse.
 func ApplyEdit(vcal []byte, scope Scope, recurrenceID *Time, f Fields, now time.Time) ([]byte, error) {
 	if r := checkGivenTimes(f); r != nil {
 		return nil, r
@@ -133,7 +135,7 @@ func ApplyEdit(vcal []byte, scope Scope, recurrenceID *Time, f Fields, now time.
 				return nil, r
 			}
 		}
-		touchEdited(master, now)
+		touchEdited(master, now, !alarmsOnly(f))
 	case ScopeOccurrence:
 		if recurrenceID == nil {
 			return nil, refuse(BadData, "an occurrence edit needs the occurrence's RECURRENCE-ID")
@@ -146,7 +148,7 @@ func ApplyEdit(vcal []byte, scope Scope, recurrenceID *Time, f Fields, now time.
 		if r := applyFields(ev, f, false); r != nil {
 			return nil, r
 		}
-		touchEdited(ev, now)
+		touchEdited(ev, now, !alarmsOnly(f))
 	default:
 		return nil, refuse(BadData, "an edit scope other than series or occurrence")
 	}
@@ -195,7 +197,7 @@ func DeleteOccurrence(vcal []byte, recurrenceID Time, now time.Time) ([]byte, er
 		}
 		insertProp(master, at+1, Property{Name: "EXDATE", Params: params, Value: value})
 	}
-	touchEdited(master, now)
+	touchEdited(master, now, true)
 	return cal.Bytes(), nil
 }
 
@@ -527,7 +529,7 @@ func moveSeries(cal *Component, master *Component, f Fields, now time.Time) ([]T
 			return nil, seriesHasExceptions(n)
 		}
 		ov.Items[i].Prop.Value = v
-		touchEdited(ov, now)
+		touchEdited(ov, now, true)
 	}
 	return moved, nil
 }
@@ -968,10 +970,19 @@ var textEscaper = strings.NewReplacer(`\`, `\\`, ";", `\;`, ",", `\,`, "\r\n", `
 
 func escapeText(s string) string { return textEscaper.Replace(s) }
 
-// touchEdited sets ev's DTSTAMP to now and bumps its SEQUENCE (absent or not a
-// number counts as 0).
-func touchEdited(ev *Component, now time.Time) {
+// alarmsOnly reports whether f changes the alarms and nothing else.
+func alarmsOnly(f Fields) bool {
+	return f.Alarms != nil && f.Summary == nil && f.Description == nil && f.Location == nil &&
+		f.Start == nil && f.End == nil && f.RRule == nil && f.Busy == nil
+}
+
+// touchEdited sets ev's DTSTAMP to now and, when bump, bumps its SEQUENCE
+// (absent or not a number counts as 0).
+func touchEdited(ev *Component, now time.Time, bump bool) {
 	replaceProp(ev, Property{Name: "DTSTAMP", Value: dtstamp(now)}, "DTSTAMP")
+	if !bump {
+		return
+	}
 	seq := 0
 	if p, ok := ev.Get("SEQUENCE"); ok && isCount(strings.TrimSpace(p.Value)) {
 		seq = atoi(strings.TrimSpace(p.Value))

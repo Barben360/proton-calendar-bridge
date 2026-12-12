@@ -60,9 +60,11 @@ const (
 	homePath      = string(compatSpace) + "calendars/me/"
 
 	// davClasses never names calendar-schedule or calendar-auto-schedule:
-	// Thunderbird would stop sending invitations itself (E08 §5.1).
-	davClasses = "1, 3, calendar-access"
-	allowed    = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT"
+	// Thunderbird would stop sending invitations itself (E08 §5.1). Only an
+	// account that answers invitations adds calendar-auto-schedule.
+	davClasses   = "1, 3, calendar-access"
+	autoSchedule = "calendar-auto-schedule"
+	allowed      = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT"
 
 	maxBody = 8 << 20 // a PUT's iCalendar, larger: 413
 	// maxQueryBody caps a PROPFIND or REPORT body, larger: 413; Thunderbird
@@ -122,12 +124,24 @@ type server struct {
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions { // no credentials needed (ruling M3-R23)
-		w.Header().Set("DAV", davClasses)
+		// Scheduling is advertised on an account's own URLs only, and only
+		// while its answers switch is on: the compatibility URLs choose the
+		// account by password, which OPTIONS does not carry.
+		classes := davClasses
+		if id, _ := resolve(r.URL.Path); id != "" && s.router.AnswersOn(id) {
+			classes += ", " + autoSchedule
+		}
+		w.Header().Set("DAV", classes)
 		w.Header().Set("Allow", allowed)
 		empty(w, http.StatusOK)
 		return
 	}
 	id, t := resolve(r.URL.Path)
+	if id != "" {
+		// A request on an account's own URLs may answer an invitation
+		// (ruling S4); the compatibility URLs never do.
+		r = r.WithContext(service.WithAccountURL(r.Context()))
+	}
 	if rs, ok := s.authenticate(w, r, id); ok {
 		rs.serve(w, r, t)
 	}

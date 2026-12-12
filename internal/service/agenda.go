@@ -13,8 +13,13 @@ import (
 	"strings"
 	"time"
 
+	gpa "github.com/ProtonMail/go-proton-api"
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
@@ -87,16 +92,88 @@ type OccurrencesRequest struct {
 	From, To  time.Time
 	Loc       *time.Location
 	Text      string
-	Limit     int
-	Cursor    string
+	// Invitations keeps invitations only: InvitationsAll (any), or
+	// InvitationsUnanswered (those the account has not answered). "": every
+	// event.
+	Invitations string
+	Limit       int
+	Cursor      string
+}
+
+// The values of OccurrencesRequest.Invitations.
+const (
+	InvitationsAll        = "all"
+	InvitationsUnanswered = "unanswered"
+)
+
+// The values of InvitationInfo.Answer.
+const (
+	AnswerNeedsAction = "needs-action"
+	AnswerAccepted    = "accepted"
+	AnswerTentative   = "tentative"
+	AnswerDeclined    = "declined"
+)
+
+// InvitationInfo says an event is someone else's invitation (invitedBy:
+// its ORGANIZER is set and is not one of the account's addresses, and it
+// has an ATTENDEE). Answer is the account's own answer (accountAnswer, one
+// of the Answer values).
+type InvitationInfo struct {
+	Organizer string `json:"organizer"`
+	Answer    string `json:"answer"`
+}
+
+// invitationOf judges src (a component of data, its master) as an
+// invitation by invitedBy; nil when it is not. An occurrence overridden
+// without an ORGANIZER or ATTENDEEs of its own keeps the series'.
+func invitationOf(src, data EventData, own func(string) bool) *InvitationInfo {
+	organizer := src.Organizer
+	if organizer == nil {
+		organizer = data.Organizer
+	}
+	if organizer == nil {
+		return nil
+	}
+	email, ok := invitedBy(organizer.Email, len(attendeesOf(src, data)) > 0, own)
+	if !ok {
+		return nil
+	}
+	return &InvitationInfo{Organizer: email, Answer: accountAnswer(src, data, own)}
+}
+
+// attendeesOf is src's ATTENDEEs, data's (its series') when it has none.
+func attendeesOf(src, data EventData) []EventPerson {
+	if len(src.Attendees) > 0 {
+		return src.Attendees
+	}
+	return data.Attendees
+}
+
+// accountAnswer is the account's own answer to src (a component of data,
+// its master; an occurrence overridden without ATTENDEEs of its own keeps
+// the series'): the PARTSTAT of the first ATTENDEE line of one of its
+// addresses that holds an answer (ACCEPTED, TENTATIVE or DECLINED; any
+// other, NEEDS-ACTION or none included, is none), else AnswerNeedsAction.
+// The view's answer and the decline that frees the time (declinedByAccount)
+// both read it, so they never disagree when the account has two lines.
+func accountAnswer(src, data EventData, own func(string) bool) string {
+	for _, a := range attendeesOf(src, data) {
+		if a.Email == "" || !own(a.Email) {
+			continue
+		}
+		if v := strings.ToLower(a.Status); v == AnswerAccepted || v == AnswerTentative || v == AnswerDeclined {
+			return v
+		}
+	}
+	return AnswerNeedsAction
 }
 
 // AgendaOccurrence is one occurrence with what a list shows of it. Summary,
 // Location, Description, ExternalOrganizer and Busy are the occurrence's
 // own (an override's when it is one). ExternalOrganizer: its ORGANIZER is not one
 // of the account's addresses. Busy: TRANSP is not TRANSPARENT, STATUS is
-// not CANCELLED and the account itself has not declined it (an ATTENDEE of
-// one of its addresses with PARTSTAT=DECLINED).
+// not CANCELLED and the account itself has not declined it (its answer,
+// accountAnswer, is declined).
 type AgendaOccurrence struct {
 	Ref               EventRef
 	ETag              string
@@ -105,7 +182,9 @@ type AgendaOccurrence struct {
 	Description       string
 	CalendarType      string
 	ExternalOrganizer bool
-	Busy              bool
+	// Invitation: set when the event is someone else's invitation.
+	Invitation *InvitationInfo
+	Busy       bool
 }
 
 // OccurrencePage is a page of occurrences sorted by start (then calendar,
@@ -133,7 +212,28 @@ type EventDetail struct {
 	CalendarType      string
 	ReadOnly          bool
 	ExternalOrganizer bool
-	Data              EventData
+	// Invitation: set when the event is someone else's invitation, judged
+	// on the series (or the single event).
+	Invitation *InvitationInfo
+	Data       EventData
+	// Own tells the account's addresses; Busy and InvitationFor judge
+	// with it (nil: none is the account's).
+	Own func(string) bool
+}
+
+// Busy reports whether one component of the event (Data or one of its
+// overrides) blocks the account's time, as AgendaOccurrence.Busy does.
+func (d EventDetail) Busy(c EventData) bool {
+	return c.Transp != "TRANSPARENT" && c.Status != "CANCELLED" && (d.Own == nil || !declinedByAccount(c, d.Data, d.Own))
+}
+
+// InvitationFor is c's (Data or one of its overrides) invitation, judged as
+// AgendaOccurrence's: an override may carry its own answer.
+func (d EventDetail) InvitationFor(c EventData) *InvitationInfo {
+	if d.Own == nil {
+		return nil
+	}
+	return invitationOf(c, d.Data, d.Own)
 }
 
 // UpdateResult is an update's outcome: the new ETag, or with a dry run the
@@ -179,6 +279,20 @@ type Agenda interface {
 	// ref.RecurrenceID names (scope occurrence: an EXDATE), if its ETag is
 	// still etag.
 	DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope) error
+	// PreviewRespond plans the account's answer to the invitation ref names
+	// (its series: an occurrence is RefuseInvitationOccurrence) as
+	// RespondInvitation would, and sends nothing: what the person is asked
+	// to confirm. Its refusals are RespondInvitation's.
+	PreviewRespond(ctx context.Context, ref EventRef, answer InvitationAnswer) (RespondPreview, error)
+	// RespondInvitation answers the invitation ref names, as a calendar
+	// app's answer does (design §6.3): the REPLY, with comment as its
+	// COMMENT, then the account's status and the master row's alarms by
+	// Proton's rule. An answer that fails is a *WriteRefusal of the
+	// answers' (RefuseReplyNotSent, RefuseReplyOutcomeUnknown,
+	// RefuseTooManyAnswers, RefuseAnswerInFlight). etag, when not empty, is
+	// the ETag the person was asked on (RespondPreview.ETag): an object
+	// that changed since is ErrPreconditionFailed, nothing sent.
+	RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, etag, comment string) (RespondResult, error)
 }
 
 var _ Agenda = (*Local)(nil)
@@ -302,7 +416,17 @@ type keepFunc func(o *AgendaOccurrence, src *EventData) bool
 // Occurrences implements Agenda.
 func (l *Local) Occurrences(ctx context.Context, req OccurrencesRequest) (OccurrencePage, error) {
 	text := strings.ToLower(req.Text)
-	return l.occurrences(ctx, req, func(_ *AgendaOccurrence, src *EventData) bool {
+	switch req.Invitations {
+	case "", InvitationsAll, InvitationsUnanswered:
+	default:
+		return OccurrencePage{}, fmt.Errorf("invitations is %q: want %q or %q", req.Invitations, InvitationsAll, InvitationsUnanswered)
+	}
+	return l.occurrences(ctx, req, func(o *AgendaOccurrence, src *EventData) bool {
+		switch {
+		case req.Invitations != "" && o.Invitation == nil,
+			req.Invitations == InvitationsUnanswered && o.Invitation.Answer != AnswerNeedsAction:
+			return false
+		}
 		return text == "" || strings.Contains(strings.ToLower(src.Summary), text) ||
 			strings.Contains(strings.ToLower(src.Location), text) || strings.Contains(strings.ToLower(src.Description), text)
 	})
@@ -310,7 +434,7 @@ func (l *Local) Occurrences(ctx context.Context, req OccurrencesRequest) (Occurr
 
 // FreeBusy implements Agenda: the busy occurrences of every page.
 func (l *Local) FreeBusy(ctx context.Context, req OccurrencesRequest) ([]Occurrence, int, error) {
-	req.Text, req.Cursor, req.Limit = "", "", MaxAgendaLimit
+	req.Text, req.Invitations, req.Cursor, req.Limit = "", "", "", MaxAgendaLimit
 	out := []Occurrence{}
 	skipped := map[string]bool{} // an unreadable series is a candidate on every page
 	for {
@@ -502,6 +626,34 @@ func (l *Local) candidates(ctx context.Context, calendars []string, q agendaQuer
 	return out, types, nil
 }
 
+// Addresses is the account's enabled addresses, by Order (the primary
+// first), from the unlocked keys. It loads the account's keys when they are
+// not loaded yet, as a calendar read does (ensureAccountKeys), even while no
+// calendar has synced.
+func (l *Local) Addresses(ctx context.Context) ([]string, error) {
+	if _, err := l.ensureAccountKeys(ctx, false); err != nil {
+		return nil, err
+	}
+	l.r.kmu.RLock()
+	defer l.r.kmu.RUnlock()
+	if l.r.ks == nil {
+		return nil, errKeysDropped()
+	}
+	return enabledAddresses(l.r.ks.u.Addresses), nil
+}
+
+// enabledAddresses is the emails of the enabled addresses of addrs, by Order.
+func enabledAddresses(addrs []gpa.Address) []string {
+	sorted := slices.SortedStableFunc(slices.Values(addrs), func(a, b gpa.Address) int { return cmp.Compare(a.Order, b.Order) })
+	out := []string{}
+	for _, a := range sorted {
+		if a.Status == gpa.AddressStatusEnabled {
+			out = append(out, a.Email)
+		}
+	}
+	return out
+}
+
 // ownAddresses reports whether an address is the account's: one of its
 // unlocked address keys, or the address it logged in with.
 func (l *Local) ownAddresses() func(string) bool {
@@ -517,6 +669,36 @@ func (l *Local) ownAddresses() func(string) bool {
 		own[strings.ToLower(st.Address)] = true
 	}
 	return func(email string) bool { return own[strings.ToLower(email)] }
+}
+
+// keylessAddresses reports whether an address is the account's without its
+// key being unlocked, so that pcb cannot send from it: an enabled one, which
+// calendar-user-address-set advertises (Addresses), or the one it logged in
+// with.
+func (l *Local) keylessAddresses() func(string) bool {
+	var login string
+	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
+		login = st.Address
+	}
+	l.r.kmu.RLock()
+	defer l.r.kmu.RUnlock()
+	if l.r.ks == nil {
+		return keylessAddresses(nil, nil, login)
+	}
+	return keylessAddresses(l.r.ks.u.Addresses, l.r.ks.own, login)
+}
+
+// keylessAddresses is Local.keylessAddresses for the addresses addrs, the
+// unlocked keyrings own (by lower-case email) and the login address.
+func keylessAddresses(addrs []gpa.Address, own map[string]*crypto.KeyRing, login string) func(string) bool {
+	out := map[string]bool{}
+	for _, email := range append(enabledAddresses(addrs), login) {
+		email = strings.ToLower(email)
+		if _, unlocked := own[email]; !unlocked && email != "" {
+			out[email] = true
+		}
+	}
+	return func(email string) bool { return out[strings.ToLower(email)] }
 }
 
 // sourced is an occurrence with the component it comes from.
@@ -574,27 +756,18 @@ func expandObject(cal, calType string, obj Object, q agendaQuery, own func(strin
 			Description:       src.Description,
 			CalendarType:      calType,
 			ExternalOrganizer: organizer != nil && !own(organizer.Email),
+			Invitation:        invitationOf(src, data, own),
 			Busy:              src.Transp != "TRANSPARENT" && src.Status != "CANCELLED" && !declinedByAccount(src, data, own),
 		}})
 	}
 	return out, last, nil
 }
 
-// declinedByAccount: the account itself declined src (an ATTENDEE of one of
-// its own addresses with PARTSTAT=DECLINED), so the time is free for it. An
-// occurrence overridden without attendees of its own keeps the series'
-// (data's); another attendee's decline says nothing of the account.
+// declinedByAccount: the account itself declined src (its answer,
+// accountAnswer, is declined), so the time is free for it. Another
+// attendee's decline says nothing of the account.
 func declinedByAccount(src, data EventData, own func(string) bool) bool {
-	attendees := src.Attendees
-	if len(attendees) == 0 {
-		attendees = data.Attendees
-	}
-	for _, a := range attendees {
-		if a.Email != "" && own(a.Email) && strings.EqualFold(a.Status, "DECLINED") {
-			return true
-		}
-	}
-	return false
+	return accountAnswer(src, data, own) == AnswerDeclined
 }
 
 // splitObject is a rendered object's master (zero when it has none) and
@@ -726,8 +899,10 @@ func (l *Local) Event(ctx context.Context, ref EventRef) (EventDetail, error) {
 	if err != nil {
 		return EventDetail{}, unreadable(err)
 	}
-	d := EventDetail{Ref: ref, ETag: obj.ETag, ReadOnly: true, Data: data,
-		ExternalOrganizer: data.Organizer != nil && !l.ownAddresses()(data.Organizer.Email)}
+	own := l.ownAddresses()
+	d := EventDetail{Ref: ref, ETag: obj.ETag, ReadOnly: true, Data: data, Own: own,
+		ExternalOrganizer: data.Organizer != nil && !own(data.Organizer.Email),
+		Invitation:        invitationOf(data, data, own)}
 	err = l.withCache(func(db *cache.Cache) error {
 		c, err := l.syncedCalendar(ctx, db, ref.CalendarID)
 		d.CalendarType = c.Type
@@ -869,4 +1044,167 @@ func newEventUID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// InvitationAnswer is an answer to an invitation: AnswerAccepted,
+// AnswerTentative or AnswerDeclined.
+type InvitationAnswer = mail.Answer
+
+// RespondPreview is an answer to an invitation as planned, before anything
+// is sent: the address its email leaves from, the organizer it goes to, the
+// event's title (a third party's text) and the ETag of the object it was
+// planned on.
+type RespondPreview struct {
+	From, Organizer, Title, ETag string
+}
+
+// RespondResult is how an answer went. Reply is one of the Reply values;
+// Note says why an answer is not recorded (ReplyNotRecorded).
+type RespondResult struct {
+	Reply  string `json:"reply"`
+	Answer string `json:"answer"`
+	Note   string `json:"note,omitempty"`
+}
+
+// The values of RespondResult.Reply.
+const (
+	// ReplySent: the email left and Proton holds the answer.
+	ReplySent = "sent"
+	// ReplyRecordedLater: the email left; the status or the alarms are
+	// written in the background (design §6.4).
+	ReplyRecordedLater = "recorded-later"
+	// ReplyNotRecorded: the email left, then the event changed (the
+	// organizer changed it, it is gone, it was answered elsewhere): pcb gave
+	// the answer up and does not record it.
+	ReplyNotRecorded = "not-recorded"
+	// ReplyNone: the account's answer was already this one; nothing was
+	// sent or written.
+	ReplyNone = "none"
+)
+
+// PreviewRespond implements Agenda.
+func (l *Local) PreviewRespond(ctx context.Context, ref EventRef, answer InvitationAnswer) (RespondPreview, error) {
+	w, a, etag, err := l.respondPlan(ctx, ref, answer, "")
+	if err != nil {
+		return RespondPreview{}, err
+	}
+	w.unlock()
+	return RespondPreview{From: a.From, Organizer: a.Organizer, Title: a.Title, ETag: etag}, nil
+}
+
+// RespondInvitation implements Agenda: the answer is planned from the
+// cached rows (respondPlan), on the version the person was asked about
+// (etag, under the calendar's lock; then AnswerWrite.Seen: one the
+// organizer changed since at Proton is ErrPreconditionFailed), and runs as
+// a CalDAV answer does (Local.answer). Its alarms follow Proton's rule
+// (answerAlarms) when the status changes, as Local.answer reads it from
+// Proton (AnswerWrite.AlarmsOnChange): when Proton already holds this
+// answer, nothing is sent nor written, whatever the cache said.
+func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, etag, comment string) (RespondResult, error) {
+	switch on, err := l.answersSwitch(); {
+	case err != nil:
+		return RespondResult{}, err
+	case !on:
+		return RespondResult{}, answersOff()
+	}
+	pre, cancel := l.preSendContext(ctx)
+	defer cancel()
+	w, a, _, err := l.respondPlan(pre, ref, answer, etag)
+	if err != nil {
+		return RespondResult{}, l.unsent(ctx, pre, ref.CalendarID, err)
+	}
+	a.Seen, a.AlarmsOnChange = true, true
+	// As a PUT's answer (executeAnswer): alarms saved while it waits for its
+	// turn replace these.
+	alarms := l.holdAlarms(ref.CalendarID, ref.UID, []PersonalWrite{answerAlarms(a)})
+	defer l.releaseAlarms(alarms)
+	w.unlock()
+	out, err := l.answer(ctx, ref.CalendarID, ref.UID, a, alarms, comment)
+	if err != nil {
+		return RespondResult{}, err
+	}
+	res := RespondResult{Reply: ReplyRecordedLater, Answer: string(answer)}
+	switch {
+	case out.Reply == replyNone:
+		res.Reply = ReplyNone
+	case out.Recorded:
+		res.Reply = ReplySent
+	case out.Dropped != "":
+		res.Reply, res.Note = ReplyNotRecorded, "the reply was sent, but pcb does not record the answer: "+out.Dropped
+	}
+	return res, nil
+}
+
+// respondPlan is the AnswerWrite of an agent's answer to the invitation ref
+// names, built from the cached rows (answerFrom picks the address, then
+// answerWriteFor), and the object's ETag; one other than want (when not
+// empty) is ErrPreconditionFailed. On success the calendar's lock is held:
+// the caller unlocks w. ref names the series: an occurrence is
+// RefuseInvitationOccurrence, before anything is read.
+func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer InvitationAnswer, want string) (*write, AnswerWrite, string, error) {
+	if err := checkRef(ref); err != nil {
+		return nil, AnswerWrite{}, "", err
+	}
+	switch {
+	case ref.RecurrenceID != nil:
+		return nil, AnswerWrite{}, "", refusal(refused(RefuseInvitationOccurrence, reasonOccurrence))
+	case answer.PartStat() == "":
+		return nil, AnswerWrite{}, "", usage("an invitation is answered accepted, tentative or declined", "give one of the three")
+	case l.closed.Load():
+		return nil, AnswerWrite{}, "", errClosed()
+	}
+	if err := l.waitingErr(); err != nil {
+		return nil, AnswerWrite{}, "", err
+	}
+	w, err := l.beginWrite(ctx, ref.CalendarID)
+	if err != nil {
+		return nil, AnswerWrite{}, "", err
+	}
+	st, err := l.read(ctx, w, ref.UID, "")
+	if err == nil && !st.live {
+		err = noSuchObject()
+	}
+	var etag string
+	if err == nil {
+		etag, err = l.etagNow(w, st.group)
+	}
+	if err == nil && want != "" && etag != want {
+		err = preconditionFailed() // the person was asked about another version
+	}
+	if err != nil {
+		w.unlock()
+		return nil, AnswerWrite{}, "", err
+	}
+	own, keyless := l.ownAddresses(), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
+	var a AnswerWrite
+	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
+		g := OpenGroup(st.group, k)
+		from, err := answerFrom(g, own, keyless)
+		if err == nil {
+			a, err = answerWriteFor(g, answer, from, own)
+		}
+		if err != nil {
+			return planError(err)
+		}
+		return nil
+	})
+	if err != nil {
+		w.unlock()
+		return nil, AnswerWrite{}, "", err
+	}
+	return w, a, etag, nil
+}
+
+// answerAlarms is Proton's rule for the alarms of an answered invitation's
+// master row (design §6.5): the calendar's defaults on accepted or
+// tentative, none on declined. The row's colour is read from it when the
+// alarms are written (recoloured).
+func answerAlarms(a AnswerWrite) PersonalWrite {
+	return PersonalWrite{EventID: a.MasterID, Defaults: a.Answer != mail.AnswerDeclined}
+}
+
+// answersOff refuses an agent's answer while the account's answers switch
+// is off.
+func answersOff() error {
+	return usage("answering invitations is off for this account", "pcb account answers on")
 }

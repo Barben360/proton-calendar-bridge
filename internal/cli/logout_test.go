@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/user"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/cli"
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -55,6 +57,34 @@ func TestLogoutOfAStoreItCannotReadNeedsConfirmation(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("secrets.sealed after logout --yes: %v", err)
+	}
+}
+
+// pcb logout names the unfinished answers it dropped, in true words for
+// how far each got, after the outcome; --json carries them as
+// answers_dropped, and nothing when there were none.
+func TestLogoutNamesTheAnswersItDropped(t *testing.T) {
+	t.Parallel()
+	res := service.LogoutResult{WasLoggedIn: true, Revoked: true,
+		AnswersDropped: &service.DroppedAnswers{NotSent: 1, OutcomeUnknown: 2, NotRecorded: 1}}
+	want := "Logged out.\n" +
+		"Dropped 2 answers to invitations that may or may not have been emailed: check Proton Mail's Sent folder (one not sent is left in Drafts).\n" +
+		"Dropped 1 answer to an invitation that left by email (or needed none) but that your Proton calendar does not hold yet.\n" +
+		"Dropped 1 answer to an invitation before any email left: answer again once signed in."
+	if got := cli.LogoutText(res); got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	res = service.LogoutResult{WasLoggedIn: true, Revoked: true, AnswersDropped: &service.DroppedAnswers{Unreadable: true}}
+	want = "Logged out.\nThe answers to invitations in progress could not be read before they were dropped: check Proton Mail's Sent folder for any that left."
+	if got := cli.LogoutText(res); got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	if got := cli.LogoutText(service.LogoutResult{WasLoggedIn: true, Revoked: true}); got != "Logged out." {
+		t.Errorf("text with nothing dropped = %q", got)
+	}
+	raw, err := json.Marshal(service.LogoutResult{WasLoggedIn: true, AnswersDropped: &service.DroppedAnswers{OutcomeUnknown: 1}})
+	if err != nil || string(raw) != `{"was_logged_in":true,"revoked":false,"answers_dropped":{"outcome_unknown":1}}` {
+		t.Errorf("--json = %s, %v", raw, err)
 	}
 }
 

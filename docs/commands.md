@@ -17,7 +17,7 @@ Every `pcb` command, how to pick the account a command acts on, the `--json` out
 | `pcb login resume --captcha-token T` | Finishes a login after you solved the CAPTCHA Proton asked for. |
 | `PCB_TOTP=<code> pcb login resume --totp` | Finishes a login that waits in the daemon for its 2FA code (from `$PCB_TOTP`, else asked; never an argument). |
 | `PCB_MAILBOX_PASSWORD=<password> pcb login resume --mailbox-password` | Finishes a login that waits in the daemon for its mailbox password (from `--mailbox-password-fd`, else `$PCB_MAILBOX_PASSWORD`, else asked; never an argument). A wrong password keeps the login waiting, with no new Proton login; after 3 wrong ones the login is cancelled. |
-| `pcb logout [--yes]` | Revokes the session, through the daemon when it runs; `--yes` discards a store this pcb cannot read. |
+| `pcb logout [--yes]` | Revokes the session, through the daemon when it runs; `--yes` discards a store this pcb cannot read. It also drops the answers to invitations not yet finished and their activity, and turns the answers switch off; it names the unfinished answers it dropped, and `--json` adds them as `answers_dropped` (`{not_sent, outcome_unknown, not_recorded, unreadable}`, absent when none). |
 
 Details: [security](security.md#log-in).
 
@@ -25,9 +25,10 @@ Details: [security](security.md#log-in).
 
 | Command | What it does |
 |---|---|
-| `pcb account list` | Every account: local ID, address, phase, CalDAV on or off, MCP off, read-only or read-write, last sync. A pending add, stopped by a CAPTCHA, is listed too. |
+| `pcb account list` | Every account: local ID, address, phase, CalDAV on or off, MCP off, read-only or read-write, answers on or off, last sync. `--json` adds `proton_adds_invitations`: Proton's own "add invitations to the calendar" setting as the last sync read it (`true` or `false`; `null` when not read yet). A pending add, stopped by a CAPTCHA, is listed too. |
 | `pcb account caldav on\|off` | The account's CalDAV switch. Off, its CalDAV clients are refused; its sync pauses only when MCP is off too. |
-| `pcb account mcp off\|read-only\|read-write` | What agents may do with the account, whatever their profile or token. Off, they do not see it, and its sync pauses only when CalDAV is off too. Read-only, they read it and every change is refused. Read-write, they do what their profile or token allows (the default; `pcb mcp`'s default profile allows everything). `on` means read-write. |
+| `pcb account mcp off\|read-only\|read-write` | What agents may do with the account, whatever their profile or token. Off, they do not see it, and its sync pauses only when CalDAV is off too. Read-only, they read it and every change is refused. Read-write, they do what their profile or token allows (the default; `pcb mcp`'s default profile allows every tool, asking you before a delete or an answer). `on` means read-write. |
+| `pcb account answers [on\|off]` | The account's answers switch, off by default: on, the answers your calendar apps give to invitations are sent by email from your Proton address. Turning it on needs Proton to allow mail for the account (pcb asks Proton once, when you turn it on): without it the command fails with exit code 10, "Proton does not let pcb send email for this account", and the switch stays off. Turning it off waits for an answer being given, then drops the answers pcb has not finished. With no `on` or `off` it shows the switch, whether Proton lets pcb send email (`unknown` when no `pcb serve` is running to ask; a running one asks again every 10 minutes, so a change at Proton shows within that time), the address the replies usually come from (each leaves from the address you were invited on, which may be an alias) and the last 100 entries of the activity (one answer writes several), newest first: what was sent, not sent, waiting at Proton, recorded or given up, one line each. It reads the account's own files when no daemon runs, and fails (exit 10 or 20, with the cause) rather than show an empty activity when they cannot be opened. `--json` gives `{on, mail_available, from, activity[]}`, each entry `{at, kind, title, counterparty, text}`; `title` and `counterparty` are as the organizer wrote them, `text` is one clean line. `pcb account list --json` shows the switch as `answers`. |
 | `pcb account restart` | Serves an account again after it stopped on an error (`pcb status` shows it as `account-stopped`). |
 | `pcb account remove [--yes]` | Signs the account out, then deletes its directory (its cache and CalDAV passwords too). |
 
@@ -37,7 +38,7 @@ Details: [security](security.md#log-in).
 |---|---|
 | `pcb status` | Every account's login; with pcb serving, its live state too (listener, per-calendar sync and write gate, the running pass with its calendar and the events listed so far, alerts). |
 | `pcb status --daemon` | Exits 20 when no daemon answers (the container's health check). |
-| `pcb doctor` | Every check (service, daemon, listener, certificate, clients included), with the fix. With no daemon running, the `caldav listener` line tries to bind the port and fails (exit 20) when another program holds it; `control socket path` fails when the state directory makes the socket path too long (107 bytes on Linux; set `PCB_STATE_DIR`). On Windows also the access lists, `elevated`, `dpapi key`, `time zone` and `start at login`; its `service` line says `no service on Windows: pcb-ui's Start at login runs it`. Exits 0 unless a check fails, 10 when you must act, 20 when only the daemon is unreachable. Its last line, `update`, warns when a newer stable release exists (the fix: its page and how to update), and is skipped when switched off, on a dev build or when github.com does not answer: it never changes the exit code. |
+| `pcb doctor` | Every check (service, daemon, listener, certificate, clients included), with the fix. With no daemon running, the `caldav listener` line tries to bind the port and fails (exit 20) when another program holds it; `control socket path` fails when the state directory makes the socket path too long (107 bytes on Linux; set `PCB_STATE_DIR`). On Windows also the access lists, `elevated`, `dpapi key`, `time zone` and `start at login`; its `service` line says `no service on Windows: pcb-ui's Start at login runs it`. Exits 0 unless a check fails, 10 when you must act, 20 when every failed check may pass without you (the daemon unreachable, or an answer to an invitation that pcb is retrying by itself). Its last line, `update`, warns when a newer stable release exists (the fix: its page and how to update), and is skipped when switched off, on a dev build or when github.com does not answer: it never changes the exit code. |
 
 ### Calendars and events
 
@@ -75,8 +76,8 @@ On Windows there is no service: `pcb install` and every `pcb service` command ex
 
 | Command | What it does |
 |---|---|
-| `pcb mcp [--profile full\|read-only] [--allow CAPS] [--account A]` | MCP for the agent that runs it, on stdin and stdout; `full`, the default, allows everything, `read-only` reading and starting a login ([agents](agents.md)). |
-| `pcb mcp token add NAME --allow read` | A remote agent's bearer token, printed once. `--allow` takes `freebusy`, `read`, `write`, `delete`, `unconfirmed-delete` (deletes, and series changes that remove future occurrences, without asking you, for a client that cannot ask). `--account ADDRESS` and `--calendar ID` (repeatable) narrow what it reaches, `--expires 30d` limits its life, `--plan` shows it without creating it. |
+| `pcb mcp [--profile full\|read-only] [--allow CAPS] [--account A]` | MCP for the agent that runs it, on stdin and stdout; `full`, the default, allows everything but the two `unconfirmed-*` capabilities, `read-only` reading and starting a login ([agents](agents.md)). |
+| `pcb mcp token add NAME --allow read` | A remote agent's bearer token, printed once. `--allow` takes `freebusy`, `read`, `write`, `delete`, `unconfirmed-delete` (deletes, and series changes that remove future occurrences, without asking you, for a client that cannot ask), `respond` and `unconfirmed-respond` (answering invitations over MCP; the second without asking you). `--account ADDRESS` and `--calendar ID` (repeatable) narrow what it reaches, `--expires 30d` limits its life, `--plan` shows it without creating it. |
 | `pcb mcp token list`, `pcb mcp token remove NAME [--yes]` | List the tokens (never their values), remove one; `--yes` removes without asking (required without a terminal or with `--non-interactive`, exit 10). |
 
 ### Other
@@ -92,7 +93,7 @@ On Windows there is no service: `pcb install` and every `pcb service` command ex
 
 With several accounts, a command about one account names it: `--account ADDRESS|LOCAL-ID`, or the environment variable `PCB_ACCOUNT`.
 
-This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...` and `account caldav|mcp|restart|remove`. `pcb login` takes no `--account`: the username chooses.
+This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...` and `account caldav|mcp|answers|restart|remove`. `pcb login` takes no `--account`: the username chooses.
 
 | Accounts | No account named | A selector that names no account |
 |---|---|---|

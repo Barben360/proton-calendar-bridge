@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"slices"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -110,11 +111,21 @@ type accountPane struct {
 	statusDot          *canvas.Circle
 	signBtn, removeBtn *widget.Button
 	caldav             *toggle
+	answers            *toggle
+	answersLock        *lockable // keeps the switch disabled for its reason, whatever enables the controls
+	answersHint        *widget.Label
+	invProton          *fyne.Container // Proton's own setting and its sentence, shown once signed in
+	activity           *fyne.Container // RECENT ACTIVITY, shown while the switch is on or entries exist
+	activityRows       *fyne.Container
+	drawnActivity      []string        // what activityRows draws
 	mcp                *widget.Select  // off, read-only, read-write (mcpChoices)
 	mcpSilent          bool            // setAccount is selecting: no call
 	agentRow           *fyne.Container // the agent command and the mode's hint, hidden when MCP is off
 	agentCopy          *widget.Button
 	agentHint          *widget.Label
+	invites            *fyne.Container // Proton's own invitation setting, read only
+	invState           *fyne.Container // holds the setting's state, in plain text
+	invHint            *widget.Label
 	conn               *fyne.Container
 	url, user, fp      *textLine
 	urlCopy, userCopy  *widget.Button // the URL's and the username's Copy (F6)
@@ -166,6 +177,10 @@ func newAccountPane(w *Window) *accountPane {
 	p.removeBtn.Importance = widget.DangerImportance
 	p.caldav = newToggle("CalDAV", p.setCalDAV)
 	p.mcp = widget.NewSelect(mcpLabels(), p.setMCP)
+	p.answers = newToggle("Answer invitations from my calendar apps", p.setAnswers)
+	p.answersHint = wrapped("")
+	p.answersHint.Importance = widget.LowImportance
+	p.answersHint.SizeName = theme.SizeNameCaptionText
 	agentCmd := mono(agentCommand)
 	p.agentCopy = w.copyOf(agentCmd)
 	p.agentHint = wrapped("")
@@ -181,7 +196,8 @@ func newAccountPane(w *Window) *accountPane {
 	p.newPw = widget.NewButtonWithIcon("New password", theme.ViewRefreshIcon(), p.newPassword)
 	p.newPw.Alignment = widget.ButtonAlignLeading
 	p.newPw.Importance = widget.LowImportance
-	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.newPw, p.pw.showBtn, p.pw.copyBtn)
+	p.answersLock = &lockable{Disableable: p.answers}
+	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.answersLock, p.newPw, p.pw.showBtn, p.pw.copyBtn)
 	p.pw.b = p.b
 	p.calendars, p.alertBox = vbox(0), vbox(8)
 	p.progBar, p.progWait = widget.NewProgressBar(), widget.NewProgressBarInfinite()
@@ -199,6 +215,21 @@ func newAccountPane(w *Window) *accountPane {
 		divided(groupRow(adapterKey("MCP", "AI agents"), 0, nil, vcenter(p.mcp))),
 		p.agentRow,
 	)
+	p.invState = container.NewStack()
+	p.invHint = wrapped("")
+	p.invHint.Importance = widget.LowImportance
+	p.invHint.SizeName = theme.SizeNameCaptionText
+	p.invProton = vbox(0,
+		groupRow(key("Proton adds invitations to your calendar"), 0, nil, vcenter(p.invState)),
+		pad(0, 6, 4, 8, p.invHint),
+	)
+	p.invites = group("INVITATIONS",
+		p.invProton,
+		divided(groupRow(key(p.answers.Label), 0, nil, vcenter(p.answers))),
+		pad(0, 6, 4, 8, p.answersHint),
+	)
+	p.activityRows = vbox(0)
+	p.activity = group("RECENT ACTIVITY", p.activityRows)
 	p.fpRow = divided(groupRow(key("Fingerprint"), keyWidth, p.fp))
 	p.conn = group("CALDAV CONNECTION",
 		groupRow(key("Server"), keyWidth, p.url, p.urlCopy),
@@ -208,7 +239,7 @@ func newAccountPane(w *Window) *accountPane {
 		divided(pad(2, 2, 4, 4, p.newPw)),
 	)
 	p.calGroup = group("CALENDARS", p.calendars)
-	body := vbox(18, header, p.b.label, p.alertBox, p.progress, adapters, p.conn, p.calGroup)
+	body := vbox(18, header, p.b.label, p.alertBox, p.progress, adapters, p.invites, p.activity, p.conn, p.calGroup)
 	p.root = container.NewStack(container.NewVScroll(pad(4, 24, 28, 28, body)))
 	return p
 }
@@ -241,9 +272,11 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	p.mcp.SetSelected(mcpLabel(av.MCPMode))
 	p.mcpSilent = false
 	p.showAgentHint(av.MCPMode)
+	p.showAnswers(av)
 	p.url.SetText(av.URL)
 	p.user.SetText(av.Username)
 	p.fp.SetText(av.Fingerprint)
+	p.showInvitations(av)
 	if av.CalDAV {
 		p.conn.Show()
 	} else {
@@ -271,6 +304,32 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	// or hidden), an open reason stays under its icon.
 	p.root.Refresh()
 	p.w.tips.follow()
+}
+
+// invitationTexts are the state and the sentence of Proton's setting: on,
+// off, or unknown (nil).
+func invitationTexts(on *bool) (state, hint string) {
+	switch {
+	case on == nil:
+		return "Unknown", "Proton's own setting, read at the next sync."
+	case *on:
+		return "On (Proton)", "Proton's own setting: invitations and their updates reach your calendar without you opening the email. Change it in Proton Mail's settings."
+	default:
+		return "Off (Proton)", "Invitations reach your calendar only once you answer them in Proton Mail."
+	}
+}
+
+// showInvitations draws Proton's setting, shown for a signed-in account.
+func (p *accountPane) showInvitations(av ui.AccountView) {
+	b, hint := invitationTexts(av.ProtonAddsInvitations)
+	p.invState.Objects = []fyne.CanvasObject{newTextLine(b, theme.ColorNameForeground, theme.SizeNameText, fyne.TextStyle{})}
+	p.invState.Refresh()
+	p.invHint.SetText(hint)
+	if av.SignedIn {
+		p.invProton.Show()
+	} else {
+		p.invProton.Hide()
+	}
 }
 
 // showProgress draws the running pass pv, or hides the progress (nil): a
@@ -350,7 +409,113 @@ func (p *accountPane) drawCalendars(av ui.AccountView) {
 	}
 }
 
-func (p *accountPane) setCalDAV(on bool) { p.flip(p.caldav, p.w.act.SetCalDAV, on) }
+func (p *accountPane) setCalDAV(on bool) {
+	p.flip(p.caldav, func(ctx context.Context, id string, on bool) (bool, error) {
+		err := p.w.act.SetCalDAV(ctx, id, on)
+		return on == (err == nil), err
+	}, on)
+}
+
+func (p *accountPane) setAnswers(on bool) { p.flip(p.answers, p.w.act.SetAnswers, on) }
+
+// answersLimit is how many entries of the activity are shown.
+const answersLimit = 10
+
+// answersState is the answers switch's sub-line and whether it can be used.
+// Signed out, or with Proton refusing mail while the switch is off, it
+// cannot be turned on. With the switch on it stays usable whatever the mail
+// or the session says, so that it can be turned off. The reply leaves from
+// the address invited, which may be an alias: the account's address is only
+// the usual one.
+func answersState(av ui.AccountView) (line string, usable bool) {
+	mailRefused := av.MailAvailable != nil && !*av.MailAvailable
+	switch {
+	case !av.SignedIn && av.Answers: // a session that expired, or a CAPTCHA
+		return "Signed out: answers are not sent until you sign in again.", true
+	case !av.SignedIn:
+		return "Sign in to answer invitations from your calendar apps.", false
+	case mailRefused && av.Answers:
+		return "Proton no longer lets pcb send email for this account: answers are not sent until it does.", true
+	case mailRefused:
+		return "Proton does not let pcb send email for this account.", false
+	}
+	from := av.AnswersFrom
+	if from == "" {
+		from = av.Address
+	}
+	return "Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from the address you were invited on (usually " + from + ").", true
+}
+
+// showAnswers draws the answers switch, its sub-line and the activity.
+func (p *accountPane) showAnswers(av ui.AccountView) {
+	line, usable := answersState(av)
+	p.answers.SetOn(av.Answers)
+	p.answersLock.locked = !usable
+	if usable && !p.b.on {
+		p.answers.Enable()
+	} else if !usable {
+		p.answers.Disable()
+	}
+	p.answersHint.SetText(line)
+	p.showActivity(av)
+}
+
+// showActivity draws the last entries of the activity, newest first, unless
+// the pane already shows these: the window redraws every second while a pass
+// runs.
+func (p *accountPane) showActivity(av ui.AccountView) {
+	// Entries are shown whenever there are some; the switch on shows the
+	// box for a log read empty. A log that was not read (nil) says nothing.
+	if len(av.Activity) == 0 && (!av.Answers || av.Activity == nil) {
+		p.activity.Hide()
+		p.drawnActivity = nil
+		p.activityRows.Objects = nil
+		return
+	}
+	now := p.w.now()
+	var lines []string
+	for _, e := range av.Activity[:min(len(av.Activity), answersLimit)] {
+		lines = append(lines, activityLabel(e.At, now)+"  "+e.Text)
+	}
+	if !slices.Equal(lines, p.drawnActivity) || len(lines) == 0 {
+		rows := make([]fyne.CanvasObject, 0, len(lines))
+		for i, l := range lines {
+			r := fyne.CanvasObject(pad(6, 6, 4, 8, wrapped(l))) // as the hints under the rows: a label has its own inset
+			if i > 0 {
+				r = divided(r)
+			}
+			rows = append(rows, r)
+		}
+		if len(rows) == 0 {
+			none := wrapped("No answers yet.")
+			none.Importance = widget.LowImportance
+			rows = append(rows, pad(6, 6, 4, 8, none))
+		}
+		p.activityRows.Objects = rows
+		p.activityRows.Refresh()
+		p.drawnActivity = lines
+	}
+	p.activity.Show()
+}
+
+// activityLabel is when an entry happened, in the local zone: the time
+// today, the day and time within the week, else the date.
+func activityLabel(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	y, m, d := now.Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+	ay, am, ad := at.Date()
+	day := time.Date(ay, am, ad, 0, 0, 0, 0, time.Local)
+	switch days := int(today.Sub(day).Round(24*time.Hour) / (24 * time.Hour)); {
+	case days == 0:
+		return "today " + at.Format("15:04")
+	case days > 0 && days < 7:
+		return at.Format("Mon 15:04")
+	case at.Year() != now.Year():
+		return at.Format("2 Jan 2006")
+	}
+	return at.Format("2 Jan")
+}
 
 // mcpChoices are the MCP selector's choices, in its order.
 var mcpChoices = []struct {
@@ -432,15 +597,19 @@ func (p *accountPane) setMCP(label string) {
 	})
 }
 
-// flip runs set for the person's tap on the switch sw; a failure puts sw
-// back, unless the pane shows another account by then.
-func (p *accountPane) flip(sw *toggle, set func(ctx context.Context, id string, on bool) error, on bool) {
-	id, prev := p.av.ID, !on
-	p.w.run(p.b, "Working…", func(ctx context.Context) error { return set(ctx, id, on) }, func(err error) {
+// flip runs set for the person's tap on the switch sw. After a failure sw
+// shows the state set returned, unless the pane shows another account by
+// then.
+func (p *accountPane) flip(sw *toggle, set func(ctx context.Context, id string, on bool) (bool, error), on bool) {
+	id, now := p.av.ID, !on
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		now, err = set(ctx, id, on)
+		return err
+	}, func(err error) {
 		if err != nil {
 			p.w.showErr(err)
 			if p.av.ID == id { // the pane may show another account by now
-				sw.SetOn(prev)
+				sw.SetOn(now)
 			}
 		}
 	})
@@ -452,7 +621,16 @@ func (p *accountPane) signInOut() {
 		return
 	}
 	id := p.av.ID
-	p.w.run(p.b, "Working…", func(ctx context.Context) error { return p.w.act.SignOut(ctx, id) }, p.report)
+	var res service.LogoutResult
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		res, err = p.w.act.SignOut(ctx, id)
+		return err
+	}, func(err error) {
+		p.report(err)
+		if err == nil {
+			p.w.inform("Signed out", res.AnswersDropped.Text())
+		}
+	})
 }
 
 func (p *accountPane) report(err error) {

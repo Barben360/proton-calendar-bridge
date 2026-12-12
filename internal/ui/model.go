@@ -91,11 +91,25 @@ type AccountView struct {
 	SignedIn, Pending          bool
 	CalDAV, MCP                bool            // the adapter switches
 	MCPMode                    service.MCPMode // the MCP switch in full: MCP is MCPMode != off
+	Answers                    bool            // the answers switch: pcb sends the replies of the calendar apps
 	LastSync                   *time.Time
 	Progress                   *ProgressView // nil: no pass shown
 	Calendars                  []CalendarView
 	Alerts                     []ctl.Alert
 	URL, Username, Fingerprint string
+	// ProtonAddsInvitations is Proton's own "add invitations to my calendar"
+	// setting as the last pass read it; nil when not known yet.
+	ProtonAddsInvitations *bool
+	// MailAvailable is whether Proton lets pcb send email for the account,
+	// as the last pass read it; nil when not known yet.
+	MailAvailable *bool
+	// AnswersFrom is the account's address: the one replies usually leave
+	// from (each leaves from the address invited, an alias included).
+	AnswersFrom string
+	// Activity is the answers' activity, newest first, each with its text
+	// cleaned (service.ActivityView.Text). nil: the log was not read (it
+	// cannot be); empty: it was read and holds nothing.
+	Activity []service.ActivityView
 }
 
 // CalendarView is one calendar of an account. ReadOnly is set while its
@@ -150,7 +164,7 @@ func hasError(alerts []ctl.Alert) bool {
 func accountView(as ctl.AccountStatus, ln *ctl.Listener, now time.Time) AccountView {
 	a := AccountView{
 		ID: as.ID, Address: as.Address, Username: as.Address, URL: as.URL,
-		SignedIn: as.Phase == "ready", Pending: as.Pending, CalDAV: as.CalDAV, MCP: as.MCP,
+		SignedIn: as.Phase == "ready", Pending: as.Pending, CalDAV: as.CalDAV, MCP: as.MCP, Answers: as.Answers,
 		Alerts: as.Alerts, Calendars: []CalendarView{},
 	}
 	switch {
@@ -164,6 +178,7 @@ func accountView(as ctl.AccountStatus, ln *ctl.Listener, now time.Time) AccountV
 	if a.Address == "" {
 		a.Address, a.Username = as.Login.Address, as.Login.Address
 	}
+	a.AnswersFrom = a.Address
 	if ln != nil && ln.TLS {
 		a.Fingerprint = ln.Fingerprint
 	}
@@ -175,6 +190,8 @@ func accountView(as ctl.AccountStatus, ln *ctl.Listener, now time.Time) AccountV
 		}
 		syncing = h.LastPass == nil || now.Sub(h.LastPass.At) > staleAfter(interval)
 		a.LastSync = lastSync(h)
+		a.ProtonAddsInvitations = h.ProtonAddsInvitations
+		a.MailAvailable = h.MailAvailable
 		if a.SignedIn {
 			a.Progress = progressView(h.Pass, now)
 		}
@@ -351,15 +368,31 @@ func (b *Bridge) View(ctx context.Context, now time.Time) View {
 		return Build(ctl.Status{}, now)
 	}
 	d := ctl.NewDaemon(kind, "", "", now)
-	return Build(ctl.BuildStatus(ctx, hub, d, b.Info().CTL(), now), now)
+	v := Build(ctl.BuildStatus(ctx, hub, d, b.Info().CTL(), now), now)
+	// The answers' activity is read at each redraw, as the rest of the view
+	// is (the window's own ticks and changes; no timer of its own), for
+	// every account: its log needs no session. A log that cannot be read
+	// leaves Activity nil, which the window shows as nothing: not an error
+	// box, and never "no answers", which only a log read empty says.
+	for i, a := range v.Accounts {
+		if av, err := hub.Answers(ctx, a.ID); err == nil {
+			v.Accounts[i].Activity = av.Activity
+		}
+	}
+	return v
 }
 
 // Actions are what the window and the tray ask of the bridge.
 type Actions interface {
-	SignOut(ctx context.Context, id string) error
+	// SignOut returns what the sign-out did: the unfinished answers it
+	// dropped are told to the person.
+	SignOut(ctx context.Context, id string) (service.LogoutResult, error)
 	Remove(ctx context.Context, id string) error
 	SetCalDAV(ctx context.Context, id string, on bool) error
 	SetMCP(ctx context.Context, id string, mode service.MCPMode) error
+	// SetAnswers returns the switch as it then stands, with an error too:
+	// turned off, it may be off although unfinished answers are left.
+	SetAnswers(ctx context.Context, id string, on bool) (bool, error)
 	// Password is the account's CalDAV password (the client default,
 	// created when there is none).
 	Password(ctx context.Context, id string) (string, error)
@@ -399,13 +432,12 @@ func (a actions) api(id string) (service.API, error) {
 	return api, err
 }
 
-func (a actions) SignOut(ctx context.Context, id string) error {
+func (a actions) SignOut(ctx context.Context, id string) (service.LogoutResult, error) {
 	h, err := a.hub()
 	if err != nil {
-		return err
+		return service.LogoutResult{}, err
 	}
-	_, err = h.SignOut(ctx, id, service.LogoutRequest{})
-	return err
+	return h.SignOut(ctx, id, service.LogoutRequest{})
 }
 
 func (a actions) Remove(ctx context.Context, id string) error {
@@ -424,6 +456,18 @@ func (a actions) SetCalDAV(ctx context.Context, id string, on bool) error {
 	}
 	_, err = h.SetCalDAV(ctx, id, on)
 	return err
+}
+
+func (a actions) SetAnswers(ctx context.Context, id string, on bool) (bool, error) {
+	h, err := a.hub()
+	if err != nil {
+		return !on, err
+	}
+	info, err := h.SetAnswers(ctx, id, on)
+	if info.ID == "" { // refused before the switch was written
+		return !on, err
+	}
+	return info.Answers, err
 }
 
 func (a actions) SetMCP(ctx context.Context, id string, mode service.MCPMode) error {

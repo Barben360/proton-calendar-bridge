@@ -53,6 +53,13 @@ type API interface {
 	// calls no network. Outside Serve it is {Serve: "stopped"}; while Serve
 	// waits for a login, {Serve: "waiting-for-login"}.
 	Health(ctx context.Context) (Health, error)
+	// Addresses is the account's enabled addresses, primary first (by
+	// Proton's Order), as Proton gives them (lower case). It makes a
+	// network call only to load the account's keys when they are not loaded
+	// yet, as a calendar read does (even before any calendar synced); then
+	// it answers from them. While Serve waits for a login it is
+	// ErrWaitingForLogin.
+	Addresses(ctx context.Context) ([]string, error)
 	// Events lists a calendar's cached events. It calls Proton only when the
 	// calendar is not in the cache, to tell "not synced yet" from "no such calendar".
 	Events(ctx context.Context, req EventsRequest) ([]Event, error)
@@ -90,8 +97,8 @@ type API interface {
 	// answers: success only when Proton holds what was sent. Errors:
 	// ErrPreconditionFailed (412), *UIDConflictError (409),
 	// ErrNotWritable (403 need-privileges: the gate decided read only;
-	// undecided is ErrGateUndecided, unavailable, ruling M4-R39), *WriteRefusal (403 with its
-	// pcb precondition), ErrNoSuchObject and ErrNoSuchCalendar (404);
+	// undecided is ErrGateUndecided, unavailable, ruling M4-R39), *WriteRefusal (its Status, 403
+	// unless set, with its pcb precondition), ErrNoSuchObject and ErrNoSuchCalendar (404);
 	// ErrWriteNotConfirmed, ErrCalendarPending, ErrWaitingForLogin, ErrNotServing and every
 	// other error are unavailable (503, ProtonRetryAfter says how long
 	// Proton asked to wait).
@@ -217,7 +224,8 @@ type LoginResult struct {
 // CalDAV and MCP are the account's adapter switches (its serve loop runs
 // while either is on); MCPMode is the MCP switch in full, MCP being
 // MCPMode != MCPOff. Stopped is set while its serve loop is parked on an
-// error a login cannot fix.
+// error a login cannot fix. Answers is the answers switch: whether pcb
+// sends the replies the account's calendar apps give to invitations.
 type AccountInfo struct {
 	ID      string    `json:"id"`
 	Address string    `json:"address"`
@@ -226,6 +234,7 @@ type AccountInfo struct {
 	CalDAV  bool      `json:"caldav"`
 	MCP     bool      `json:"mcp"`
 	MCPMode MCPMode   `json:"mcp_mode"`
+	Answers bool      `json:"answers"`
 	Stopped *StopInfo `json:"stopped,omitempty"`
 }
 
@@ -304,10 +313,13 @@ const SecretsKeyUnavailable = "key-unavailable"
 // be told (the local secrets are gone anyway).
 // SyncRunning: another pcb process held the sync lock (pcb sync, its
 // watch, or pcb serve); a pass of it may write the event cache again.
+// AnswersDropped: the unfinished answers to invitations the logout dropped
+// with answers.sealed; nil when there were none.
 type LogoutResult struct {
-	WasLoggedIn bool `json:"was_logged_in"`
-	Revoked     bool `json:"revoked"`
-	SyncRunning bool `json:"sync_running,omitempty"`
+	WasLoggedIn    bool            `json:"was_logged_in"`
+	Revoked        bool            `json:"revoked"`
+	SyncRunning    bool            `json:"sync_running,omitempty"`
+	AnswersDropped *DroppedAnswers `json:"answers_dropped,omitempty"`
 }
 
 // Status is the login as the files describe it. Phase is the store's phase

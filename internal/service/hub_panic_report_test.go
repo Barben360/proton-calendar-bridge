@@ -110,7 +110,7 @@ func TestServeGuardedLogsNoPanicText(t *testing.T) {
 		}},
 	} {
 		var buf bytes.Buffer
-		err := service.ServeGuarded(slog.New(slog.NewJSONHandler(&buf, nil)), tc.f)
+		err := service.ServeGuarded(slog.New(slog.NewJSONHandler(&buf, nil)), "the account's sync loop", tc.f)
 		if exitcode.From(err) != exitcode.Blocked {
 			t.Fatalf("%s: err = %v, want Blocked", tc.name, err)
 		}

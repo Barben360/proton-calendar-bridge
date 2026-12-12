@@ -477,13 +477,14 @@ type uninstallLogout struct {
 	service.LogoutResult
 }
 
-// uninstallLogoutText is pcb logout's first line for each answer, after
-// the account's name when there are several: its advice to run pcb logout
-// again after a sync makes no sense once the directories are deleted.
+// uninstallLogoutText is pcb logout's outcome for each answer, the
+// unfinished answers it dropped included, after the account's name when
+// there are several: its advice to run pcb logout again after a sync makes
+// no sense once the directories are deleted.
 func uninstallLogoutText(answers []uninstallLogout) string {
 	lines := make([]string, 0, len(answers))
 	for _, l := range answers {
-		first, _, _ := strings.Cut(logoutText(l.LogoutResult), "\n")
+		first := logoutOutcome(l.LogoutResult)
 		if len(answers) > 1 {
 			first = accountName(service.AccountInfo{ID: l.Account, Address: l.Address}) + ": " + first
 		}

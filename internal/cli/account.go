@@ -17,7 +17,7 @@ import (
 
 func (a *app) newAccount() *cobra.Command {
 	return Group("account", "The Proton accounts pcb holds (add one with pcb login)",
-		a.newAccountList(), a.newAccountCalDAV(), a.newAccountMCP(), a.newAccountRestart(), a.newAccountRemove())
+		a.newAccountList(), a.newAccountCalDAV(), a.newAccountMCP(), a.newAccountAnswers(), a.newAccountRestart(), a.newAccountRemove())
 }
 
 // accountEntry is one account of pcb account list: what the Hub says of
@@ -25,6 +25,9 @@ func (a *app) newAccount() *cobra.Command {
 type accountEntry struct {
 	service.AccountInfo
 	LastSync *time.Time `json:"last_sync,omitempty"`
+	// ProtonAddsInvitations is Proton's "add invitations to the calendar"
+	// setting as the daemon last read it; null when unknown.
+	ProtonAddsInvitations *bool `json:"proton_adds_invitations"`
 }
 
 type accountListData struct {
@@ -34,7 +37,7 @@ type accountListData struct {
 func (a *app) newAccountList() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List the accounts: local ID, address, phase, CalDAV and MCP on or off, last sync",
+		Short: "List the accounts: local ID, address, phase, CalDAV, MCP and answers on or off, last sync",
 		Long: "List the accounts, pending adds included, sorted by address: the running daemon's view when one " +
 			"answers (a stopped account shows stopped), else the files'.",
 		Args: NoArgs,
@@ -63,7 +66,7 @@ func (a *app) accountEntries(cmd *cobra.Command) ([]accountEntry, error) {
 		}
 		out := make([]accountEntry, 0, len(st.Accounts))
 		for _, as := range st.Accounts {
-			out = append(out, accountEntry{AccountInfo: as.AccountInfo, LastSync: lastSync(as.Login)})
+			out = append(out, accountEntry{AccountInfo: as.AccountInfo, LastSync: lastSync(as.Login), ProtonAddsInvitations: addsInvitations(as.Health)})
 		}
 		return out, nil
 	}
@@ -84,6 +87,14 @@ func (a *app) accountEntries(cmd *cobra.Command) ([]accountEntry, error) {
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// addsInvitations is h's reading of Proton's setting, nil when unknown.
+func addsInvitations(h *service.Health) *bool {
+	if h == nil {
+		return nil
+	}
+	return h.ProtonAddsInvitations
 }
 
 // lastSync is the latest sync of st's calendars, nil if none synced.
@@ -110,7 +121,7 @@ func accountTable(list []accountEntry) string {
 	}
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tADDRESS\tPHASE\tCALDAV\tMCP\tLAST SYNC")
+	fmt.Fprintln(w, "ID\tADDRESS\tPHASE\tCALDAV\tMCP\tANSWERS\tLAST SYNC")
 	for _, e := range list {
 		phase := e.Phase
 		switch {
@@ -127,7 +138,7 @@ func accountTable(list []accountEntry) string {
 		if address == "" {
 			address = "-"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, address, phase, onOff(e.CalDAV), mcpWord(e.AccountInfo), synced)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, address, phase, onOff(e.CalDAV), mcpWord(e.AccountInfo), onOff(e.Answers), synced)
 	}
 	_ = w.Flush() // a strings.Builder does not fail
 	return strings.TrimSuffix(b.String(), "\n")
@@ -224,6 +235,105 @@ func (a *app) newAccountCalDAV() *cobra.Command {
 		})
 }
 
+// newAccountAnswers is pcb account answers [on|off]: with an operand it sets
+// the answers switch (an adapter switch); with none it shows the switch, and
+// the activity.
+func (a *app) newAccountAnswers() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "answers [on|off]",
+		Short: "Show, or turn on or off, the answers to invitations and their recent activity",
+		Long: "With on or off, turn the answers to invitations on or off: on, the replies the account's calendar apps give " +
+			"are sent by email (needs Proton to allow mail for the account; off by default). With no operand, show the " +
+			"switch, whether Proton lets pcb send email, and the last 100 entries of the activity (one answer writes several), newest first (--json: the same).",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				return a.setSwitch(cmd, "Answers", args[0], parseAnswers)
+			}
+			view, info, err := a.accountAnswers(cmd)
+			if err != nil {
+				return Finish(cmd, nil, "", err)
+			}
+			return Finish(cmd, view, answersText(info, view), nil)
+		},
+	}
+	return AtMostOneOperand(selecting(c), "on or off")
+}
+
+// parseAnswers reads the operand of pcb account answers.
+func parseAnswers(arg string) (accountChange, string, error) {
+	var on bool
+	switch arg {
+	case "on":
+		on = true
+	case "off":
+	default:
+		return accountChange{}, "", UsageError(fmt.Errorf("%q is neither on nor off", arg))
+	}
+	return accountChange{
+		daemon: func(ctx context.Context, c *ctl.Client, id string) (service.AccountInfo, error) {
+			return c.SetAnswers(ctx, id, on)
+		},
+		local: func(ctx context.Context, h Hub, id string) (service.AccountInfo, error) {
+			return h.SetAnswers(ctx, id, on)
+		},
+	}, arg, nil
+}
+
+// accountAnswers reads the account's answers view: from the daemon when one
+// answers, else from the in-process account.
+func (a *app) accountAnswers(cmd *cobra.Command) (service.AnswersView, service.AccountInfo, error) {
+	ctx, sel := cmd.Context(), a.selector(cmd)
+	c, err := a.daemon(cmd)
+	if err != nil {
+		return service.AnswersView{}, service.AccountInfo{}, err
+	}
+	if c != nil {
+		defer func() { _ = c.Close() }()
+		info, err := daemonAccount(ctx, c, sel)
+		if err != nil {
+			return service.AnswersView{}, info, err
+		}
+		view, err := c.Answers(ctx, info.ID)
+		return view, info, err
+	}
+	h, err := a.hub(cmd)
+	if err != nil {
+		return service.AnswersView{}, service.AccountInfo{}, err
+	}
+	defer a.closeHub(h)
+	_, info, err := h.Account(sel)
+	if err != nil {
+		return service.AnswersView{}, info, err
+	}
+	view, err := h.Answers(ctx, info.ID)
+	return view, info, err
+}
+
+// answersText is pcb account answers' text: the switch, what Proton allows,
+// where replies come from (the address invited, an alias included: the
+// account's is only the usual one) and the activity, newest first.
+func answersText(info service.AccountInfo, v service.AnswersView) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Answers of %s: %s.\n", accountName(info), onOff(v.On))
+	mail := "unknown (a running pcb checks)"
+	if v.MailAvailable != nil {
+		mail = map[bool]string{true: "yes", false: "no"}[*v.MailAvailable]
+	}
+	fmt.Fprintf(&b, "Proton lets pcb send email: %s.\n", mail)
+	if v.From != "" {
+		fmt.Fprintf(&b, "Replies are sent from the address you were invited on (usually %s).\n", service.Display(v.From))
+	}
+	if len(v.Activity) == 0 {
+		b.WriteString("No activity yet.")
+		return b.String()
+	}
+	b.WriteString("Activity, newest first:")
+	for _, e := range v.Activity {
+		fmt.Fprintf(&b, "\n  %s  %s", e.At.UTC().Format(time.RFC3339), e.Text)
+	}
+	return b.String()
+}
+
 func (a *app) newAccountMCP() *cobra.Command {
 	return a.adapterSwitch("mcp", "MCP", "off|read-only|read-write", "off, read-only or read-write",
 		"Set what agents may do with the account: off (they do not see it; its sync pauses only when CalDAV is off too), "+
@@ -255,17 +365,23 @@ func (a *app) adapterSwitch(use, adapter, values, what, short string,
 		Use:   use + " " + values,
 		Short: short,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ch, word, err := parse(args[0])
-			if err != nil {
-				return Finish(cmd, nil, "", err)
-			}
-			info, err := a.changeAccount(cmd, ch)
-			if err != nil {
-				return Finish(cmd, nil, "", err)
-			}
-			return Finish(cmd, info, fmt.Sprintf("%s of %s: %s.", adapter, accountName(info), word), nil)
+			return a.setSwitch(cmd, adapter, args[0], parse)
 		},
 	}), what)
+}
+
+// setSwitch sets an adapter switch to the value arg names (see adapterSwitch)
+// and says so.
+func (a *app) setSwitch(cmd *cobra.Command, adapter, arg string, parse func(arg string) (accountChange, string, error)) error {
+	ch, word, err := parse(arg)
+	if err != nil {
+		return Finish(cmd, nil, "", err)
+	}
+	info, err := a.changeAccount(cmd, ch)
+	if err != nil {
+		return Finish(cmd, nil, "", err)
+	}
+	return Finish(cmd, info, fmt.Sprintf("%s of %s: %s.", adapter, accountName(info), word), nil)
 }
 
 func (a *app) newAccountRestart() *cobra.Command {

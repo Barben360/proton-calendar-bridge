@@ -152,7 +152,13 @@ const (
 // MaxWriteDuration bounds how long PutObject and DeleteObject run once
 // they have the body: the CalDAV adapter keeps the response writable at
 // least that long (ruling M4-R42).
-const MaxWriteDuration = preSendBudget + sendBudget + readBackTimeout
+//
+// An answer to an invitation takes the longest: the PUT's preparation and
+// the answer's own (its turn, the organizer's keys, the calendar's lock, the
+// refresh), each within preSendBudget, its upgrade and email within
+// sendBudget, the read of a send cut short or the delete of its draft, then
+// the status write, each within readBackTimeout.
+const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}
@@ -207,10 +213,15 @@ func humanVerification() error {
 }
 
 // humanVerificationAsked reports whether err is Proton asking for a human
-// verification (422, code 9001).
+// verification (422, code 9001), or joins such an answer with others.
 func humanVerificationAsked(err error) bool {
 	var ae *api.Error
-	return errors.As(err, &ae) && ae.Code == api.CodeHumanVerification
+	if errors.As(err, &ae) && ae.Code == api.CodeHumanVerification {
+		return true
+	}
+	// errors.As stops at the first answer joined.
+	var joined interface{ Unwrap() []error }
+	return errors.As(err, &joined) && slices.ContainsFunc(joined.Unwrap(), humanVerificationAsked)
 }
 
 func notConfirmed() error {
@@ -376,7 +387,7 @@ func (c *calLocks) lock(ctx context.Context, calID string, waiting func(string))
 }
 
 // write is one write in progress: the calendar, Serve's account and logger,
-// and the calendar's lock, held until done.
+// and the calendar's lock, held until unlock, which may be called again.
 type write struct {
 	calID, account string
 	typ            calendar.Type // the cached type, for the gate
@@ -432,7 +443,7 @@ func (l *Local) beginWrite(ctx context.Context, calID string) (*write, error) {
 	if err != nil {
 		return nil, l.fail(err)
 	}
-	w.unlock = unlock
+	w.unlock = sync.OnceFunc(unlock)
 	return w, nil
 }
 
@@ -632,7 +643,8 @@ func packetDiff(want, got cache.Pin) string {
 
 // changedPackets returns the ID of a refreshed row whose key packets differ
 // from its pin, the packets the cache first stored for it (ruling M4-R30:
-// Proton never changes a row's key packets, research B.5, so a later sync
+// Proton never changes a row's key packets, research B.5, except Proton's
+// upgrade of an answered Proton invitation, issue #134; so a later sync
 // pass storing other ones does not move the pin), and which packet; "" when
 // none does. A row never stored has no pin: it is pinned when stored.
 func changedPackets(pins map[string]cache.Pin, fresh []events.Row) (id, field string) {
@@ -648,9 +660,31 @@ func changedPackets(pins map[string]cache.Pin, fresh []events.Row) (id, field st
 	return "", ""
 }
 
+// accountURLKey marks a request's context as come on an account's own
+// URLs (WithAccountURL).
+type accountURLKey struct{}
+
+// WithAccountURL marks ctx as a request on an account's own URLs
+// (/dav/<local-id>/, AccountPath); the CalDAV server marks those requests,
+// never the compatibility URLs'. Only a marked PUT answers an invitation
+// (ruling S4): the compatibility URLs choose the account by password, which
+// OPTIONS does not carry, so calendar-auto-schedule is never advertised
+// there and Thunderbird sends its own reply by email.
+func WithAccountURL(ctx context.Context) context.Context {
+	return context.WithValue(ctx, accountURLKey{}, true)
+}
+
+// viaAccountURL reports whether ctx is a request WithAccountURL marked.
+func viaAccountURL(ctx context.Context) bool {
+	on, _ := ctx.Value(accountURLKey{}).(bool)
+	return on
+}
+
 // writeDefaults are a plan's calendar inputs: the default notifications,
-// the sealing keys and the write time.
-func writeDefaults(a *calendar.Access, now time.Time) Defaults {
+// the sealing keys, the write time, the account's addresses and whether
+// an invitation's PARTSTAT is an answer: the answers switch (answers) is
+// on and ctx is a request on the account's own URLs (ruling S4).
+func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own func(string) bool, answers bool) Defaults {
 	conv := func(ns []calendar.Notification) []ical.Notification {
 		if ns == nil {
 			return nil
@@ -662,7 +696,7 @@ func writeDefaults(a *calendar.Access, now time.Time) Defaults {
 		return out
 	}
 	return Defaults{PartDay: conv(a.Settings.DefaultPartDayNotifications), FullDay: conv(a.Settings.DefaultFullDayNotifications),
-		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now}
+		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers && viaAccountURL(ctx)}
 }
 
 // planned is a plan and what sending it needs.
@@ -706,7 +740,7 @@ func (l *Local) plan(w *write, g cache.Group, fn func(Group, *calendar.Access) (
 
 // etagNow is the object's ETag under the calendar's keys as held now.
 func (l *Local) etagNow(w *write, g cache.Group) (string, error) {
-	ck := l.r.calKeys(w.calID)
+	ck := l.servedKeys(w.calID)
 	if ck == nil {
 		return "", errKeysDropped()
 	}
@@ -761,9 +795,18 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	if !wellFormedName(name) || !validName(name) && !derivedName(name) {
 		return PutResult{}, refusal(refused(RefuseBadName, "the resource name cannot name an event"))
 	}
-	in, err := ical.ParseWrite(body)
+	// Lenient: an invitation's recurrence is only compared, never written,
+	// so Proton's write subset does not bind it (invitations design §6.1).
+	// A body that cannot be an invitation (invitedBy: its ORGANIZER absent
+	// or the account's, or no ATTENDEE) is refused here, before any call,
+	// as ParseWrite would; the planner refuses any other that it would
+	// write.
+	in, err := ical.ParseLenient(body)
 	if err != nil {
 		return PutResult{}, planError(asRefusal(err))
+	}
+	if in.Unwritable != nil && !claimsInvitation(in, l.ownAddresses()) {
+		return PutResult{}, planError(asRefusal(in.Unwritable))
 	}
 	pre, cancel := l.preSendContext(ctx)
 	defer cancel()
@@ -776,13 +819,42 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	if err != nil {
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
-	if len(p.Ops) == 0 {
+	switch {
+	case p.Answer != nil: // with its alarm changes, if any
+		return PutResult{}, l.executeAnswer(ctx, w, in.UID, p)
+	case len(p.Personal) > 0:
+		if err := l.executePersonal(ctx, w, in.UID, p.Personal); err != nil {
+			return PutResult{}, err
+		}
+		l.alarmsReplaced(ctx, calID, in.UID, p.Personal, nil)
+		return PutResult{}, nil
+	case len(p.Ops) == 0:
 		return PutResult{}, nil
 	}
 	if err := l.execute(ctx, w, in.UID, st.group, p, false); err != nil {
 		return PutResult{}, err
 	}
 	return PutResult{Created: p.Created}, nil
+}
+
+// claimsInvitation reports whether a VEVENT of in is an invitation by
+// invitedBy (an exception without ATTENDEE lines judged with its master's):
+// the body may be an invitation's echo. The stored rows decide (Plan);
+// this only refuses a body that cannot be one before any call to Proton.
+func claimsInvitation(in ical.Incoming, own func(string) bool) bool {
+	var master *ical.Component
+	if in.Master != nil {
+		master = &in.Master.Comp
+		if invitationComp(in.Master.Comp, nil, own) {
+			return true
+		}
+	}
+	for _, we := range in.Exceptions {
+		if invitationComp(we.Comp, master, own) {
+			return true
+		}
+	}
+	return false
 }
 
 // preSendBudget is the budget of a write's preparation: preSendBudget, or
@@ -846,7 +918,22 @@ func (l *Local) serveLog() *slog.Logger {
 // preparePut is PutObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the refresh, the checks, the plan, and for a create at
 // a name of the client's, its alias. It returns the object's state and the
-// plan; the plan's Ops are empty when there is nothing to send.
+// plan; the plan's Ops and Personal are empty and its Answer nil when there
+// is nothing to send.
+//
+// A refreshed row whose key packets differ from its pin (changedPackets)
+// refuses a plan that sends parts (403 untrusted-key): refused before
+// storing when the cached plan sends parts; refused after storing when
+// only the fresh plan does (the sync passes store what Proton serves
+// anyway, the pin stays what was first seen). A plan of alarms alone
+// (Personal: PUT …/personal, an invitation's), or of an answer, is exempt:
+// it sends no part and encrypts nothing to the row's session key, so a
+// substituted packet learns nothing from it; Proton itself changes an
+// invitation's packets when the account answers it in Proton's web app
+// (E20, issue #134). The
+// rows are then stored and the plan made again on them, as for any write.
+// Planning may now seal parts to a row's fresh session key, in memory,
+// before the refusal: those parts are discarded, never sent.
 func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
 	fresh, err := l.listRows(pre, w, in.UID)
 	if err != nil {
@@ -856,15 +943,68 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
-	if id, field := changedPackets(pins, fresh); id != "" {
-		// Not stored either: the sync passes store what Proton serves, the
-		// pin stays what was first seen.
-		w.log.Warn("refusing a write: a row's key packet changed since pcb first stored it", "calendar", w.calID, "row", id, "field", field)
+	changed, field := changedPackets(pins, fresh)
+	untrusted := func() (objectState, planned, error) {
+		w.log.Warn("refusing a write: a row's key packet changed since pcb first stored it", "calendar", w.calID, "row", changed, "field", field)
 		return objectState{}, planned{}, refusal(refused(RefuseUntrustedKey, "a key packet of the event changed since pcb read it"))
 	}
-	if err := l.storeRows(pre, w, in.UID, fresh); err != nil {
+	if changed == "" {
+		if err := l.storeRows(pre, w, in.UID, fresh); err != nil {
+			return objectState{}, planned{}, err
+		}
+	}
+	st, p, err := l.planPut(pre, w, name, in, cond)
+	if err != nil {
 		return objectState{}, planned{}, err
 	}
+	if changed != "" {
+		// Planned first on what the cache holds: a plan that sends parts
+		// is refused before anything of the refresh is stored.
+		if len(p.Ops) > 0 {
+			return untrusted()
+		}
+		if err := l.storeRows(pre, w, in.UID, fresh); err != nil {
+			return objectState{}, planned{}, err
+		}
+		if st, p, err = l.planPut(pre, w, name, in, cond); err != nil {
+			return objectState{}, planned{}, err
+		}
+		if len(p.Ops) > 0 {
+			return untrusted()
+		}
+	}
+	if len(p.Notes) > 0 {
+		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
+	}
+	if len(p.Ops) == 0 && len(p.Personal) == 0 && p.Answer == nil {
+		return st, p, nil
+	}
+	if err := l.sendable(pre); err != nil {
+		return objectState{}, planned{}, err
+	}
+	if p.Created && st.hrefOf(in.UID) != name {
+		if !validName(name) {
+			return objectState{}, planned{}, refusal(refused(RefuseBadName, "the resource name cannot name an event"))
+		}
+		// Before the write: a create that reaches Proton is then served at
+		// the client's name, whatever happens to the answer. A UID served
+		// at its alternative name because of the alias this create moves
+		// keeps that name (ruling M4-R41). On ctx, not pre: once the
+		// budget allowed the send, the alias must be recorded.
+		keep := st.displacedBy(in.UID, name)
+		err := l.onWriter(func(db *cache.Cache, _ *served) error {
+			return l.cacheFail(db.PutAliasKeeping(ctx, w.calID, name, in.UID, keep))
+		})
+		if err != nil {
+			return objectState{}, planned{}, err
+		}
+	}
+	return st, p, nil
+}
+
+// planPut reads uid's object as the cache holds it, checks the name and the
+// precondition against it, and plans in over it.
+func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
 	st, err := l.read(pre, w, in.UID, name)
 	if err != nil {
 		return objectState{}, planned{}, err
@@ -895,37 +1035,15 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if err := checkPrecondition(cond, st.live, etag); err != nil {
 		return objectState{}, planned{}, err
 	}
+	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
+	answers, keyless := l.answersOn(), l.keylessAddresses()
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		return Plan(g, in, writeDefaults(a, l.o.Now()))
+		d := writeDefaults(pre, a, l.o.Now(), own, answers)
+		d.Keyless = keyless
+		return Plan(g, in, d)
 	})
 	if err != nil {
 		return objectState{}, planned{}, err
-	}
-	if len(p.Notes) > 0 {
-		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
-	}
-	if len(p.Ops) == 0 {
-		return st, p, nil
-	}
-	if err := l.sendable(pre); err != nil {
-		return objectState{}, planned{}, err
-	}
-	if p.Created && st.hrefOf(in.UID) != name {
-		if !validName(name) {
-			return objectState{}, planned{}, refusal(refused(RefuseBadName, "the resource name cannot name an event"))
-		}
-		// Before the write: a create that reaches Proton is then served at
-		// the client's name, whatever happens to the answer. A UID served
-		// at its alternative name because of the alias this create moves
-		// keeps that name (ruling M4-R41). On ctx, not pre: once the
-		// budget allowed the send, the alias must be recorded.
-		keep := st.displacedBy(in.UID, name)
-		err := l.onWriter(func(db *cache.Cache, _ *served) error {
-			return l.cacheFail(db.PutAliasKeeping(ctx, w.calID, name, in.UID, keep))
-		})
-		if err != nil {
-			return objectState{}, planned{}, err
-		}
 	}
 	return st, p, nil
 }
@@ -1004,7 +1122,8 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 	if err := checkPrecondition(cond, true, etag); err != nil {
 		return "", objectState{}, planned{}, err
 	}
-	p, err := l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g) })
+	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
+	p, err := l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g, own) })
 	if err != nil {
 		return "", objectState{}, planned{}, err
 	}
@@ -1239,6 +1358,132 @@ func (l *Local) sendOnce(ctx context.Context, w *write, p planned) (res []events
 		return nil
 	})
 	return res, syncErr, err
+}
+
+// executePersonal writes an invitation's alarms (design §6.1): one PUT
+// …/personal per row of writes, in order, each sent once and never again
+// (a renewed session sends nothing more), then uid's rows read back and
+// stored, as execute does, and says how it went:
+//
+//   - nil when the rows read back hold every write's Notifications, by
+//     meaning, whatever Proton answered;
+//   - a 403 RefuseProtonRefused when Proton refused one (a 4xx that is not
+//     session-wide) and the rows do not hold them all;
+//   - the unavailable error of its cause when nothing could have reached
+//     Proton (the first PUT not sent, a 429, a session that ended);
+//   - else ErrWriteNotConfirmed (503).
+//
+// No card part is sent, so no key packet is pinned: the rows keep theirs.
+func (l *Local) executePersonal(ctx context.Context, w *write, uid string, writes []PersonalWrite) error {
+	sendCtx, cancelSend := context.WithTimeout(ctx, sendBudget)
+	done, sendErr, err := l.sendPersonal(sendCtx, w, writes)
+	cancelSend()
+	if err != nil {
+		return err
+	}
+	var ae *api.Error
+	refusal := false
+	switch {
+	case sendErr == nil, errors.Is(sendErr, events.ErrAmbiguous):
+	case humanVerificationAsked(sendErr) && done == 0:
+		l.noteHuman(hvWrite)
+		w.log.Warn("Proton asks for a human verification: a person must complete it in the Proton web app before pcb can write", "calendar", w.calID)
+		return humanVerification()
+	case (api.SessionWide(ctx, sendErr) || errors.Is(sendErr, api.ErrNotSent)) && done == 0:
+		return l.fail(sendErr)
+	case errors.As(sendErr, &ae) && !api.SessionWide(ctx, sendErr):
+		refusal = true
+	}
+	backCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readBackTimeout)
+	defer cancel()
+	rows, err := l.listRows(backCtx, w, uid)
+	if err != nil {
+		if refusal && done == 0 {
+			w.log.Warn("Proton refused a write", "calendar", w.calID, "status", ae.Status, "code", ae.Code)
+			return protonRefused(ae.Status, ae.Code) // nothing was applied
+		}
+		w.log.Warn("a write could not be read back", "calendar", w.calID)
+		return notConfirmed()
+	}
+	stored := l.fault("store")
+	if stored == nil {
+		stored = l.storeRows(backCtx, w, uid, rows)
+	} else {
+		stored = l.cacheFail(stored)
+	}
+	switch {
+	case personalHeld(writes, rows):
+		l.clearHuman(hvWrite)
+		if stored != nil {
+			w.log.Warn("a write landed but the cache could not store it; the next sync pass will", "calendar", w.calID)
+		}
+		return nil
+	case stored != nil:
+		return stored
+	case refusal:
+		w.log.Warn("Proton refused a write", "calendar", w.calID, "status", ae.Status, "code", ae.Code)
+		return protonRefused(ae.Status, ae.Code)
+	}
+	w.log.Warn("a write is not confirmed by the rows read back", "calendar", w.calID, "ambiguous", sendErr != nil)
+	return notConfirmed()
+}
+
+// sendPersonal sends writes in order, stopping at the first error: done is
+// how many Proton accepted, sendErr the error of the one that failed, err
+// the service's when the calls could not be made, or when the session had
+// to be renewed after one (never sent again, as sendOnce).
+func (l *Local) sendPersonal(ctx context.Context, w *write, writes []PersonalWrite) (done int, sendErr, err error) {
+	sent := false
+	err = l.withSession(ctx, func(ctx context.Context, c *api.Client, acc store.Account) error {
+		switch {
+		case acc.ID != w.account:
+			return otherAccount()
+		case sent:
+			return blocked("the Proton session was renewed and the write was not sent again", "retry the change")
+		}
+		sent = true
+		for _, pw := range writes {
+			if pw.Defaults {
+				sendErr = events.PutPersonalDefaults(ctx, c, w.calID, pw.EventID, pw.Color)
+			} else {
+				sendErr = events.PutPersonal(ctx, c, w.calID, pw.EventID, pw.Notifications, pw.Color)
+			}
+			if sendErr != nil {
+				if errors.Is(sendErr, api.ErrSessionEnded) {
+					return sendErr // withSession renews the session
+				}
+				return nil
+			}
+			done++
+		}
+		return nil
+	})
+	return done, sendErr, err
+}
+
+// personalHeld reports whether rows, read back, hold every write's
+// Notifications, compared by meaning (normalNotifications).
+func personalHeld(writes []PersonalWrite, rows []events.Row) bool {
+	byID := make(map[string]events.Row, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	for _, pw := range writes {
+		r, ok := byID[pw.EventID]
+		if !ok {
+			return false
+		}
+		var f struct{ Notifications json.RawMessage }
+		if json.Unmarshal(r.Raw, &f) != nil {
+			return false
+		}
+		want, ok1 := normalNotifications(pw.notifications())
+		got, ok2 := normalNotifications(f.Notifications)
+		if !ok1 || !ok2 || want != got {
+			return false
+		}
+	}
+	return true
 }
 
 // rowFields are the row fields confirm compares.

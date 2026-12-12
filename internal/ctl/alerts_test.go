@@ -2,6 +2,7 @@ package ctl_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -294,5 +295,140 @@ func TestKeyringLockedAlert(t *testing.T) {
 	// A sealed store raises none.
 	if got := ctl.Alerts(ctl.AlertInput{Login: service.Status{Phase: "ready", Secrets: "sealed"}, Now: now}); len(got) != 0 {
 		t.Errorf("sealed: Alerts = %+v, want none", got)
+	}
+}
+
+// answering is a Health of a serving account with the answers switch on and
+// Proton's mail known to be allowed, holding pending.
+func answering(pending ...service.PendingAnswer) *service.Health {
+	h := serving(cal(nil))
+	h.AnswersOn, h.MailAvailable, h.Answers = true, ptr(true), pending
+	return h
+}
+
+func answerAlerts(h *service.Health) []ctl.Alert {
+	var out []ctl.Alert
+	for _, a := range ctl.Alerts(ctl.AlertInput{Account: "acc", Login: service.Status{Phase: "ready"}, Health: h, Now: now}) {
+		if a.Code == ctl.CodeAnswerOutcomeUnknown || a.Code == ctl.CodeAnswerNotRecorded || a.Code == ctl.CodeMailScopeMissing {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func TestAlertsAnswerOutcomeUnknown(t *testing.T) {
+	t.Parallel()
+	got := answerAlerts(answering(service.PendingAnswer{Title: "Kickoff", Counterparty: "bob@partner.org",
+		Stage: service.StageOutcomeUnknown, Since: now.Add(-48 * time.Hour)}))
+	want := []ctl.Alert{{Account: "acc", Code: "answer-outcome-unknown", Severity: "error",
+		Message: `pcb is checking whether your reply to "Kickoff" left: Proton did not say (Proton Mail's Sent folder shows it if it did)`,
+		Fix:     "nothing to do: pcb checks again by itself; pcb account answers off stops it"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("alerts = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestAlertsAnswerNotRecordedTurnsError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		wantSev string
+	}{
+		{"fresh", time.Minute, "warning"},
+		{"23 h 59 min", 24*time.Hour - time.Minute, "warning"},
+		{"24 h", 24 * time.Hour, "error"},
+		{"two days", 48 * time.Hour, "error"},
+	} {
+		got := answerAlerts(answering(service.PendingAnswer{Title: "Kickoff", Counterparty: "bob@partner.org",
+			Stage: service.StageNotRecorded, Since: now.Add(-tc.age)}))
+		if len(got) != 1 || got[0].Severity != tc.wantSev {
+			t.Fatalf("%s: alerts = %+v, want one %s", tc.name, got, tc.wantSev)
+		}
+		if want := `your reply to "Kickoff" was sent, but Proton has not recorded your answer yet: pcb writes it again`; got[0].Message != want ||
+			got[0].Code != "answer-not-recorded" ||
+			got[0].Fix != "nothing to do: pcb retries until the event ends; pcb account answers off stops it" {
+			t.Fatalf("%s: alert = %+v", tc.name, got[0])
+		}
+	}
+}
+
+// An answer that sends no email (the calendar app is the one asked to
+// record it) never says a reply was sent.
+func TestAlertsAnswerNotRecordedWithoutAReply(t *testing.T) {
+	t.Parallel()
+	got := answerAlerts(answering(service.PendingAnswer{Title: "Kickoff", Stage: service.StageNotRecorded, NoReply: true, Since: now.Add(-time.Hour)}))
+	if len(got) != 1 || got[0].Code != "answer-not-recorded" || got[0].Severity != "warning" ||
+		got[0].Message != `Proton has not recorded your answer to "Kickoff" yet: pcb writes it again` {
+		t.Fatalf("alerts = %+v", got)
+	}
+	got = answerAlerts(answering(service.PendingAnswer{Title: "Kickoff", Stage: service.StageNotRecorded, NoReply: true, Since: now.Add(-25 * time.Hour)}))
+	if len(got) != 1 || got[0].Severity != "error" {
+		t.Fatalf("after 24 h: alerts = %+v, want an error", got)
+	}
+}
+
+func TestAlertsMailScopeMissingOnlyWhenOn(t *testing.T) {
+	t.Parallel()
+	mail := func(on bool, available *bool) *service.Health {
+		h := serving(cal(nil))
+		h.AnswersOn, h.MailAvailable = on, available
+		return h
+	}
+	want := []ctl.Alert{{Account: "acc", Code: "mail-scope-missing", Severity: "error",
+		Message: "Proton no longer lets pcb send email for this account: answers from your calendar apps are not sent",
+		Fix:     "run pcb login; if it stays, run pcb account answers off"}}
+	if got := answerAlerts(mail(true, ptr(false))); !slices.Equal(got, want) {
+		t.Fatalf("on, mail denied: alerts = %+v, want %+v", got, want)
+	}
+	for name, h := range map[string]*service.Health{
+		"off, mail denied":  mail(false, ptr(false)),
+		"on, mail allowed":  mail(true, ptr(true)),
+		"on, mail unknown":  mail(true, nil),
+		"off, mail unknown": mail(false, nil),
+	} {
+		if got := answerAlerts(h); len(got) != 0 {
+			t.Errorf("%s: alerts = %+v, want none", name, got)
+		}
+	}
+}
+
+func TestAlertsClearWhenNoPending(t *testing.T) {
+	t.Parallel()
+	if got := answerAlerts(answering()); len(got) != 0 {
+		t.Fatalf("no pending answer: alerts = %+v", got)
+	}
+	// One alert per pending answer, and an answer of another stage is no
+	// alert of the first's.
+	got := answerAlerts(answering(
+		service.PendingAnswer{Title: "A", Stage: service.StageOutcomeUnknown, Since: now},
+		service.PendingAnswer{Title: "B", Stage: service.StageNotRecorded, Since: now},
+		service.PendingAnswer{Title: "C", Stage: "other", Since: now}))
+	if len(got) != 2 {
+		t.Fatalf("alerts = %+v, want one per known stage", got)
+	}
+}
+
+// Titles and addresses are written by other people: the alert shows them on
+// one line, with no control or direction-changing character, and cut.
+func TestAlertsAnswerTitleIsCleaned(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, title, want string }{
+		{"newline", "Kick\noff\r\nnow", "Kick off now"},
+		{"controls", "Kick\x00off\x1b[31m\x7f\u0085", "Kickoff[31m"},
+		{"direction marks", "Kick\u202eoff\u2066\u200f", "Kickoff"},
+		{"line separator", "Kick\u2028off", "Kick off"},
+		{"empty", "", "(no title)"},
+		{"blank", " \n\t", "(no title)"},
+		{"80 runes stay", strings.Repeat("é", 80), strings.Repeat("é", 80)},
+		{"81 runes are cut", strings.Repeat("é", 81), strings.Repeat("é", 80) + "…"},
+	} {
+		got := answerAlerts(answering(service.PendingAnswer{Title: tc.title, Stage: service.StageOutcomeUnknown, Since: now}))
+		if len(got) != 1 {
+			t.Fatalf("%s: alerts = %+v", tc.name, got)
+		}
+		if want := `pcb is checking whether your reply to "` + tc.want + `" left: Proton did not say (Proton Mail's Sent folder shows it if it did)`; got[0].Message != want {
+			t.Errorf("%s: message = %q, want %q", tc.name, got[0].Message, want)
+		}
 	}
 }

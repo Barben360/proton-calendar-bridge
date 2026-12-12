@@ -6,13 +6,15 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
 // Pin is a row's key packets as the cache first stored them (ruling
 // M4-R30), or as pcb sent them for a row it created (M4-R36): Proton never
 // changes a row's key packets (research B.5), so a refreshed row whose
-// packets differ from its pin is not trusted for a write. "" stands for a
+// packets differ from its pin is not trusted for a write. Only pcb's own
+// upgrade of an invitation moves a pin (RepinRow). "" stands for a
 // packet the row lacks. A pin outlives its row and its calendar, and dies
 // only with the epoch (M4-R35): Proton never reuses an event ID.
 type Pin struct {
@@ -100,6 +102,34 @@ func (c *Cache) PinRows(ctx context.Context, calID string, pins map[string]Pin) 
 			}
 		}
 		return nil
+	}))
+}
+
+// RepinRow moves row id's pin from the packets from to the packets to: the
+// one change of a pin, for a row whose packets pcb itself replaced (its own
+// upgrade of an invitation). A pin that is not from stays: the row was
+// already served under other packets than the first seen, and pcb's change
+// does not vouch for them. A row without a pin gets to.
+func (c *Cache) RepinRow(ctx context.Context, calID, id string, from, to Pin) error {
+	return c.classify(c.tx(ctx, func(tx *sql.Tx) error {
+		w, err := c.begin(ctx, tx, calID)
+		if err != nil {
+			return err
+		}
+		var p Pin
+		err = tx.QueryRowContext(ctx, `SELECT shared, calendar, address FROM pins WHERE calendar_id = ? AND id = ?`, calID, id).
+			Scan(&p.Shared, &p.Calendar, &p.Address)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return w.pinAs(id, to)
+		case err != nil:
+			return err
+		case !p.Same(from):
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE pins SET shared = ?, calendar = ?, address = ? WHERE calendar_id = ? AND id = ?`,
+			to.Shared, to.Calendar, to.Address, calID, id)
+		return err
 	}))
 }
 

@@ -88,6 +88,7 @@ func Checks(env func(string) string, host install.Host, keyring service.Keyring,
 		}
 		for _, c := range []Check{
 			FileModeCheck{Label: "sealed secrets", Path: filepath.Join(acct.Dir, "secrets.sealed"), Want: 0o600},
+			FileModeCheck{Label: "sealed answers", Path: filepath.Join(acct.Dir, "answers.sealed"), Want: 0o600},
 			SecretsCheck{StateDir: acct.Dir, KeyFile: cfg.Secrets.KeyFile, Sealer: sealer},
 			CacheCheck{StateDir: acct.Dir},
 			ClientsCheck{StateDir: acct.Dir},

@@ -359,7 +359,7 @@ func TestWizardCancelKeepsAnExistingAccount(t *testing.T) {
 	l := newLab(t)
 	b := l.start(t)
 	id := l.login(t, b)
-	if err := ui.NewActions(b).SignOut(t.Context(), id); err != nil {
+	if _, err := ui.NewActions(b).SignOut(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	l.f.SetTwoFA(l.f.Username, true)

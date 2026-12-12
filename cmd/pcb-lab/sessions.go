@@ -17,11 +17,19 @@ import (
 // dir: the live probes run only on a run root's session (scripts/live/run.sh
 // passes --state-dir @LAB@), never on ~/.local/state/pcb-lab by accident.
 func explicitDir(cmd *cobra.Command) error {
-	if d, _ := cmd.Flags().GetString("state-dir"); d == "" {
-		return cli.UsageError(errors.New("--state-dir is required (the run root's lab dir, @LAB@ under scripts/live/run.sh)"))
+	if err := stateDirGiven(cmd); err != nil {
+		return err
 	}
 	if d, _ := cmd.Flags().GetString("record-dir"); d != "" {
 		return cli.UsageError(errors.New("--record-dir is not supported here: this probe records nothing"))
+	}
+	return nil
+}
+
+// stateDirGiven is explicitDir's first half, for probes that take --record-dir.
+func stateDirGiven(cmd *cobra.Command) error {
+	if d, _ := cmd.Flags().GetString("state-dir"); d == "" {
+		return cli.UsageError(errors.New("--state-dir is required (the run root's lab dir, @LAB@ under scripts/live/run.sh)"))
 	}
 	return nil
 }
