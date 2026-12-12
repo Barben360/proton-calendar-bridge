@@ -1055,7 +1055,10 @@ const (
 	dropUninvited = "the account is no longer invited"
 	dropChanged   = "the organizer changed the event"
 	dropElsewhere = "the invitation was answered elsewhere"
-	dropKeyless   = "pcb cannot send from the invited address: its key is not unlocked"
+	// dropOtherShown is dropElsewhere's words when Proton only acknowledged
+	// pcb's status (dropEntry).
+	dropOtherShown = "the invitation shows another answer"
+	dropKeyless    = "pcb cannot send from the invited address: its key is not unlocked"
 )
 
 // calendarGone is dropGone for a calendar Proton no longer lists, else err:

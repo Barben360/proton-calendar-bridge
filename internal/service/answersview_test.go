@@ -271,7 +271,7 @@ func TestActivityText(t *testing.T) {
 		{"recorded, older", at(store.ActivityStatusRecorded, older), `Kickoff: the answer recorded in Proton`},
 		{"dropped", at(store.ActivityAnswerDropped, both(held(store.HeldNo), detail("the event has ended; the reply had left"))), `Kickoff: "accepted" dropped: the event has ended; the reply had left`},
 		{"dropped, status unknown", at(store.ActivityAnswerDropped, both(held(store.HeldUnknown), detail("the event has ended; the reply had left"))),
-			`Kickoff: "accepted" dropped, and pcb could not check that Proton holds it: the event has ended; the reply had left`},
+			`Kickoff: "accepted" dropped, and pcb could not tell whether Proton kept it: the event has ended; the reply had left`},
 		{"dropped, status recorded", at(store.ActivityAnswerDropped, both(held(store.HeldYes), detail("answering invitations was turned off; the reply had left"))),
 			`Kickoff: "accepted" recorded in Proton; anything still waiting was dropped: answering invitations was turned off; the reply had left`},
 		{"dropped, no email", at(store.ActivityAnswerDropped, both(noMail, held(store.HeldNo), detail("answering invitations was turned off; no reply was sent"))),
@@ -539,13 +539,16 @@ func TestAnswersViewDroppedAfterAnAcknowledgementOnly(t *testing.T) {
 		t.Errorf("waits %v, want nothing left", d)
 	}
 	v := a.view(t)
-	if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "accepted" dropped, and pcb could not check that Proton holds it: answering invitations was turned off; the reply had left` {
+	if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "accepted" dropped, and pcb could not tell whether Proton kept it: answering invitations was turned off; the reply had left` {
 		t.Fatalf("activity = %v", texts(v))
 	}
 }
 
 // The row shows another answer than pcb's when the answer is dropped: the
-// entry never says Proton holds pcb's.
+// entry never says Proton holds pcb's. When pcb's status was only
+// acknowledged, never read back, pcb cannot tell an answer given elsewhere
+// from one Proton did not keep: the entry says so, and does not claim the
+// invitation was answered elsewhere.
 func TestAnswersViewDroppedWhenAnotherAnswerWasGiven(t *testing.T) {
 	t.Parallel()
 	t.Run("pcb's status was only acknowledged", func(t *testing.T) {
@@ -559,7 +562,7 @@ func TestAnswersViewDroppedWhenAnotherAnswerWasGiven(t *testing.T) {
 		a.hook(nil, nil)
 		a.after(t, 30*time.Second)
 		v := a.view(t)
-		if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "declined" dropped: the invitation was answered elsewhere; the reply had left` {
+		if len(v.Activity) == 0 || v.Activity[0].Text != `Board review: "declined" dropped, and pcb could not tell whether Proton kept it: the invitation shows another answer; the reply had left` {
 			t.Fatalf("activity = %v", texts(v))
 		}
 	})
@@ -658,12 +661,12 @@ func TestAnswersViewDroppedWhenTheRowIsGoneOrChanged(t *testing.T) {
 		want   string
 	}{
 		{"gone", func(a *answerRig, id string) { a.f.DeleteEvent(a.cal, id) },
-			`Board review: "accepted" dropped, and pcb could not check that Proton holds it: the invitation is gone; the reply had left`},
+			`Board review: "accepted" dropped, and pcb could not tell whether Proton kept it: the invitation is gone; the reply had left`},
 		{"changed", func(a *answerRig, id string) {
 			e := invitation()
 			e.Card = strings.Replace(e.Card, "SEQUENCE:1", "SEQUENCE:2", 1)
 			a.f.UpdateEvent(a.cal, id, e)
-		}, `Board review: "accepted" dropped, and pcb could not check that Proton holds it: the organizer changed the event; the reply had left`},
+		}, `Board review: "accepted" dropped, and pcb could not tell whether Proton kept it: the organizer changed the event; the reply had left`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

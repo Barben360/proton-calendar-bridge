@@ -299,7 +299,7 @@ func ActivityText(e store.ActivityEntry) string {
 		case e.Held == store.HeldYes && e.Answer != "":
 			text = answer + " recorded in Proton; anything still waiting was dropped"
 		case e.Held == store.HeldUnknown && e.Answer != "":
-			text = answer + " dropped, and pcb could not check that Proton holds it"
+			text = answer + " dropped, and pcb could not tell whether Proton kept it"
 		}
 		if d := clean(e.Detail); d != "" {
 			text += ": " + d
