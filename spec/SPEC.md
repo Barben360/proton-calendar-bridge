@@ -1404,7 +1404,7 @@ writes (PUT, DELETE) since M4.
   | Step | What the try does |
   |---|---|
   | `prepared`, `upgraded` | the upgrade if the row still needs it, the email, the status |
-  | `drafted` | sends the recorded draft, after reading it back; a draft that cannot be read is kept for the next try |
+  | `drafted` | sends the recorded draft, after reading it back; a draft that cannot be read is kept for the next try; one that reads sent is sent, before its ICS's key is opened (a key that does not open never deletes what left) |
   | `sending` | never sends: reads the draft back. Sent, the status; still a draft, waits until 15 min after the send, then deletes it and ends the answer (`reply-not-sent`) |
   | `sent` | writes what the rows do not hold yet: status, exception rows, alarms (`status-recorded`) |
 

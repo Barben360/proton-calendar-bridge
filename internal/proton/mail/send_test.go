@@ -536,6 +536,36 @@ func TestSendExistingDraftGone(t *testing.T) {
 	}
 }
 
+// After a restart a message that reads sent is Sent before anything else
+// is looked at: an ICS key that does not open (here, no keyring) never
+// makes Send abandon, and delete, a message that left.
+func TestSendExistingSentMessageWithAnUnopenableKey(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	d := r.draft(t, clearAddr, m)
+	if err := mail.AttachICS(t.Context(), r.c, r.kr, &d, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, clearAddr, r.lookup(t, clearAddr), m); err != nil {
+		t.Fatal(err)
+	}
+	if _, st, err := mail.LoadDraft(t.Context(), r.c, nil, d.ID); err != nil || st != mail.StateSent {
+		t.Errorf("LoadDraft of a sent message without a keyring: %v, %v; want sent", st, err)
+	}
+	j := &journal{}
+	res := mail.Send(t.Context(), r.c, r.from, nil, clearAddr, r.lookup(t, clearAddr), m, d.ID, j, clock)
+	if res.Outcome != mail.OutcomeSent || res.DraftID != d.ID {
+		t.Fatalf("Send = %+v, want sent", res)
+	}
+	if n := len(r.tap.sent(http.MethodPut, "/mail/v4/messages/delete")); n != 0 || r.state(t, d.ID) != mail.StateSent {
+		t.Errorf("%d delete requests, the message reads %v; want none, still sent", n, r.state(t, d.ID))
+	}
+	if _, sending := j.recorded(); sending != 0 || len(r.f.SentMail()) != 1 {
+		t.Errorf("sending journalled %d times, %d emails; want 0 and the one", sending, len(r.f.SentMail()))
+	}
+}
+
 // After a restart a draft that cannot be read is left as it is, and nothing
 // is sent: a later Send may read it.
 func TestSendExistingDraftUnread(t *testing.T) {
