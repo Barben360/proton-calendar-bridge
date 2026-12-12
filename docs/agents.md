@@ -4,7 +4,7 @@ How to let an AI agent (Claude Code, or any client that speaks MCP and can send 
 
 ## What an agent gets
 
-`pcb` is an MCP server with twelve tools:
+`pcb` is an MCP server with thirteen tools:
 
 | Tool | Does |
 |---|---|
@@ -15,6 +15,7 @@ How to let an AI agent (Claude Code, or any client that speaks MCP and can send 
 | `event_get` | one event |
 | `events_search` | search events |
 | `invitations_list` | the invitations waiting for an answer, and those answered ([invitations](#invitations)) |
+| `invitation_respond` | answer an invitation: accept, maybe or decline ([invitations](#answering-an-invitation)) |
 | `event_create`, `event_update`, `event_delete` | edit |
 | `login`, `logout` | start a login, sign out |
 
@@ -30,7 +31,8 @@ That helps, but your controls are:
 
 - the grants below;
 - the ETags: an agent edits only what it just read, and only the fields it names (alarms, exceptions and anything else stay);
-- the delete confirmation, which also covers a change that removes future occurrences of a series.
+- the delete confirmation, which also covers a change that removes future occurrences of a series;
+- the confirmation of an answer to an invitation, and the account's answers switch, off by default.
 
 ## On this machine (stdio)
 
@@ -101,7 +103,23 @@ An invitation is an event someone else organizes with attendees: its `ORGANIZER`
 
 `invitations_list` takes `account` (one, by address or local ID; default every account the session sees), `from` and `to` (default: now to 90 days ahead; at most 366 days) and `unanswered_only`. It gives one entry per invitation, a series once, by its first occurrence in the range: `event_id` (the series', never an occurrence's), `etag`, `account`, `calendar_id`, `start`, `end`, `answer`, `unanswered`, and the `title` and `organizer` under `untrusted`. Unanswered ones come first, then by start. `start`, `end`, `answer` and `unanswered` (and the `unanswered_only` filter) describe that occurrence, which may be an override with an answer of its own. `note` says how many events of the range could not be read (a lower bound), and `unavailable` names an account that could not be read while others answered. It reads the calendar cache, never the mailbox.
 
-Invitations are alarms-only: `event_update` on one (including one you accepted in Proton's web app) answers `refused` with reason `pcb:invitation` unless it changes only `alarms`, which is written; `alarms` on one occurrence of a recurring invitation (`scope: occurrence`) is refused too when the organizer has not changed that occurrence, as it would add an exception to their event. When the organizer changes the meeting (moves it, edits it), Proton drops the alarms set on it, so they must be set again after each change (pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132). `event_delete` on an invitation is `refused` (`pcb:invitation`): decline it in Proton's web app. `event_get` still shows `read_only: false` on an invitation (that flag is the calendar's): the `invitation` field is what tells it apart.
+#### Answering an invitation
+
+`invitation_respond` takes `event_id` (the series', as `invitations_list` gives it), `answer` (`accepted`, `tentative` or `declined`) and an optional `comment` (at most 500 characters). It answers as your calendar app would (see [Thunderbird](thunderbird.md)): pcb emails the answer to the organizer, then records it in Proton. It needs the `respond` capability, and:
+
+- The account's answers switch must be on: off (the default), the call is `refused` with `answering invitations is off for this account: pcb account answers on` (reason `pcb:answers-off`). Only you can turn it on, with `pcb account answers on` or in `pcb-ui`.
+- An account whose MCP setting is read-only refuses it (`pcb:account-read-only`), as any change.
+- When your client supports form elicitation, you are asked first: `Answer "<title>" from <organizer> with <answer>? pcb emails your answer to the organizer from <address>.` The title and the organizer are someone else's text: shown on one line, without control or direction-changing characters, cut at 80 characters. Declining sends nothing. Your yes holds only for that call and that version of the event, as a delete's ([deletes](#deletes-and-sign-outs-ask-you)). A client that cannot ask is refused (`pcb:unconfirmed-respond`) unless the agent has `unconfirmed-respond`.
+- The email leaves from the address you were invited on (an alias included), not from your primary address unless that is the one invited. If you are invited on two of your addresses, the first one listed in the event answers. An invited address whose key pcb cannot unlock is refused (`pcb:invitation`, `pcb cannot send from the invited address: its key is not unlocked`).
+- `comment` goes in the email (its `COMMENT`) only; Proton's record of your answer carries none.
+- Alarms follow Proton's own rule: accepted or tentative sets the calendar's default alarms on the event, declined removes them. Answering again with the answer you already gave sends nothing and changes no alarm.
+- One occurrence cannot be answered alone (`pcb:invitation-occurrence`); the account's own event is refused (`pcb:invitation`, `the event is not an invitation`).
+
+The result's `reply` says what happened: `sent` (the email left and Proton holds your answer), `recorded-later` (the email left; pcb records the answer in the background, retrying, with an alert until it does), `not-recorded` (the email left, then the event changed, so pcb does not record it; `note` says why), `none` (it already was your answer). When it fails, the reason says why, as for a calendar app ([Thunderbird](thunderbird.md)): `pcb:reply-not-sent` (class `retry`: the email did not leave and nothing was recorded), `pcb:reply-outcome-unknown` (class `must-act`: pcb cannot tell yet whether the email left and keeps checking by itself; do not answer again, Proton Mail's Sent folder shows it), `pcb:too-many-answers` (class `retry`, with `retry_after_s`: 20 answers an hour per account at most) and `pcb:answer-in-flight` (class `retry`, with `retry_after_s`: an earlier answer is not finished). An instruction hidden in an invitation can make an agent call this tool: keep `unconfirmed-respond` for agents you would let answer unasked.
+
+#### Alarms and deletes on invitations
+
+Invitations are alarms-only: `event_update` on one (including one you accepted in Proton's web app) answers `refused` with reason `pcb:invitation` unless it changes only `alarms`, which is written; `alarms` on one occurrence of a recurring invitation (`scope: occurrence`) is refused too when the organizer has not changed that occurrence, as it would add an exception to their event. When the organizer changes the meeting (moves it, edits it), Proton drops the alarms set on it, so they must be set again after each change (pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132). `event_delete` on an invitation is `refused` (`pcb:invitation`): decline it instead (`invitation_respond`, or Proton's web app). `event_get` still shows `read_only: false` on an invitation (that flag is the calendar's): the `invitation` field is what tells it apart.
 
 ### Free and busy
 
@@ -116,8 +134,8 @@ Invitations are alarms-only: `event_update` on one (including one you accepted i
 | `write` (includes `read`) | + `event_create`, `event_update` (except a change that removes future occurrences of a series, which needs `delete`) |
 | `delete` (needs `write`) | + `event_delete`, and an `event_update` that removes future occurrences of a series ([deletes](#deletes-and-sign-outs-ask-you)) |
 | `unconfirmed-delete` (includes `delete`) | the same tools, and a delete, a sign-out or a series change that removes future occurrences goes through even when the client cannot ask you to confirm it ([deletes](#deletes-and-sign-outs-ask-you)) |
-| `respond` (includes `read`) | the capability of `invitation_respond` (answering an invitation; the tool itself comes with a later change) |
-| `unconfirmed-respond` (includes `respond`) | the same, without asking you first when the client cannot ask |
+| `respond` (includes `read`) | + `invitation_respond` ([answering an invitation](#answering-an-invitation)) |
+| `unconfirmed-respond` (includes `respond`) | the same tool, and an answer goes through even when the client cannot ask you to confirm it |
 | `login` (stdio only) | `login` |
 | `manage` (stdio only) | `logout` |
 | `--profile full` (default) | `freebusy`, `read`, `write`, `delete`, `respond`, `login`, `manage` (not the two `unconfirmed-*`) |
@@ -148,7 +166,7 @@ An agent gets what both allow:
 With both defaults an agent reads and edits. To keep agents to reads, set the account to Read-only (every agent) or add the agent with `--profile read-only` (that agent).
 
 - Off hides the account from every agent at once. Its sync keeps running while CalDAV is on.
-- Read-only refuses every change, from any profile or token: `event_create`, `event_update`, `event_delete` and `logout` answer `refused` (reason `pcb:account-read-only`), and `calendars_list`, `event_get` and `status` show the account as `read_only`.
+- Read-only refuses every change, from any profile or token: `event_create`, `event_update`, `event_delete`, `invitation_respond` and `logout` answer `refused` (reason `pcb:account-read-only`), and `calendars_list`, `event_get` and `status` show the account as `read_only`.
 
 ## From another machine (remote, with a token)
 

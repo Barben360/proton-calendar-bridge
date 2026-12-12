@@ -257,11 +257,25 @@ type WritePlan struct {
 
 // PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
 // in the calendar the write is for. Color is the row's, re-sent unchanged
-// (rowColor: null when the row has none).
+// (rowColor: null when the row has none). Defaults writes the calendar's
+// default alarms instead ("Notifications": null, events.PutPersonalDefaults),
+// Notifications ignored: Proton's rule on an accepted or tentative
+// invitation (design §6.5).
 type PersonalWrite struct {
 	EventID       string
 	Notifications events.NotificationList
 	Color         events.Optional[string]
+	Defaults      bool
+}
+
+// notifications is what p sends as Notifications: null for Defaults, else
+// the list ([] for none).
+func (p PersonalWrite) notifications() json.RawMessage {
+	if p.Defaults {
+		return json.RawMessage("null")
+	}
+	raw, _ := json.Marshal(p.Notifications) // ints and strings: never fails
+	return raw
 }
 
 // Notes of a plan besides ParseWrite's.

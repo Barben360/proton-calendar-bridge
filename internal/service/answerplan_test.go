@@ -810,3 +810,45 @@ func TestAnswerWriteForRefusals(t *testing.T) {
 		refusedFor(t, err, RefuseInvitation, "pcb cannot find the account among this invitation's attendees")
 	})
 }
+
+// An agent's answer leaves from the account's first address, in the order
+// of the master row's ATTENDEE lines, that pcb can send from (answerFrom):
+// the invited one, an alias included, never the primary by default.
+func TestAnswerFromChoosesTheInvitedAddress(t *testing.T) {
+	none := func(string) bool { return false }
+	for _, aliasFirst := range []bool{false, true} {
+		g := group(t, seed{id: "row-m", parts: twice(invitationParts(), aliasFirst), attendees: twoOn("att", 0, 2), foreign: allKinds})
+		want := meEmail
+		if aliasFirst {
+			want = aliasEmail
+		}
+		if got, err := answerFrom(g, ownTest, none); err != nil || got != want {
+			t.Errorf("alias first %v: from %q, %v; want %s", aliasFirst, got, err, want)
+		}
+		// The first line's address cannot be signed for: the next one answers.
+		keyless := func(email string) bool { return strings.EqualFold(email, want) }
+		other := map[string]string{meEmail: aliasEmail, aliasEmail: meEmail}[want]
+		if got, err := answerFrom(g, ownTest, keyless); err != nil || got != other {
+			t.Errorf("alias first %v, %s keyless: from %q, %v; want %s", aliasFirst, want, got, err, other)
+		}
+	}
+	t.Run("only a keyless address", func(t *testing.T) {
+		keyless := func(email string) bool { return strings.EqualFold(email, meEmail) }
+		_, err := answerFrom(group(t, externalInvitation()), ownTest, keyless)
+		refusedFor(t, err, RefuseInvitation, "pcb cannot send from the invited address: its key is not unlocked")
+	})
+	t.Run("no address of the account", func(t *testing.T) {
+		parts := invitationParts()
+		parts[ical.Attendees] = frag("UID:"+planUID, stamp, "ATTENDEE;CN=Other;X-PM-TOKEN=tokme:mailto:"+strangerEmail)
+		_, err := answerFrom(group(t, seed{id: "row-m", parts: parts, attendees: meStatus, foreign: allKinds}), ownTest, none)
+		refusedFor(t, err, RefuseInvitation, "pcb cannot find the account among this invitation's attendees")
+	})
+	t.Run("not an invitation", func(t *testing.T) {
+		_, err := answerFrom(group(t, seed{id: "row-m", parts: masterParts()}), ownTest, none)
+		refusedFor(t, err, RefuseInvitation, "the event is not an invitation")
+	})
+	t.Run("no master row", func(t *testing.T) {
+		_, err := answerFrom(group(t, seriesInvitation(0, map[int]int{22: 0})[1:]...), ownTest, none)
+		refusedFor(t, err, RefuseInvitationOccurrence, "answering one occurrence is not supported yet: answer the whole series")
+	})
+}

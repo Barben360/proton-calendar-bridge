@@ -14,7 +14,9 @@ import (
 // is the research's (2026-12-08, Proton's web app read, never copied); E20
 // step 10 measures it live.
 type personalBody struct {
-	Notifications NotificationList
+	// Notifications is the row's alarms ([] for none), or null for the
+	// calendar's defaults (PutPersonalDefaults).
+	Notifications Optional[NotificationList]
 	// Color is the member's colour of the row, sent as the caller gives
 	// it (null when absent). Whether Proton reads null as "keep the row's"
 	// or as "no colour" is not measured, so a caller re-sends the row's.
@@ -32,11 +34,22 @@ type personalBody struct {
 // answer, an *api.Error for a refusal, a plain error (api.ErrNotSent) when
 // nothing left.
 func PutPersonal(ctx context.Context, c *api.Client, calID, eventID string, n NotificationList, color Optional[string]) error {
+	return putPersonal(ctx, c, calID, eventID, personalBody{Notifications: Value(n), Color: color})
+}
+
+// PutPersonalDefaults is PutPersonal with "Notifications": null: the row
+// takes the calendar's default alarms, Proton's rule when an invitation is
+// accepted or answered maybe (design §6.5).
+func PutPersonalDefaults(ctx context.Context, c *api.Client, calID, eventID string, color Optional[string]) error {
+	return putPersonal(ctx, c, calID, eventID, personalBody{Notifications: Null[NotificationList](), Color: color})
+}
+
+func putPersonal(ctx context.Context, c *api.Client, calID, eventID string, body personalBody) error {
 	if calID == "" || eventID == "" {
 		return errors.New("writing an event's alarms: empty calendar or event ID")
 	}
 	path := "/calendar/v1/" + url.PathEscape(calID) + "/events/" + url.PathEscape(eventID) + "/personal"
-	if err := c.PutOnce(ctx, path, personalBody{Notifications: n, Color: color}, nil); err != nil {
+	if err := c.PutOnce(ctx, path, body, nil); err != nil {
 		if api.MayHaveApplied(err) {
 			return fmt.Errorf("%w: %w", ErrAmbiguous, err)
 		}

@@ -1603,3 +1603,277 @@ func TestAnswerRefusalCarriesItsStatus(t *testing.T) {
 		t.Fatalf("error %v (%+v), want %s", err, wr, service.RefuseTooManyAnswers)
 	}
 }
+
+// ---- an agent's answer (Agenda.RespondInvitation, design §6.5) ----
+
+func (a *answerRig) ref() service.EventRef { return service.EventRef{CalendarID: a.cal, UID: invUID} }
+
+func (a *answerRig) respond(t *testing.T, answer service.InvitationAnswer, comment string) (service.RespondResult, error) {
+	t.Helper()
+	return a.svc.RespondInvitation(t.Context(), a.ref(), answer, comment)
+}
+
+// respondRefused asserts err is the refusal code, with reason when not "".
+func respondRefused(t *testing.T, err error, code, reason string) {
+	t.Helper()
+	var wr *service.WriteRefusal
+	if !errors.As(err, &wr) || wr.Code != code || (reason != "" && wr.Reason != reason) {
+		t.Fatalf("error %v (%+v), want %s %q", err, wr, code, reason)
+	}
+}
+
+// An agent's accept: the preview names what the person is asked about and
+// writes nothing; then one REPLY leaves from the invited address, the
+// account's status is accepted, and the master row's alarms go back to the
+// calendar's defaults, in that order.
+func TestRespondSendsAndRecords(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	p, err := a.svc.PreviewRespond(t.Context(), a.ref(), service.AnswerAccepted)
+	if err != nil || p.From != answerMe || p.Organizer != answerBoss || p.Title != "Board review" || p.ETag != a.object(t, invUID).ETag {
+		t.Fatalf("preview = %+v, %v; want the invited address, the organizer, the title and the ETag", p, err)
+	}
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+		t.Fatalf("the preview wrote %v", o)
+	}
+	res, err := a.respond(t, service.AnswerAccepted, "")
+	if err != nil || res != (service.RespondResult{Reply: "sent", Answer: "accepted"}) {
+		t.Fatalf("respond = %+v, %v; want sent and accepted", res, err)
+	}
+	sent := a.f.SentMail()
+	if len(sent) != 1 || sent[0].From != answerMe || !slices.Equal(sent[0].To, []string{answerBoss}) {
+		t.Fatalf("sent %+v, want one reply from the account to the organizer", sent)
+	}
+	contains(t, "the reply", []byte(sent[0].ICS), "METHOD:REPLY\r\n", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:"+answerMe+"\r\n")
+	lacks(t, "the reply", []byte(sent[0].ICS), "COMMENT")
+	if calls := a.f.AttendeeCalls(); len(calls) != 1 || calls[0].EventID != id || calls[0].Status != events.StatusAccepted {
+		t.Errorf("attendee calls %+v, want the account's accepted", calls)
+	}
+	if o := a.order(); !slices.Equal(o, []string{"send", "attendees", "personal"}) {
+		t.Errorf("writes in order %v, want the reply, the status, the alarms", o)
+	}
+	contains(t, "the next GET", a.get(t), "PARTSTAT=ACCEPTED:mailto:"+answerMe)
+	a.wantLog(t, "", store.ActivityReplySent)
+
+	// The same answer again sends nothing and touches no alarm.
+	res, err = a.respond(t, service.AnswerAccepted, "")
+	if err != nil || res.Reply != "none" {
+		t.Errorf("the same answer again = %+v, %v; want reply none", res, err)
+	}
+	if len(a.f.SentMail()) != 1 || len(a.f.PersonalCalls()) != 1 || len(a.f.AttendeeCalls()) != 1 {
+		t.Errorf("%d emails, %d personal and %d attendee calls after the same answer, want 1 each",
+			len(a.f.SentMail()), len(a.f.PersonalCalls()), len(a.f.AttendeeCalls()))
+	}
+}
+
+// Proton's rule on the master row: the calendar's default alarms (null) on
+// accepted or tentative, none ([]) on declined, the row's colour re-sent.
+// An alarms write that fails keeps null in the intent, and the later try
+// writes null again.
+func TestRespondAlarmsRule(t *testing.T) {
+	t.Parallel()
+	for answer, want := range map[service.InvitationAnswer]string{
+		service.AnswerAccepted: "null", service.AnswerTentative: "null", service.AnswerDeclined: "[]",
+	} {
+		t.Run(string(answer), func(t *testing.T) {
+			t.Parallel()
+			var id string
+			a := newAnswerRig(t, seedInvitation(&id))
+			if _, err := a.respond(t, answer, ""); err != nil {
+				t.Fatal(err)
+			}
+			c := a.f.PersonalCalls()
+			if len(c) != 1 || c[0].EventID != id || string(c[0].Body["Notifications"]) != want || string(c[0].Body["Color"]) != `"`+green+`"` {
+				t.Fatalf("personal calls %+v, want the master's Notifications %s with its colour", c, want)
+			}
+			if answer == service.AnswerDeclined {
+				lacks(t, "the next GET", a.get(t), "BEGIN:VALARM")
+			}
+		})
+	}
+
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/personal") {
+			return protonSays(req, http.StatusServiceUnavailable, 0), nil
+		}
+		return nil, nil
+	})
+	res, err := a.respond(t, service.AnswerAccepted, "")
+	if err != nil || res.Reply != "recorded-later" {
+		t.Fatalf("respond = %+v, %v; want recorded-later", res, err)
+	}
+	in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending)
+	if len(in.Alarms) != 1 || in.Alarms[0].EventID != id || string(in.Alarms[0].Notifications) != "null" {
+		t.Fatalf("intent alarms %+v, want the master's null", in.Alarms)
+	}
+	a.untilIdle(t, 30*time.Second)
+	a.hook(nil, nil)
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("the worker waits %v more, want nothing left", d)
+	}
+	// The first write never reached the fake (the hook answered it).
+	c := a.f.PersonalCalls()
+	if len(c) != 1 || string(c[0].Body["Notifications"]) != "null" {
+		t.Errorf("personal calls %+v, want the later try to write null", c)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+	if n := len(a.f.SentMail()); n != 1 {
+		t.Errorf("%d emails, want 1", n)
+	}
+}
+
+// The comment goes in the REPLY's COMMENT only: the attendees PUT carries
+// Status and UpdateTime alone.
+func TestRespondCommentInReply(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	var bodies []string
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/attendees/") {
+			b, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			req.Body = io.NopCloser(bytes.NewReader(b))
+			bodies = append(bodies, string(b))
+		}
+		return nil, nil
+	})
+	if _, err := a.respond(t, service.AnswerTentative, "Running late, see you there"); err != nil {
+		t.Fatal(err)
+	}
+	sent := a.f.SentMail()
+	if len(sent) != 1 {
+		t.Fatalf("sent %+v, want one reply", sent)
+	}
+	contains(t, "the reply", []byte(sent[0].ICS), "COMMENT:Running late\\, see you there\r\n")
+	if len(bodies) != 1 || strings.Contains(bodies[0], "Comment") || !strings.Contains(bodies[0], `"Status":`+strconv.Itoa(events.StatusTentative)+",") {
+		t.Errorf("attendee bodies %q, want one with the status and no Comment", bodies)
+	}
+}
+
+// The account's own event is no invitation: refused before any call.
+func TestRespondNotInvitationRefused(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+		f.AddEvent(cal, protontest.Event{UID: invUID, Start: base, End: base + 3600, Color: green, Card: card(invUID, "Mine", base)})
+	})
+	_, err := a.svc.PreviewRespond(t.Context(), a.ref(), service.AnswerAccepted)
+	respondRefused(t, err, service.RefuseInvitation, "the event is not an invitation")
+	_, err = a.respond(t, service.AnswerAccepted, "")
+	respondRefused(t, err, service.RefuseInvitation, "the event is not an invitation")
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+		t.Errorf("writes %v, want none", o)
+	}
+}
+
+// One occurrence cannot be answered: refused before any call.
+func TestRespondOccurrenceRefused(t *testing.T) {
+	t.Parallel()
+	var master, exception string
+	a := newAnswerRig(t, series(&master, &exception))
+	ref := a.ref()
+	ref.RecurrenceID = &service.EventTime{At: time.Unix(base+7*day, 0).UTC()}
+	_, err := a.svc.PreviewRespond(t.Context(), ref, service.AnswerAccepted)
+	respondRefused(t, err, service.RefuseInvitationOccurrence, "")
+	_, err = a.svc.RespondInvitation(t.Context(), ref, service.AnswerAccepted, "")
+	respondRefused(t, err, service.RefuseInvitationOccurrence, "")
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+		t.Errorf("writes %v, want none", o)
+	}
+}
+
+// The account invited on an alias answers from the alias, never from its
+// primary address. An invited address pcb cannot sign for is refused.
+func TestRespondFromTheInvitedAddress(t *testing.T) {
+	t.Parallel()
+	const alias = "alias@proton.local"
+	a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, alias)
+		e := invitation()
+		e.Card = strings.ReplaceAll(e.Card, answerMe, alias)
+		f.AddEvent(cal, e)
+	})
+	if p, err := a.svc.PreviewRespond(t.Context(), a.ref(), service.AnswerDeclined); err != nil || p.From != alias {
+		t.Fatalf("preview = %+v, %v; want from %s", p, err, alias)
+	}
+	if _, err := a.respond(t, service.AnswerDeclined, ""); err != nil {
+		t.Fatal(err)
+	}
+	if sent := a.f.SentMail(); len(sent) != 1 || sent[0].From != alias {
+		t.Fatalf("sent %+v, want one reply from %s", sent, alias)
+	}
+
+	const locked = "locked@proton.local"
+	k := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+		f.AddKeylessAddress(f.Username, locked)
+		e := invitation()
+		e.Card = strings.ReplaceAll(e.Card, answerMe, locked)
+		f.AddEvent(cal, e)
+	})
+	_, err := k.respond(t, service.AnswerAccepted, "")
+	respondRefused(t, err, service.RefuseInvitation, "pcb cannot send from the invited address: its key is not unlocked")
+	if o := k.order(); len(o) != 0 || len(k.f.SentMail()) != 0 {
+		t.Errorf("writes %v, want none", o)
+	}
+}
+
+// The answers switch off: refused, nothing sent.
+func TestRespondSwitchOffRefused(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	if err := store.UpdateState(a.dirs.State, func(s *store.State) error { s.Answers = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.respond(t, service.AnswerAccepted, "")
+	if err == nil || !strings.Contains(err.Error(), "answering invitations is off for this account") {
+		t.Fatalf("respond with the switch off = %v", err)
+	}
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+		t.Errorf("writes %v, want none", o)
+	}
+}
+
+// The answer's failures are the CalDAV path's: a send Proton refuses, a
+// send that stalls and cannot be read back, the 21st reply of the hour.
+func TestRespondErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		setup  func(a *answerRig)
+		code   string
+		status int
+		wait   time.Duration
+	}{
+		{"refused send", func(a *answerRig) {
+			a.hook(func(req *http.Request, _ func() (*http.Response, error)) (*http.Response, error) {
+				return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+			}, nil)
+		}, service.RefuseReplyNotSent, http.StatusBadGateway, 0},
+		{"stalled send", func(a *answerRig) {
+			a.hook(func(*http.Request, func() (*http.Response, error)) (*http.Response, error) { return nil, errReset },
+				func(req *http.Request) (*http.Response, error) {
+					if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/mail/v4/messages/") {
+						return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+					}
+					return nil, nil
+				})
+		}, service.RefuseReplyOutcomeUnknown, http.StatusGatewayTimeout, 0},
+		{"21st answer", func(a *answerRig) { a.svc.AnswersSent(20, a.clk.Now()) }, service.RefuseTooManyAnswers, http.StatusTooManyRequests, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, seedInvitation(nil))
+			tc.setup(a)
+			_, err := a.respond(t, service.AnswerAccepted, "")
+			var wr *service.WriteRefusal
+			if !errors.As(err, &wr) || wr.Code != tc.code || wr.Status != tc.status || wr.RetryAfter != tc.wait {
+				t.Fatalf("error %v (%+v), want %s %d after %v", err, wr, tc.code, tc.status, tc.wait)
+			}
+			a.wantNothingRecorded(t)
+		})
+	}
+}

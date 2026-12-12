@@ -18,6 +18,8 @@ import (
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
@@ -277,6 +279,18 @@ type Agenda interface {
 	// ref.RecurrenceID names (scope occurrence: an EXDATE), if its ETag is
 	// still etag.
 	DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope) error
+	// PreviewRespond plans the account's answer to the invitation ref names
+	// (its series: an occurrence is RefuseInvitationOccurrence) as
+	// RespondInvitation would, and sends nothing: what the person is asked
+	// to confirm. Its refusals are RespondInvitation's.
+	PreviewRespond(ctx context.Context, ref EventRef, answer InvitationAnswer) (RespondPreview, error)
+	// RespondInvitation answers the invitation ref names, as a calendar
+	// app's answer does (design §6.3): the REPLY, with comment as its
+	// COMMENT, then the account's status and the master row's alarms by
+	// Proton's rule. An answer that fails is a *WriteRefusal of the
+	// answers' (RefuseReplyNotSent, RefuseReplyOutcomeUnknown,
+	// RefuseTooManyAnswers, RefuseAnswerInFlight).
+	RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, comment string) (RespondResult, error)
 }
 
 var _ Agenda = (*Local)(nil)
@@ -1028,4 +1042,165 @@ func newEventUID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// InvitationAnswer is an answer to an invitation: AnswerAccepted,
+// AnswerTentative or AnswerDeclined.
+type InvitationAnswer = mail.Answer
+
+// RespondPreview is an answer to an invitation as planned, before anything
+// is sent: the address its email leaves from, the organizer it goes to, the
+// event's title (a third party's text) and the ETag of the object it was
+// planned on.
+type RespondPreview struct {
+	From, Organizer, Title, ETag string
+}
+
+// RespondResult is how an answer went. Reply is one of the Reply values;
+// Note says why an answer is not recorded (ReplyNotRecorded).
+type RespondResult struct {
+	Reply  string `json:"reply"`
+	Answer string `json:"answer"`
+	Note   string `json:"note,omitempty"`
+}
+
+// The values of RespondResult.Reply.
+const (
+	// ReplySent: the email left and Proton holds the answer.
+	ReplySent = "sent"
+	// ReplyRecordedLater: the email left; the status or the alarms are
+	// written in the background (design §6.4).
+	ReplyRecordedLater = "recorded-later"
+	// ReplyNotRecorded: the email left, then the event changed (the
+	// organizer changed it, it is gone, it was answered elsewhere): pcb gave
+	// the answer up and does not record it.
+	ReplyNotRecorded = "not-recorded"
+	// ReplyNone: the account's answer was already this one; nothing was
+	// sent or written.
+	ReplyNone = "none"
+)
+
+// PreviewRespond implements Agenda.
+func (l *Local) PreviewRespond(ctx context.Context, ref EventRef, answer InvitationAnswer) (RespondPreview, error) {
+	w, a, etag, err := l.respondPlan(ctx, ref, answer)
+	if err != nil {
+		return RespondPreview{}, err
+	}
+	w.unlock()
+	return RespondPreview{From: a.From, Organizer: a.Organizer, Title: a.Title, ETag: etag}, nil
+}
+
+// RespondInvitation implements Agenda: the answer is planned from the
+// cached rows (respondPlan), on the version the person was asked about
+// (AnswerWrite.Seen: one the organizer changed since at Proton is
+// ErrPreconditionFailed), and runs as a CalDAV answer does (Local.answer).
+// Its alarms follow Proton's rule (answerAlarms), unless the account's
+// answer is already this one: then nothing is written.
+func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, comment string) (RespondResult, error) {
+	switch on, err := l.answersSwitch(); {
+	case err != nil:
+		return RespondResult{}, err
+	case !on:
+		return RespondResult{}, answersOff()
+	}
+	pre, cancel := l.preSendContext(ctx)
+	defer cancel()
+	w, a, _, err := l.respondPlan(pre, ref, answer)
+	if err != nil {
+		return RespondResult{}, l.unsent(ctx, pre, ref.CalendarID, err)
+	}
+	a.Seen = true
+	var personal []PersonalWrite
+	if a.Previous != answer.Status() {
+		personal = []PersonalWrite{answerAlarms(a)}
+	}
+	// As a PUT's answer (executeAnswer): alarms saved while it waits for its
+	// turn replace these.
+	alarms := l.holdAlarms(ref.CalendarID, ref.UID, personal)
+	defer l.releaseAlarms(alarms)
+	w.unlock()
+	out, err := l.answer(ctx, ref.CalendarID, ref.UID, a, alarms, comment)
+	if err != nil {
+		return RespondResult{}, err
+	}
+	res := RespondResult{Reply: ReplyRecordedLater, Answer: string(answer)}
+	switch {
+	case out.Reply == replyNone:
+		res.Reply = ReplyNone
+	case out.Recorded:
+		res.Reply = ReplySent
+	case out.Dropped != "":
+		res.Reply, res.Note = ReplyNotRecorded, "the reply was sent, but pcb does not record the answer: "+out.Dropped
+	}
+	return res, nil
+}
+
+// respondPlan is the AnswerWrite of an agent's answer to the invitation ref
+// names, built from the cached rows (answerFrom picks the address, then
+// answerWriteFor), and the object's ETag. On success the calendar's lock is
+// held: the caller unlocks w. ref names the series: an occurrence is
+// RefuseInvitationOccurrence, before anything is read.
+func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer InvitationAnswer) (*write, AnswerWrite, string, error) {
+	if err := checkRef(ref); err != nil {
+		return nil, AnswerWrite{}, "", err
+	}
+	switch {
+	case ref.RecurrenceID != nil:
+		return nil, AnswerWrite{}, "", refusal(refused(RefuseInvitationOccurrence, reasonOccurrence))
+	case answer.PartStat() == "":
+		return nil, AnswerWrite{}, "", usage("an invitation is answered accepted, tentative or declined", "give one of the three")
+	case l.closed.Load():
+		return nil, AnswerWrite{}, "", errClosed()
+	}
+	if err := l.waitingErr(); err != nil {
+		return nil, AnswerWrite{}, "", err
+	}
+	w, err := l.beginWrite(ctx, ref.CalendarID)
+	if err != nil {
+		return nil, AnswerWrite{}, "", err
+	}
+	st, err := l.read(ctx, w, ref.UID, "")
+	if err == nil && !st.live {
+		err = noSuchObject()
+	}
+	var etag string
+	if err == nil {
+		etag, err = l.etagNow(w, st.group)
+	}
+	if err != nil {
+		w.unlock()
+		return nil, AnswerWrite{}, "", err
+	}
+	own, keyless := l.ownAddresses(), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
+	var a AnswerWrite
+	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
+		g := OpenGroup(st.group, k)
+		from, err := answerFrom(g, own, keyless)
+		if err == nil {
+			a, err = answerWriteFor(g, answer, from, own)
+		}
+		if err != nil {
+			return planError(err)
+		}
+		return nil
+	})
+	if err != nil {
+		w.unlock()
+		return nil, AnswerWrite{}, "", err
+	}
+	return w, a, etag, nil
+}
+
+// answerAlarms is Proton's rule for the alarms of an answered invitation's
+// master row (design §6.5): the calendar's defaults on accepted or
+// tentative, none on declined. The row's colour is read from it when the
+// alarms are written (recoloured).
+func answerAlarms(a AnswerWrite) PersonalWrite {
+	return PersonalWrite{EventID: a.MasterID, Defaults: a.Answer != mail.AnswerDeclined}
+}
+
+// answersOff refuses an agent's answer while the account's answers switch
+// is off.
+func answersOff() error {
+	return usage("answering invitations is off for this account", "pcb account answers on")
 }

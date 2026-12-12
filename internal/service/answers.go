@@ -491,13 +491,13 @@ func newIntent(calID, uid string, a AnswerWrite, personal []PersonalWrite, comme
 	return in
 }
 
-// intentAlarms is personal as an intent keeps it; a row's colour is read
-// from the row when the alarms are written.
+// intentAlarms is personal as an intent keeps it: the list, or null for the
+// calendar's defaults (PersonalWrite.Defaults); a row's colour is read from
+// the row when the alarms are written.
 func intentAlarms(personal []PersonalWrite) []store.IntentAlarm {
 	var out []store.IntentAlarm
 	for _, p := range personal {
-		raw, _ := json.Marshal(p.Notifications) // ints and strings: never fails
-		out = append(out, store.IntentAlarm{EventID: p.EventID, Notifications: raw})
+		out = append(out, store.IntentAlarm{EventID: p.EventID, Notifications: p.notifications()})
 	}
 	return out
 }
@@ -1030,8 +1030,8 @@ func alarmsToWrite(in store.AnswerIntent, g cache.Group) ([]PersonalWrite, error
 		if row.ID == "" {
 			continue
 		}
-		p := PersonalWrite{EventID: a.EventID}
-		if err := json.Unmarshal(a.Notifications, &p.Notifications); err != nil {
+		p := PersonalWrite{EventID: a.EventID, Defaults: string(bytes.TrimSpace(a.Notifications)) == "null"}
+		if !p.Defaults && json.Unmarshal(a.Notifications, &p.Notifications) != nil {
 			return nil, errors.New("an unfinished answer's alarms cannot be read")
 		}
 		if !personalHeld([]PersonalWrite{p}, []events.Row{{ID: row.ID, Raw: row.Raw}}) {

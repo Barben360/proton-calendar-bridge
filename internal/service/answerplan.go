@@ -24,6 +24,9 @@ const (
 	reasonNoOrganizer = "pcb cannot find this invitation's organizer"
 	reasonNotInvited  = "only an invitation from someone else can be answered"
 	reasonOccurrence  = "answering one occurrence is not supported yet: answer the whole series"
+	// reasonNotInvitation refuses an agent's answer to an event that is no
+	// invitation (answerFrom).
+	reasonNotInvitation = "the event is not an invitation"
 )
 
 // AnswerWrite is the account's answer to an invitation (design §6.3), as
@@ -428,4 +431,43 @@ func answerEnds(master *row, exceptions map[int64]*row) time.Time {
 		}
 	}
 	return last
+}
+
+// answerFrom is the address an agent's answer to g, opened (OpenGroup),
+// leaves from (design §6.5): of the account's addresses the master row
+// invites, in the order of its ATTENDEE lines (accountsOn), the first that
+// holds an attendee of the row and that pcb can send from (own, and not
+// keyless). An agent names no address, so the invited one answers, an alias
+// included, never the primary by default; of two invited addresses, the
+// first line's.
+//
+// Refused: an event that is not an invitation (RefuseInvitation), a series
+// without its master row (RefuseInvitationOccurrence), an invitation whose
+// addresses of the account are all keyless (RefuseInvitation, as a CalDAV
+// answer from one is), or that invites none of them.
+func answerFrom(g Group, own, keyless func(string) bool) (string, error) {
+	rows, inv, err := checkGroup(g, own)
+	switch {
+	case err != nil:
+		return "", err
+	case !inv:
+		return "", refused(RefuseInvitation, reasonNotInvitation)
+	}
+	master, _ := splitRows(rows)
+	if master == nil {
+		return "", refused(RefuseInvitationOccurrence, reasonOccurrence)
+	}
+	list, err := accountsOn(master, func(email string) bool { return own(email) || keyless(email) })
+	if err != nil {
+		return "", err
+	}
+	for _, acc := range list {
+		if acc.att != nil && own(acc.email) && !keyless(acc.email) {
+			return acc.email, nil
+		}
+	}
+	if slices.ContainsFunc(list, func(acc account) bool { return keyless(acc.email) }) {
+		return "", refused(RefuseInvitation, reasonKeyless)
+	}
+	return "", refused(RefuseInvitation, reasonNoAccount)
 }
