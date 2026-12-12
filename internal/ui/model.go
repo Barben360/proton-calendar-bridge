@@ -103,7 +103,8 @@ type AccountView struct {
 	// MailAvailable is whether Proton lets pcb send email for the account,
 	// as the last pass read it; nil when not known yet.
 	MailAvailable *bool
-	// AnswersFrom is the address the replies leave from (the account's).
+	// AnswersFrom is the account's address: the one replies usually leave
+	// from (each leaves from the address invited, an alias included).
 	AnswersFrom string
 	// Activity is the answers' activity, newest first, each with its text
 	// cleaned (service.ActivityView.Text). nil: the log was not read (it

@@ -101,7 +101,9 @@ func (f *fixture) hasLine(text string) bool { return slices.Contains(f.texts(), 
 
 // The row's switch, its enabled flag and its sub-line, in each state.
 func TestAnswersRowStates(t *testing.T) {
-	const sent = "Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from alice@example.org."
+	// The reply leaves from the address invited, an alias included: the
+	// account's is only the usual one.
+	const sent = "Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from the address you were invited on (usually alice@example.org)."
 	cases := []struct {
 		name    string
 		set     func(*ui.AccountView)
@@ -113,6 +115,10 @@ func TestAnswersRowStates(t *testing.T) {
 		{"on", func(a *ui.AccountView) { a.Answers, a.MailAvailable = true, boolPtr(true) }, true, true, sent},
 		{"mail not known yet", func(a *ui.AccountView) {}, false, true, sent},
 		{"signed out", func(a *ui.AccountView) { a.SignedIn = false }, false, false, "Sign in to answer invitations from your calendar apps."},
+		// Signed out while on (a session that expired): the switch shows on,
+		// nothing is sent, and it can be turned off.
+		{"signed out while on", func(a *ui.AccountView) { a.SignedIn, a.Answers = false, true }, true, true,
+			"Signed out: answers are not sent until you sign in again."},
 		{"no mail", func(a *ui.AccountView) { a.MailAvailable = boolPtr(false) }, false, false, "Proton does not let pcb send email for this account."},
 		// Mail lost while on: it must stay possible to turn it off.
 		{"mail lost while on", func(a *ui.AccountView) { a.Answers, a.MailAvailable = true, boolPtr(false) }, true, true,

@@ -133,8 +133,9 @@ func (d *DroppedAnswers) Text() string {
 }
 
 // AnswersView is what pcb account answers shows: the switch, whether Proton
-// lets pcb send email (nil: not known, as outside Serve), the address the
-// replies are sent from, and the activity, newest first.
+// lets pcb send email (nil: not known, as outside Serve), the account's
+// address (From: the one replies usually leave from; each leaves from the
+// address invited, an alias included), and the activity, newest first.
 type AnswersView struct {
 	On            bool           `json:"on"`
 	MailAvailable *bool          `json:"mail_available"`
