@@ -1595,8 +1595,9 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   [verified: `TestParseCapsAppliesImplications`, `TestParseCapsRespondImplications`, `TestMCPTokenRefusesLoginCap`, `TestMCPTokenRefusesDeleteWithoutWrite`].
   stdio profiles: `full` (`write`, `delete`, `respond`, `login`, `manage` and what they bring, never an `unconfirmed-*`; the
   default since 2026-11-14, `respond` since 2026-12-12) and `read-only` (`read` + `login`); `--allow` replaces
-  the profile [verified: `TestFullProfileHasRespondNotUnconfirmed`]. A token stored before `respond` existed keeps the
-  capabilities it was saved with and lists no `invitation_respond` [verified: `TestOldTokenWithoutRespond`] [verified: `TestProfiles`, `TestMCPStdioBecomesTheDaemon`, `TestMCPStdioRelaysToARunningDaemon`]. A grant names accounts (address, case-insensitive, or local ID; none: every account,
+  the profile [verified: `TestProfiles`, `TestMCPStdioBecomesTheDaemon`, `TestMCPStdioRelaysToARunningDaemon`,
+  `TestFullProfileHasRespondNotUnconfirmed`]. A token stored before `respond` existed keeps the
+  capabilities it was saved with and lists no `invitation_respond` [verified: `TestOldTokenWithoutRespond`]. A grant names accounts (address, case-insensitive, or local ID; none: every account,
   later ones included) and, for a token, calendar IDs (none: all). An account outside the grant, pending, with
   MCP off (`pcb account mcp off`, the person's kill switch for every agent) or signed out (`logged-out`) is
   invisible: a call naming it or one of its `event_id`s answers as for something that does not exist (`no account
@@ -1701,31 +1702,37 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   off for this account: pcb account answers on` (reason `pcb:answers-off`); then the MCP switch and the calendar's write
   gate (`pcb:account-read-only`, as every write); an occurrence's `event_id` is `refused` `pcb:invitation-occurrence`.
   With form elicitation the agenda plans the answer without sending (`Agenda.PreviewRespond`) and asks `Answer "<title>"
-  from <organizer> with <answer>? pcb emails your answer to the organizer from <from>.`, the title and organizer
+  from "<organizer>" with <answer>? pcb emails your answer to the organizer from <from>.`, the title and organizer
   cleaned as the answers' activity is (one line, no control or direction-changing character, cut at 80 characters,
-  `(no title)` when empty) and quoted so the title cannot close its quotes; `decline` or `cancel` is `refused`, nothing
-  sent; the answer is bound to the call, the event's ETag and the address, as a delete's (`pcb:changed-since-asked`)
+  `(no title)` when empty), each inside quotes it cannot close; `decline` or `cancel` is `refused`, nothing
+  sent; the answer is bound to the call, the event's ETag and the address, as a delete's (`pcb:changed-since-asked`,
+  whose hint names `invitations_list`, as the tool takes no etag); the confirmed run passes the ETag it asked on to
+  `Agenda.RespondInvitation`, which compares it with the object's under the calendar's lock, so a sync between the
+  question and the answer is `ErrPreconditionFailed`, nothing sent
   [verified: `TestRespondAsksAndSends`, `TestRespondPromptCleansThirdPartyText`, `TestRespondDeclinedElicitationDoesNothing`,
   `TestRespondNoFormRefused`, `TestRespondUnconfirmedGrant`, `TestRespondSwitchOffRefused`, `TestRespondReadOnlyRefused`,
-  `TestRespondOccurrenceRefused`, `TestRespondAnswerBoundToItsCall`].
+  `TestRespondOccurrenceRefused`, `TestRespondAnswerBoundToItsCall`, `TestRespondOnTheVersionAsked`].
   `Agenda.RespondInvitation` runs §9's answer (the CalDAV path's `Local.answer`, exactly once): the `AnswerWrite` is built
   by `answerWriteFor` from the cached rows, on the version the person saw (a newer one at Proton is a 412, `conflict`).
   The address is the account's first address, in the order of the master row's `ATTENDEE` lines, that holds an attendee
-  of the row and that pcb can send from (the invited one, an alias included, never the primary by default); an invited
-  address whose key is not unlocked is `pcb:invitation` (`pcb cannot send from the invited address: its key is not
-  unlocked`); the account's own event `pcb:invitation` (`the event is not an invitation`), before any call. `comment` is
+  of the row and that pcb can send from (the invited one, an alias included, never the primary by default): a keyless
+  one is skipped, and only when every invited address is keyless is it `pcb:invitation` (`pcb cannot send from the
+  invited address: its key is not unlocked`); the account's own event `pcb:invitation` (`the event is not an invitation`), before any call. `comment` is
   the REPLY's `COMMENT` only: the attendees PUT carries `Status` and `UpdateTime` alone (the shape of Proton's `Comment`
   is unmeasured). Alarms follow Proton's rule on the master row (`PUT …/personal`): `"Notifications": null` (the
   calendar's defaults) on accepted or tentative, `[]` on declined, kept as `null` in the intent when they wait for a
-  retry; none when the account's answer already is this one. The result's `reply` is `sent` (recorded), `recorded-later`
+  retry; written only when the status changes as `Local.answer` reads it from Proton (`AnswerWrite.AlarmsOnChange`),
+  not as the cache had it: none when Proton already holds this answer, the rule when the cache was behind
+  [verified: `TestRespondAlarmsFollowProton`]. The result's `reply` is `sent` (recorded), `recorded-later`
   (the email left, the rest in the background), `not-recorded` (the email left, the event changed: given up, `note`
   says why) or `none` (already the answer, nothing sent). Its failures keep their codes: `pcb:reply-not-sent` and
   `pcb:too-many-answers` and `pcb:answer-in-flight` are `retry` (the last two with `retry_after_s`),
   `pcb:reply-outcome-unknown` `must-act` [verified: `TestRespondSendsAndRecords`, `TestRespondAlarmsRule`,
   `TestRespondCommentInReply`, `TestRespondNotInvitationRefused`, `TestRespondOccurrenceRefused`,
   `TestRespondFromTheInvitedAddress`, `TestAnswerFromChoosesTheInvitedAddress`, `TestRespondSwitchOffRefused`,
-  `TestRespondErrors`, `TestRespondErrorMapping`, `TestPutPersonalDefaults`]. The `status` tool carries no answer, alert
-  or event title.
+  `TestRespondErrors`, `TestRespondErrorMapping`, `TestPutPersonalDefaults`]. The `status` tool keeps its alerts but
+  carries no answer to an invitation, no alert of the answers and no event title or third party's address
+  [verified: `TestStatusKeepsAnswerTitlesAway`].
 - **An update that removes occurrences** (2026-11-25). A series change of `event_update` that removes occurrences
   starting after now is held to a delete's rules. The agenda's dry run decides (`UpdateResult.Dropped`, with the
   expansion `events_list` uses). It drops when fewer occurrences start in the window (from now to the original's last

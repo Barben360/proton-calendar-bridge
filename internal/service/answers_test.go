@@ -1610,7 +1610,7 @@ func (a *answerRig) ref() service.EventRef { return service.EventRef{CalendarID:
 
 func (a *answerRig) respond(t *testing.T, answer service.InvitationAnswer, comment string) (service.RespondResult, error) {
 	t.Helper()
-	return a.svc.RespondInvitation(t.Context(), a.ref(), answer, comment)
+	return a.svc.RespondInvitation(t.Context(), a.ref(), answer, "", comment)
 }
 
 // respondRefused asserts err is the refusal code, with reason when not "".
@@ -1779,7 +1779,7 @@ func TestRespondOccurrenceRefused(t *testing.T) {
 	ref.RecurrenceID = &service.EventTime{At: time.Unix(base+7*day, 0).UTC()}
 	_, err := a.svc.PreviewRespond(t.Context(), ref, service.AnswerAccepted)
 	respondRefused(t, err, service.RefuseInvitationOccurrence, "")
-	_, err = a.svc.RespondInvitation(t.Context(), ref, service.AnswerAccepted, "")
+	_, err = a.svc.RespondInvitation(t.Context(), ref, service.AnswerAccepted, "", "")
 	respondRefused(t, err, service.RefuseInvitationOccurrence, "")
 	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
 		t.Errorf("writes %v, want none", o)
@@ -1876,4 +1876,76 @@ func TestRespondErrors(t *testing.T) {
 			a.wantNothingRecorded(t)
 		})
 	}
+}
+
+// The person was asked about one version of the invitation: once pcb holds
+// another (here a new title, which the meeting check alone lets through),
+// the answer on the ETag they saw is refused and nothing is sent; on the
+// current ETag it goes.
+func TestRespondOnTheVersionAsked(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	p, err := a.svc.PreviewRespond(t.Context(), a.ref(), service.AnswerAccepted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := invitation()
+	e.Card = card(invUID, "Board review, room 4", base, "SEQUENCE:1", "ORGANIZER;CN=Boss:mailto:"+answerBoss, bossAttendee, meAttendee("NEEDS-ACTION"))
+	a.f.UpdateEvent(a.cal, id, e)
+	a.s.next(t, false) // a sync pass: pcb holds the new version
+	now := a.object(t, invUID).ETag
+	if now == p.ETag {
+		t.Fatal("precondition: the ETag did not change")
+	}
+	_, err = a.svc.RespondInvitation(t.Context(), a.ref(), service.AnswerAccepted, p.ETag, "")
+	wantIs(t, err, service.ErrPreconditionFailed)
+	if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+		t.Fatalf("writes %v, want none", o)
+	}
+	if res, err := a.svc.RespondInvitation(t.Context(), a.ref(), service.AnswerAccepted, now, ""); err != nil || res.Reply != service.ReplySent {
+		t.Errorf("on the current ETag = %+v, %v; want sent", res, err)
+	}
+}
+
+// Proton's alarms rule follows the status Proton holds, read when the
+// answer runs, not the cache's: a new answer there gets the rule even when
+// the cache already showed it; one Proton already holds gets nothing.
+func TestRespondAlarmsFollowProton(t *testing.T) {
+	t.Parallel()
+	behind := func(t *testing.T, cached, proton string) (*answerRig, string) {
+		t.Helper()
+		var id string
+		a := newAnswerRig(t, seedInvitation(&id, func(e *protontest.Event) {
+			e.Card = card(invUID, "Board review", base, "SEQUENCE:1", "ORGANIZER;CN=Boss:mailto:"+answerBoss, bossAttendee, meAttendee(cached))
+		}))
+		a.get(t) // the cache holds cached
+		e := invitation()
+		e.Card = card(invUID, "Board review", base, "SEQUENCE:1", "ORGANIZER;CN=Boss:mailto:"+answerBoss, bossAttendee, meAttendee(proton))
+		a.f.UpdateEvent(a.cal, id, e) // Proton holds proton; the cache does not know yet (the rig's sync passes wait)
+		return a, id
+	}
+	t.Run("the cache already accepted, Proton declined", func(t *testing.T) {
+		t.Parallel()
+		a, id := behind(t, "ACCEPTED", "DECLINED")
+		res, err := a.respond(t, service.AnswerAccepted, "")
+		if err != nil || res.Reply != service.ReplySent {
+			t.Fatalf("respond = %+v, %v; want sent", res, err)
+		}
+		c := a.f.PersonalCalls()
+		if len(c) != 1 || c[0].EventID != id || string(c[0].Body["Notifications"]) != "null" {
+			t.Errorf("personal calls %+v, want the calendar's defaults on the master", c)
+		}
+	})
+	t.Run("the cache unanswered, Proton accepted", func(t *testing.T) {
+		t.Parallel()
+		a, _ := behind(t, "NEEDS-ACTION", "ACCEPTED")
+		res, err := a.respond(t, service.AnswerAccepted, "")
+		if err != nil || res.Reply != service.ReplyNone {
+			t.Fatalf("respond = %+v, %v; want none", res, err)
+		}
+		if o := a.order(); len(o) != 0 || len(a.f.SentMail()) != 0 {
+			t.Errorf("writes %v, want none: Proton already holds the answer", o)
+		}
+	})
 }

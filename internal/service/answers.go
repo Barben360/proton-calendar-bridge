@@ -213,6 +213,9 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 	// before are out of these, and those saved after find the intent.
 	personal := l.alarmsOf(alarms)
 	if a.Previous == a.Answer.Status() {
+		if a.AlarmsOnChange {
+			personal = nil // no new answer: Proton's rule does not apply
+		}
 		if len(personal) > 0 {
 			err = l.executePersonal(ctx, w, uid, recoloured(personal, group))
 		}
@@ -427,7 +430,7 @@ func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWri
 	if a.Seen && !a.sameMeeting(now) {
 		return AnswerWrite{}, cache.Group{}, preconditionFailed()
 	}
-	now.NoReply = a.NoReply
+	now.NoReply, now.AlarmsOnChange = a.NoReply, a.AlarmsOnChange
 	return now, g, nil
 }
 

@@ -306,13 +306,13 @@ func (x accountAPI) PreviewRespond(ctx context.Context, ref EventRef, answer Inv
 	return x.a.local.PreviewRespond(ctx, ref, answer)
 }
 
-func (x accountAPI) RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, comment string) (RespondResult, error) {
+func (x accountAPI) RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, etag, comment string) (RespondResult, error) {
 	leave, err := x.a.enter()
 	if err != nil {
 		return RespondResult{}, err
 	}
 	defer leave()
-	return x.a.local.RespondInvitation(ctx, ref, answer, comment)
+	return x.a.local.RespondInvitation(ctx, ref, answer, etag, comment)
 }
 
 // Close does nothing: the Hub closes its accounts.

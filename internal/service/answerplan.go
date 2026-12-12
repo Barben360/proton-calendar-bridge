@@ -49,6 +49,11 @@ type AnswerWrite struct {
 	// CalDAV PUT, executeAnswer). An event the organizer changed since is
 	// then not answered (answerNow).
 	Seen bool
+	// AlarmsOnChange: the alarms held for the answer are written only when
+	// the status changes, as read from Proton (answerNow), never when the
+	// account's answer already is this one: an agent's answer, whose alarms
+	// are Proton's rule for a new answer (RespondInvitation).
+	AlarmsOnChange bool
 }
 
 // sameMeeting reports whether a and b answer the same version of the event:

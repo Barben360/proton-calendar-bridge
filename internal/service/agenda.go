@@ -289,8 +289,10 @@ type Agenda interface {
 	// COMMENT, then the account's status and the master row's alarms by
 	// Proton's rule. An answer that fails is a *WriteRefusal of the
 	// answers' (RefuseReplyNotSent, RefuseReplyOutcomeUnknown,
-	// RefuseTooManyAnswers, RefuseAnswerInFlight).
-	RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, comment string) (RespondResult, error)
+	// RefuseTooManyAnswers, RefuseAnswerInFlight). etag, when not empty, is
+	// the ETag the person was asked on (RespondPreview.ETag): an object
+	// that changed since is ErrPreconditionFailed, nothing sent.
+	RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, etag, comment string) (RespondResult, error)
 }
 
 var _ Agenda = (*Local)(nil)
@@ -1082,7 +1084,7 @@ const (
 
 // PreviewRespond implements Agenda.
 func (l *Local) PreviewRespond(ctx context.Context, ref EventRef, answer InvitationAnswer) (RespondPreview, error) {
-	w, a, etag, err := l.respondPlan(ctx, ref, answer)
+	w, a, etag, err := l.respondPlan(ctx, ref, answer, "")
 	if err != nil {
 		return RespondPreview{}, err
 	}
@@ -1092,11 +1094,13 @@ func (l *Local) PreviewRespond(ctx context.Context, ref EventRef, answer Invitat
 
 // RespondInvitation implements Agenda: the answer is planned from the
 // cached rows (respondPlan), on the version the person was asked about
-// (AnswerWrite.Seen: one the organizer changed since at Proton is
-// ErrPreconditionFailed), and runs as a CalDAV answer does (Local.answer).
-// Its alarms follow Proton's rule (answerAlarms), unless the account's
-// answer is already this one: then nothing is written.
-func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, comment string) (RespondResult, error) {
+// (etag, under the calendar's lock; then AnswerWrite.Seen: one the
+// organizer changed since at Proton is ErrPreconditionFailed), and runs as
+// a CalDAV answer does (Local.answer). Its alarms follow Proton's rule
+// (answerAlarms) when the status changes, as Local.answer reads it from
+// Proton (AnswerWrite.AlarmsOnChange): when Proton already holds this
+// answer, nothing is sent nor written, whatever the cache said.
+func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer InvitationAnswer, etag, comment string) (RespondResult, error) {
 	switch on, err := l.answersSwitch(); {
 	case err != nil:
 		return RespondResult{}, err
@@ -1105,18 +1109,14 @@ func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer Invi
 	}
 	pre, cancel := l.preSendContext(ctx)
 	defer cancel()
-	w, a, _, err := l.respondPlan(pre, ref, answer)
+	w, a, _, err := l.respondPlan(pre, ref, answer, etag)
 	if err != nil {
 		return RespondResult{}, l.unsent(ctx, pre, ref.CalendarID, err)
 	}
-	a.Seen = true
-	var personal []PersonalWrite
-	if a.Previous != answer.Status() {
-		personal = []PersonalWrite{answerAlarms(a)}
-	}
+	a.Seen, a.AlarmsOnChange = true, true
 	// As a PUT's answer (executeAnswer): alarms saved while it waits for its
 	// turn replace these.
-	alarms := l.holdAlarms(ref.CalendarID, ref.UID, personal)
+	alarms := l.holdAlarms(ref.CalendarID, ref.UID, []PersonalWrite{answerAlarms(a)})
 	defer l.releaseAlarms(alarms)
 	w.unlock()
 	out, err := l.answer(ctx, ref.CalendarID, ref.UID, a, alarms, comment)
@@ -1137,10 +1137,11 @@ func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer Invi
 
 // respondPlan is the AnswerWrite of an agent's answer to the invitation ref
 // names, built from the cached rows (answerFrom picks the address, then
-// answerWriteFor), and the object's ETag. On success the calendar's lock is
-// held: the caller unlocks w. ref names the series: an occurrence is
+// answerWriteFor), and the object's ETag; one other than want (when not
+// empty) is ErrPreconditionFailed. On success the calendar's lock is held:
+// the caller unlocks w. ref names the series: an occurrence is
 // RefuseInvitationOccurrence, before anything is read.
-func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer InvitationAnswer) (*write, AnswerWrite, string, error) {
+func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer InvitationAnswer, want string) (*write, AnswerWrite, string, error) {
 	if err := checkRef(ref); err != nil {
 		return nil, AnswerWrite{}, "", err
 	}
@@ -1166,6 +1167,9 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 	var etag string
 	if err == nil {
 		etag, err = l.etagNow(w, st.group)
+	}
+	if err == nil && want != "" && etag != want {
+		err = preconditionFailed() // the person was asked about another version
 	}
 	if err != nil {
 		w.unlock()

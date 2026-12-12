@@ -80,10 +80,14 @@ func TestStatusKeepsAnswerTitlesAway(t *testing.T) {
 	}
 	hub.health["a1"] = h
 	r := newRig(t, hub)
+	// Without the answers, the same status: no alert of theirs either.
+	plain := fmt.Sprint(mustCall(t, newRig(t, newHub()).connect(t, readGrant, mcp.EntryStdio), "status", nil))
 	for _, entry := range []mcp.Entry{mcp.EntryRemote, mcp.EntryStdio} {
 		out := mustCall(t, r.connect(t, readGrant, entry), "status", nil)
 		if raw := fmt.Sprint(out); strings.Contains(raw, hostile) || strings.Contains(raw, stranger) || strings.Contains(raw, "Ignore") {
 			t.Errorf("%s: the status tool shows the title or the address of a pending answer: %s", entry, raw)
+		} else if raw != plain {
+			t.Errorf("%s: status %s, want the same as without answers %s", entry, raw, plain)
 		}
 	}
 }

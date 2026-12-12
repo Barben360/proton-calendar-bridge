@@ -1061,25 +1061,29 @@ func (ss *session) respond(ctx context.Context, req *sdkmcp.CallToolRequest, in 
 			Hint:    "answer the whole series with the event_id invitations_list gives"}
 	}
 	answer := service.InvitationAnswer(in.Answer)
+	etag := "" // unconfirmed: answered on whatever version pcb holds
 	if asksForm(req) {
 		declined := refusedErr("the answer was not confirmed: nothing was sent",
 			"the person declined it; do not retry unless they ask for it again")
 		p, err := tgt.ag.PreviewRespond(ctx, tgt.ref, answer)
 		if err != nil {
-			return respondOut{}, nil, sinceAsked(req, confirmRespondKey, writeError(err, in.EventID), declined)
+			return respondOut{}, nil, respondChanged(sinceAsked(req, confirmRespondKey, writeError(err, in.EventID), declined))
 		}
 		state, err := digest("invitation_respond", in, p.ETag, p.From)
 		if err != nil {
 			return respondOut{}, nil, err
 		}
 		if ask, err := confirmed(req, confirmRespondKey, respondPrompt(p, answer), state, declined); ask != nil || err != nil {
-			return respondOut{}, ask, err
+			return respondOut{}, ask, respondChanged(err)
 		}
+		// The answer is planned again under the calendar's lock: it must be
+		// on the version the person was just asked about.
+		etag = p.ETag
 	}
-	res, err := tgt.ag.RespondInvitation(ctx, tgt.ref, answer, in.Comment)
+	res, err := tgt.ag.RespondInvitation(ctx, tgt.ref, answer, etag, in.Comment)
 	if err != nil {
 		// The event may have changed at Proton while the person was asked.
-		return respondOut{}, nil, sinceAsked(req, confirmRespondKey, respondError(err, in.EventID), changedSinceAsked())
+		return respondOut{}, nil, respondChanged(sinceAsked(req, confirmRespondKey, respondError(err, in.EventID), changedSinceAsked()))
 	}
 	return respondOut{EventID: in.EventID, Account: tgt.info.Address, CalendarID: tgt.ref.CalendarID, Answer: res.Answer, Reply: res.Reply, Note: res.Note}, nil, nil
 }
@@ -1095,11 +1099,25 @@ func respondError(err error, eventID string) error {
 	return te
 }
 
+// respondChanged is err with, for pcb:changed-since-asked, what an agent
+// does about an answer: it has no etag to read again, so it lists the
+// invitations again.
+func respondChanged(err error) error {
+	var te *toolError
+	if errors.As(err, &te) && te.Reason == reasonChangedSinceAsked {
+		c := *te
+		c.Message = "the invitation changed while the person was asked, or this call is not the one they answered: nothing was sent"
+		c.Hint = "list the invitations again with invitations_list, check the answer still applies, then call again: the person is asked again"
+		return &c
+	}
+	return err
+}
+
 // respondPrompt is the question about an answer. The title and the
 // organizer are a third party's text: one line each, without control or
 // direction-changing characters, cut short (service.Display, as the
-// answers' activity shows them).
+// answers' activity shows them), each inside quotes it cannot close.
 func respondPrompt(p service.RespondPreview, answer service.InvitationAnswer) string {
-	return fmt.Sprintf("Answer %q from %s with %s? pcb emails your answer to the organizer from %s.",
+	return fmt.Sprintf("Answer %q from %q with %s? pcb emails your answer to the organizer from %s.",
 		service.DisplayTitle(p.Title), service.Display(p.Organizer), answer, service.Display(p.From))
 }

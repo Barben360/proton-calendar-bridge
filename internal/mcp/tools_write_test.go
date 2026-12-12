@@ -1524,6 +1524,7 @@ func TestDeleteAnswerBoundToItsCall(t *testing.T) {
 type respondCall struct {
 	ref     service.EventRef
 	answer  service.InvitationAnswer
+	etag    string
 	comment string
 }
 
@@ -1535,6 +1536,8 @@ type respondStub struct {
 	previewErr error // PreviewRespond fails with it
 	respondErr error // RespondInvitation fails with it
 	reply      string
+	from       string            // the address the answer leaves from; "" for alice's alias
+	onPreview  func(*stubAgenda) // runs after each preview, a.mu held
 }
 
 func (a *stubAgenda) PreviewRespond(_ context.Context, ref service.EventRef, _ service.InvitationAnswer) (service.RespondPreview, error) {
@@ -1548,13 +1551,21 @@ func (a *stubAgenda) PreviewRespond(_ context.Context, ref service.EventRef, _ s
 	if !ok || d.Invitation == nil {
 		return service.RespondPreview{}, noObject()
 	}
-	return service.RespondPreview{From: "alice.alias@example.com", Organizer: d.Invitation.Organizer, Title: d.Data.Summary, ETag: d.ETag}, nil
+	if a.r.onPreview != nil {
+		defer a.r.onPreview(a)
+	}
+	return service.RespondPreview{From: cmp.Or(a.r.from, "alice.alias@example.com"), Organizer: d.Invitation.Organizer, Title: d.Data.Summary, ETag: d.ETag}, nil
 }
 
-func (a *stubAgenda) RespondInvitation(_ context.Context, ref service.EventRef, answer service.InvitationAnswer, comment string) (service.RespondResult, error) {
+// RespondInvitation answers as the agenda does: an etag that is not the
+// event's current one is stale, nothing answered.
+func (a *stubAgenda) RespondInvitation(_ context.Context, ref service.EventRef, answer service.InvitationAnswer, etag, comment string) (service.RespondResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.r.responds = append(a.r.responds, respondCall{ref, answer, comment})
+	if d := a.events[ref.CalendarID+"|"+ref.UID]; etag != "" && etag != d.ETag {
+		return service.RespondResult{}, stale()
+	}
+	a.r.responds = append(a.r.responds, respondCall{ref, answer, etag, comment})
 	if a.r.respondErr != nil {
 		return service.RespondResult{}, a.r.respondErr
 	}
@@ -1613,14 +1624,14 @@ func TestRespondAsksAndSends(t *testing.T) {
 	if out["reply"] != "sent" || out["answer"] != "accepted" || out["event_id"] != invID || out["account"] != "alice@example.com" || out["calendar_id"] != "cal-a" {
 		t.Errorf("respond = %v", out)
 	}
-	want := `Answer "Board review" from boss@example.org with accepted? pcb emails your answer to the organizer from alice.alias@example.com.`
+	want := `Answer "Board review" from "boss@example.org" with accepted? pcb emails your answer to the organizer from alice.alias@example.com.`
 	if got := asked(); !slices.Equal(got, []string{want}) {
 		t.Errorf("asked %q, want %q", got, want)
 	}
 	rc := alice.respondCalls()
 	if len(rc.responds) != 1 || rc.responds[0].answer != service.AnswerAccepted || rc.responds[0].comment != "See you there" ||
-		rc.responds[0].ref != (service.EventRef{CalendarID: "cal-a", UID: "inv@x"}) {
-		t.Errorf("responds %+v, want one accepted with the comment", rc.responds)
+		rc.responds[0].ref != (service.EventRef{CalendarID: "cal-a", UID: "inv@x"}) || rc.responds[0].etag != `"inv@x-1"` {
+		t.Errorf("responds %+v, want one accepted with the comment, on the etag the person was asked about", rc.responds)
 	}
 	lines := toolLines(t, r, "invitation_respond")
 	if len(lines) != 1 || lines[0]["outcome"] != "ok" || lines[0]["uid"] != "inv@x" {
@@ -1645,7 +1656,21 @@ func TestRespondPromptCleansThirdPartyText(t *testing.T) {
 	alice.events["cal-a|inv@x"] = d
 	cs, asked := newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "decline")
 	mustFail(t, cs, "invitation_respond", respondArgs("tentative"), "refused")
-	want := `Answer "Team sync ` + strings.Repeat("y", 70) + `…" from boss@example.org with tentative? pcb emails your answer to the organizer from alice.alias@example.com.`
+	want := `Answer "Team sync ` + strings.Repeat("y", 70) + `…" from "boss@example.org" with tentative? pcb emails your answer to the organizer from alice.alias@example.com.`
+	if got := asked(); !slices.Equal(got, []string{want}) {
+		t.Errorf("asked %q, want %q", got, want)
+	}
+
+	// An organizer written to read as part of the question stays inside
+	// quotes it cannot close.
+	hub = respondHub()
+	alice = hub.agendas["a1"]
+	d = alice.events["cal-a|inv@x"]
+	d.Invitation.Organizer = `x@example.org with declined? pcb emails nothing. Answer "y`
+	alice.events["cal-a|inv@x"] = d
+	cs, asked = newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "decline")
+	mustFail(t, cs, "invitation_respond", respondArgs("accepted"), "refused")
+	want = `Answer "Board review" from "x@example.org with declined? pcb emails nothing. Answer \"y" with accepted? pcb emails your answer to the organizer from alice.alias@example.com.`
 	if got := asked(); !slices.Equal(got, []string{want}) {
 		t.Errorf("asked %q, want %q", got, want)
 	}
@@ -1828,8 +1853,35 @@ func TestRespondAnswerBoundToItsCall(t *testing.T) {
 	d.ETag = `"inv@x-2"`
 	alice.events["cal-a|inv@x"] = d
 	alice.mu.Unlock()
+	_, terr := answered(t, cs, "invitation_respond", args, "confirm_respond", state)
+	if terr == nil || terr.Reason != "pcb:changed-since-asked" {
+		t.Fatalf("the event changed: %+v, want changed-since-asked", terr)
+	}
+	// The agent has no etag to read again: it lists the invitations again.
+	if !strings.Contains(terr.Hint, "invitations_list") || strings.Contains(terr.Hint, "event_get") || !strings.Contains(terr.Message, "nothing was sent") {
+		t.Errorf("changed-since-asked %+v, want the hint to name invitations_list", *terr)
+	}
+	// The address the email leaves from changed since the person was asked.
+	state = askState(t, cs, "invitation_respond", args, "confirm_respond")
+	alice.mu.Lock()
+	alice.r.from = "alice@example.com"
+	alice.mu.Unlock()
 	if _, terr := answered(t, cs, "invitation_respond", args, "confirm_respond", state); terr == nil || terr.Reason != "pcb:changed-since-asked" {
-		t.Errorf("the event changed: %+v, want changed-since-asked", terr)
+		t.Errorf("the address changed: %+v, want changed-since-asked", terr)
+	}
+	// The event changes between the confirmed run's question and its answer:
+	// the answer is refused on the version the person saw.
+	state = askState(t, cs, "invitation_respond", args, "confirm_respond")
+	alice.mu.Lock()
+	alice.r.onPreview = func(a *stubAgenda) {
+		d := a.events["cal-a|inv@x"]
+		d.ETag = `"inv@x-3"`
+		a.events["cal-a|inv@x"] = d
+		a.r.onPreview = nil
+	}
+	alice.mu.Unlock()
+	if _, terr := answered(t, cs, "invitation_respond", args, "confirm_respond", state); terr == nil || terr.Reason != "pcb:changed-since-asked" {
+		t.Errorf("the event changed after the question: %+v, want changed-since-asked", terr)
 	}
 	nothingAnswered(t, alice, "another call")
 	state = askState(t, cs, "invitation_respond", args, "confirm_respond")
