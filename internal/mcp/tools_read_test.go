@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -513,8 +514,8 @@ func TestEventGetHonoursTheAccountsDecline(t *testing.T) {
 }
 
 // invitationsHub holds, for alice, a pending series of four weekly
-// occurrences, an accepted single (before the series) and a
-// pending single.
+// occurrences, an accepted single and an early pending single (both before
+// the series), a later pending single, and an event that is no invitation.
 func invitationsHub() (*stubHub, *stubAgenda) {
 	hub := newHub()
 	a := hub.agendas["a1"]
@@ -534,6 +535,7 @@ func invitationsHub() (*stubHub, *stubAgenda) {
 	}
 	a.occ = append(a.occ,
 		inv("single-accepted@x", "Lunch", "pal@example.org", service.AnswerAccepted, day.Add(-time.Hour)), // first of all
+		inv("early-pending@x", "Briefing", "early@example.org", service.AnswerNeedsAction, day.Add(-2*time.Hour)),
 		inv("single-pending@x", "Workshop", "host@example.org", service.AnswerNeedsAction, day.Add(24*time.Hour)),
 		occ("cal-a", "mine@x", "My own event", day, time.Hour), // no invitation
 	)
@@ -545,19 +547,19 @@ func TestInvitationsListSeriesOnceUnansweredFirst(t *testing.T) {
 	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
 	out := mustCall(t, cs, "invitations_list", map[string]any{"account": "a1"})
 	inv := list(out["invitations"])
-	if len(inv) != 3 {
-		t.Fatalf("%d entries, want 3 (the series once): %v", len(inv), inv)
+	if len(inv) != 4 {
+		t.Fatalf("%d entries, want 4 (the series once): %v", len(inv), inv)
 	}
 	var titles []string
 	for _, e := range inv {
 		titles = append(titles, fmt.Sprint(field(e, "untrusted.title")))
 	}
-	if !slices.Equal(titles, []string{"Weekly sync", "Workshop", "Lunch"}) {
+	if !slices.Equal(titles, []string{"Briefing", "Weekly sync", "Workshop", "Lunch"}) {
 		t.Errorf("order %v, want the two pending ones by start, then the accepted one", titles)
 	}
-	first := obj(inv[0])
-	if first["answer"] != "needs-action" || first["unanswered"] != true || obj(inv[2])["answer"] != "accepted" || obj(inv[2])["unanswered"] != false {
-		t.Errorf("answers %v / %v", first, obj(inv[2]))
+	first := obj(inv[1])
+	if first["answer"] != "needs-action" || first["unanswered"] != true || obj(inv[3])["answer"] != "accepted" || obj(inv[3])["unanswered"] != false {
+		t.Errorf("answers %v / %v", first, obj(inv[3]))
 	}
 	// The series' first upcoming occurrence times it; its id names the
 	// series, never an occurrence.
@@ -575,15 +577,50 @@ func TestInvitationsListSeriesOnceUnansweredFirst(t *testing.T) {
 
 	// unanswered_only drops the accepted one.
 	out = mustCall(t, cs, "invitations_list", map[string]any{"unanswered_only": true})
-	if got := list(out["invitations"]); len(got) != 2 {
-		t.Errorf("unanswered_only gave %d entries, want 2", len(got))
+	if got := list(out["invitations"]); len(got) != 3 {
+		t.Errorf("unanswered_only gave %d entries, want 3", len(got))
 	}
-	// Outside the default window nothing is listed.
+	// An explicit range with nothing in it lists nothing.
 	out = mustCall(t, cs, "invitations_list", map[string]any{"from": "2027-06-01T00:00:00Z", "to": "2027-06-02T00:00:00Z"})
 	if got := list(out["invitations"]); len(got) != 0 {
 		t.Errorf("an empty range gave %v", got)
 	}
 	mustFail(t, cs, "invitations_list", map[string]any{"account": "nobody@example.com"}, "not-found")
+
+	// Only from: the range ends 90 days after it.
+	mustCall(t, cs, "invitations_list", map[string]any{"account": "a1", "from": "2026-12-01T00:00:00Z"})
+	if req := lastRequest(t, hub); !req.From.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || !req.To.Equal(req.From.AddDate(0, 0, 90)) {
+		t.Errorf("from only: range %v to %v, want 90 days", req.From, req.To)
+	}
+}
+
+// Across accounts, the pending invitations are ordered by start, not by account.
+func TestInvitationsListOrdersAcrossAccounts(t *testing.T) {
+	hub, _ := invitationsHub()
+	early := occ("cal-b", "bob-early@x", "Bob's early one", time.Date(2026, 11, 16, 4, 0, 0, 0, time.UTC), time.Hour)
+	early.Invitation = &service.InvitationInfo{Organizer: "x@example.org", Answer: service.AnswerNeedsAction}
+	hub.agendas["b2"].occ = []service.AgendaOccurrence{early}
+	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
+	out := mustCall(t, cs, "invitations_list", map[string]any{})
+	inv := list(out["invitations"])
+	if len(inv) != 5 || field(inv[0], "untrusted.title") != "Bob's early one" || field(inv[0], "account") != "bob@example.com" {
+		t.Errorf("entries %v, want bob's earlier pending one first", inv)
+	}
+}
+
+// An account that cannot be read is reported, and the others still answer.
+func TestInvitationsListReportsUnavailableAccount(t *testing.T) {
+	hub, _ := invitationsHub()
+	hub.agendas["b2"].err = errors.New("proton is down")
+	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
+	out := mustCall(t, cs, "invitations_list", map[string]any{})
+	if got := list(out["invitations"]); len(got) != 4 {
+		t.Errorf("%d entries, want alice's 4", len(got))
+	}
+	un := list(out["unavailable"])
+	if len(un) != 1 || field(un[0], "account") != "bob@example.com" {
+		t.Errorf("unavailable %v, want bob", out["unavailable"])
+	}
 }
 
 // Titles and organizers are third-party text: only under untrusted.

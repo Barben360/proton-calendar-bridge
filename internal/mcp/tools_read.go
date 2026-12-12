@@ -807,7 +807,7 @@ type invitationEntry struct {
 	ETag       string         `json:"etag"`
 	Account    string         `json:"account"`
 	CalendarID string         `json:"calendar_id"`
-	Start      timeView       `json:"start" jsonschema:"of the first upcoming occurrence"`
+	Start      timeView       `json:"start" jsonschema:"of the occurrence shown: the first in the range"`
 	End        timeView       `json:"end"`
 	Answer     string         `json:"answer" jsonschema:"your own answer: needs-action, accepted, tentative or declined"`
 	Unanswered bool           `json:"unanswered"`
@@ -820,26 +820,36 @@ type invitationsOut struct {
 	Unavailable []accountError    `json:"unavailable,omitempty"`
 }
 
+// foundInvitation is an entry with the instant it sorts by.
+type foundInvitation struct {
+	start time.Time
+	entry invitationEntry
+}
+
 func addInvitationsList(ss *session) {
 	addTool(ss, &sdkmcp.Tool{
 		Name: "invitations_list",
 		Description: "The invitations (events organised by someone else that have attendees) over a range, by default from now to 90 days ahead: one entry per event, a series once, " +
-			"with its event_id, the first upcoming occurrence's times, your own answer and whether it is unanswered; unanswered first, then by start. Title and organizer under untrusted.",
+			"with its event_id, the times and your own answer of its first occurrence in the range and whether it is unanswered; unanswered first, then by start. Title and organizer under untrusted.",
 		Annotations: readOnly("List invitations"),
 	}, func(ctx context.Context, in invitationsIn) (invitationsOut, string, error) {
-		now := ss.srv.o.Now()
-		from, to := in.From, in.To
-		if from == "" {
-			from = now.In(ss.srv.o.Zone).Format(time.RFC3339)
-		}
-		if to == "" {
-			start, err := parseTime("from", from, ss.srv.o.Zone)
-			if err != nil {
+		loc := ss.srv.o.Zone
+		from := ss.srv.o.Now()
+		var to time.Time
+		var err error
+		if in.From != "" {
+			if from, err = parseTime("from", in.From, loc); err != nil {
 				return invitationsOut{}, "", err
 			}
-			to = start.Add(invitationsWindow).In(ss.srv.o.Zone).Format(time.RFC3339)
 		}
-		sp, err := ss.span(from, to, "")
+		if in.To != "" {
+			if to, err = parseTime("to", in.To, loc); err != nil {
+				return invitationsOut{}, "", err
+			}
+		} else {
+			to = from.Add(invitationsWindow)
+		}
+		sp, err := spanOf(from, to, loc)
 		if err != nil {
 			return invitationsOut{}, "", err
 		}
@@ -855,7 +865,7 @@ func addInvitationsList(ss *session) {
 			return invitationsOut{}, "", err
 		}
 		out := invitationsOut{Invitations: []invitationEntry{}}
-		var starts []time.Time // of out.Invitations, to sort them by
+		var found []foundInvitation
 		var f failures
 		skipped := 0
 		rec := auditOf(ctx)
@@ -878,7 +888,7 @@ func addInvitationsList(ss *session) {
 			f.answered++
 			skipped += left
 			seen := map[string]bool{}
-			for _, o := range items { // by start: a series is shown by its first upcoming occurrence
+			for _, o := range items { // by start: a series is shown by its first occurrence in the range
 				key := o.Ref.CalendarID + "\x00" + o.Ref.UID
 				if seen[key] || o.Invitation == nil {
 					continue
@@ -890,36 +900,28 @@ func addInvitationsList(ss *session) {
 				}
 				ref := service.EventRef{CalendarID: o.Ref.CalendarID, UID: o.Ref.UID} // the series: no RecurrenceID
 				start, end := occurrenceTimes(o.Occurrence, sp.loc)
-				starts = append(starts, o.Occurrence.Start)
-				out.Invitations = append(out.Invitations, invitationEntry{
+				found = append(found, foundInvitation{start: o.Occurrence.Start, entry: invitationEntry{
 					EventID: encodeEventID(t.info.ID, ref), ETag: o.ETag, Account: t.info.Address, CalendarID: o.Ref.CalendarID,
 					Start: start, End: end, Answer: answer, Unanswered: answer == service.AnswerNeedsAction,
 					Untrusted: invitationText{Title: o.Summary, Organizer: o.Invitation.Organizer},
-				})
+				}})
 			}
 		}
 		if err := f.err(); err != nil {
 			return invitationsOut{}, "", err
 		}
-		order := make([]int, len(starts))
-		for i := range order {
-			order[i] = i
-		}
-		slices.SortStableFunc(order, func(a, b int) int {
-			x, y := out.Invitations[a], out.Invitations[b]
-			if x.Unanswered != y.Unanswered {
-				if x.Unanswered {
+		slices.SortStableFunc(found, func(a, b foundInvitation) int {
+			if a.entry.Unanswered != b.entry.Unanswered {
+				if a.entry.Unanswered {
 					return -1
 				}
 				return 1
 			}
-			return starts[a].Compare(starts[b])
+			return a.start.Compare(b.start)
 		})
-		sorted := make([]invitationEntry, len(order))
-		for i, j := range order {
-			sorted[i] = out.Invitations[j]
+		for _, fi := range found {
+			out.Invitations = append(out.Invitations, fi.entry)
 		}
-		out.Invitations = sorted
 		out.Unavailable = f.list
 		out.Note = skippedNote(skipped)
 		return out, fmt.Sprintf("%d invitations", len(out.Invitations)), nil
