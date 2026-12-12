@@ -40,7 +40,7 @@ const TokenPrefix = "pcbm_"
 
 // TokenCaps are the capabilities a token may grant, in the order they are
 // shown. login and manage are stdio only (design §5.4): never a token's.
-var TokenCaps = []string{"freebusy", "read", "write", "delete", "unconfirmed-delete"}
+var TokenCaps = []string{"freebusy", "read", "write", "delete", "unconfirmed-delete", "respond", "unconfirmed-respond"}
 
 const (
 	tokenFile        = "mcp-tokens.json" //nolint:gosec // G101: a file name, not a credential

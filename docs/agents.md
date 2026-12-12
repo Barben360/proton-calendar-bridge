@@ -4,7 +4,7 @@ How to let an AI agent (Claude Code, or any client that speaks MCP and can send 
 
 ## What an agent gets
 
-`pcb` is an MCP server with eleven tools:
+`pcb` is an MCP server with twelve tools:
 
 | Tool | Does |
 |---|---|
@@ -14,6 +14,7 @@ How to let an AI agent (Claude Code, or any client that speaks MCP and can send 
 | `events_list` | events, recurring events expanded |
 | `event_get` | one event |
 | `events_search` | search events |
+| `invitations_list` | the invitations waiting for an answer, and those answered ([invitations](#invitations)) |
 | `event_create`, `event_update`, `event_delete` | edit |
 | `login`, `logout` | start a login, sign out |
 
@@ -98,6 +99,8 @@ The tools' input schemas (`tools/list`) carry the allowed values: `scope` is `oc
 
 An invitation is an event someone else organizes with attendees: its `ORGANIZER` is set and is none of your addresses, and it has at least one `ATTENDEE` (an event with someone else's `ORGANIZER` but no attendee, such as an imported ticket, is yours to edit, and is no invitation). It is the same rule as Thunderbird's writes (`docs/thunderbird.md`). `events_list` and `event_get` show it as `invitation: {organizer, answer}` under `untrusted` (on each override too, which may carry its own answer) (the organizer address is third-party text); `answer` is your own `PARTSTAT` (`needs-action`, `accepted`, `tentative` or `declined`, `needs-action` when no ATTENDEE line is yours). `external_organizer` stays, as before. `events_list` takes `invitations`: `all` keeps the invitations, `unanswered` those you have not answered; left out, every event (`events_search` does not take it). A cancelled or declined invitation is free: `busy: false` in `events_list` and `event_get`, and out of `free_busy`. With two `ATTENDEE` lines of yours, `answer` is the first that holds one (`NEEDS-ACTION` holds none), and `busy` follows that same answer.
 
+`invitations_list` takes `account` (one, by address or local ID; default every account the session sees), `from` and `to` (default: now to 90 days ahead; at most 366 days) and `unanswered_only`. It gives one entry per invitation, a series once, by its first upcoming occurrence: `event_id` (the series', never an occurrence's), `etag`, `account`, `calendar_id`, `start`, `end`, `answer`, `unanswered`, and the `title` and `organizer` under `untrusted`. Unanswered ones come first, then by start. It reads the calendar cache, never the mailbox.
+
 Invitations are alarms-only: `event_update` on one (including one you accepted in Proton's web app) answers `refused` with reason `pcb:invitation` unless it changes only `alarms`, which is written; `alarms` on one occurrence of a recurring invitation (`scope: occurrence`) is refused too when the organizer has not changed that occurrence, as it would add an exception to their event. When the organizer changes the meeting (moves it, edits it), Proton drops the alarms set on it, so they must be set again after each change (pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132). `event_delete` on an invitation is `refused` (`pcb:invitation`): decline it in Proton's web app. `event_get` still shows `read_only: false` on an invitation (that flag is the calendar's): the `invitation` field is what tells it apart.
 
 ### Free and busy
@@ -109,17 +112,20 @@ Invitations are alarms-only: `event_update` on one (including one you accepted i
 | Profile or `--allow` capability | Tools |
 |---|---|
 | `freebusy` | `status`, `calendars_list`, `free_busy` (busy times only) |
-| `read` (includes `freebusy`) | + `events_list`, `event_get`, `events_search` |
+| `read` (includes `freebusy`) | + `events_list`, `event_get`, `events_search`, `invitations_list` |
 | `write` (includes `read`) | + `event_create`, `event_update` (except a change that removes future occurrences of a series, which needs `delete`) |
 | `delete` (needs `write`) | + `event_delete`, and an `event_update` that removes future occurrences of a series ([deletes](#deletes-and-sign-outs-ask-you)) |
 | `unconfirmed-delete` (includes `delete`) | the same tools, and a delete, a sign-out or a series change that removes future occurrences goes through even when the client cannot ask you to confirm it ([deletes](#deletes-and-sign-outs-ask-you)) |
+| `respond` (includes `read`) | the capability of `invitation_respond` (answering an invitation; the tool itself comes with a later change) |
+| `unconfirmed-respond` (includes `respond`) | the same, without asking you first when the client cannot ask |
 | `login` (stdio only) | `login` |
 | `manage` (stdio only) | `logout` |
 | `--profile full` (default) | all six |
 | `--profile read-only` | `read` + `login` |
 
 - `--allow write,delete` replaces the profile.
-- The default lets an agent delete events and sign an account out, when pcb can ask you first: the agent's client must support form elicitation, else the call is refused ([deletes](#deletes-and-sign-outs-ask-you)). To allow it without asking, use `--allow write,delete,login,manage,unconfirmed-delete`. For an agent you would not let do either, use `--allow write,login` or `--profile read-only`.
+- The default lets an agent delete events and sign an account out, when pcb can ask you first: the agent's client must support form elicitation, else the call is refused ([deletes](#deletes-and-sign-outs-ask-you)). To allow it without asking, use `--allow write,delete,respond,login,manage,unconfirmed-delete`. For an agent you would not let do either, use `--allow write,login` or `--profile read-only`.
+- `--profile full` includes `respond`, not `unconfirmed-respond`. A token created before these capabilities keeps its capabilities as they were: it never gains `respond`.
 - `--account ADDRESS` (repeatable) limits the session to those accounts.
 - Over stdio a profile is a guard rail, not a lock: any program running as you can run `pcb` itself.
 ### Two settings, the stricter wins
