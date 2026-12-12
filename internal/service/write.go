@@ -1443,7 +1443,12 @@ func (l *Local) sendPersonal(ctx context.Context, w *write, writes []PersonalWri
 		}
 		sent = true
 		for _, pw := range writes {
-			if sendErr = events.PutPersonal(ctx, c, w.calID, pw.EventID, pw.Notifications, pw.Color); sendErr != nil {
+			if pw.Defaults {
+				sendErr = events.PutPersonalDefaults(ctx, c, w.calID, pw.EventID, pw.Color)
+			} else {
+				sendErr = events.PutPersonal(ctx, c, w.calID, pw.EventID, pw.Notifications, pw.Color)
+			}
+			if sendErr != nil {
 				if errors.Is(sendErr, api.ErrSessionEnded) {
 					return sendErr // withSession renews the session
 				}
@@ -1469,11 +1474,10 @@ func personalHeld(writes []PersonalWrite, rows []events.Row) bool {
 			return false
 		}
 		var f struct{ Notifications json.RawMessage }
-		sent, err := json.Marshal(pw.Notifications)
-		if err != nil || json.Unmarshal(r.Raw, &f) != nil {
+		if json.Unmarshal(r.Raw, &f) != nil {
 			return false
 		}
-		want, ok1 := normalNotifications(sent)
+		want, ok1 := normalNotifications(pw.notifications())
 		got, ok2 := normalNotifications(f.Notifications)
 		if !ok1 || !ok2 || want != got {
 			return false

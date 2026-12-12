@@ -15,13 +15,15 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 )
 
 // The write tools (design §5.7): event_create and event_update (write),
-// event_delete (delete). Every change goes through the agenda, which
+// event_delete (delete), invitation_respond (respond, design §6.5, at
+// the end of this file). Every change goes through the agenda, which
 // writes only with the ETag the agent read (a stale one is a conflict and
 // writes nothing) and applies every M4 refusal. Before any write a tool
 // checks the account and calendar are visible (an event_id as event_get
@@ -41,6 +43,7 @@ func writeTools() []toolDef {
 		{name: "event_create", cap: CapWrite, add: addEventCreate},
 		{name: "event_update", cap: CapWrite, add: addEventUpdate},
 		{name: "event_delete", cap: CapDelete, add: addEventDelete},
+		{name: "invitation_respond", cap: CapRespond, add: addInvitationRespond},
 	}
 }
 
@@ -766,18 +769,28 @@ func asksForm(req *sdkmcp.CallToolRequest) bool {
 // the event is read, so a stale etag or a missing event reveals nothing).
 // act is the call in words, acts their plural.
 func (ss *session) mayActUnasked(req *sdkmcp.CallToolRequest, act, acts string) error {
-	if asksForm(req) || ss.grant.has(CapUnconfirmedDelete) {
-		return nil
-	}
-	return &toolError{Class: classRefused, Reason: reasonUnconfirmed,
-		Message: "this " + act + " needs the person's confirmation, which this client cannot ask for: nothing was changed",
-		Hint: "use a client that supports form elicitation, or have the person allow unconfirmed " + acts + ": re-create the token with pcb mcp token add NAME --allow ...,unconfirmed-delete " +
-			"(pcb mcp --allow ...,unconfirmed-delete for stdio); do not retry as is"}
+	return ss.mayActUnaskedWith(req, CapUnconfirmedDelete, reasonUnconfirmed, act, acts)
 }
 
-// reasonUnconfirmed is the refusal of a delete, a sign-out or an update
-// removing occurrences that nobody can confirm.
-const reasonUnconfirmed = "pcb:unconfirmed-delete"
+// mayActUnaskedWith is mayActUnasked for the opt-in optIn, refused with
+// reason: unconfirmed-respond for an answer to an invitation.
+func (ss *session) mayActUnaskedWith(req *sdkmcp.CallToolRequest, optIn Capability, reason, act, acts string) error {
+	if asksForm(req) || ss.grant.has(optIn) {
+		return nil
+	}
+	return &toolError{Class: classRefused, Reason: reason,
+		Message: "this " + act + " needs the person's confirmation, which this client cannot ask for: nothing was changed",
+		Hint: "use a client that supports form elicitation, or have the person allow unconfirmed " + acts + ": re-create the token with pcb mcp token add NAME --allow ...," + string(optIn) +
+			" (pcb mcp --allow ...," + string(optIn) + " for stdio); do not retry as is"}
+}
+
+// The refusals of a call nobody can confirm: a delete, a sign-out or an
+// update removing occurrences (reasonUnconfirmed); an answer to an
+// invitation (reasonUnconfirmedRespond).
+const (
+	reasonUnconfirmed        = "pcb:unconfirmed-delete"
+	reasonUnconfirmedRespond = "pcb:unconfirmed-respond"
+)
 
 // deleteEvent runs once, or twice when the person is asked (E19): the run
 // that asks only reads, and the answer is read on the next run, which
@@ -957,4 +970,154 @@ func when(t service.EventTime) string {
 		}
 	}
 	return t.At.UTC().Format(layout) + " UTC"
+}
+
+// ---- invitation_respond ----
+
+// maxComment bounds an answer's comment, in characters.
+const maxComment = 500
+
+type respondIn struct {
+	EventID string `json:"event_id" jsonschema:"the invitation's event_id, as invitations_list gives it (the series', never an occurrence's)"`
+	Answer  string `json:"answer" jsonschema:"accepted, tentative or declined"`
+	Comment string `json:"comment,omitempty" jsonschema:"a note to the organizer, in the email only; at most 500 characters"`
+}
+
+type respondOut struct {
+	EventID    string `json:"event_id"`
+	Account    string `json:"account"`
+	CalendarID string `json:"calendar_id"`
+	Answer     string `json:"answer"`
+	Reply      string `json:"reply" jsonschema:"sent: the email left and Proton holds the answer; recorded-later: the email left and pcb records the answer in the background; not-recorded: the email left but the event changed meanwhile, so pcb does not record it (note says why); none: it already was your answer, nothing was sent"`
+	Note       string `json:"note,omitempty"`
+}
+
+// confirmRespondKey names an answer's question in InputRequests.
+const confirmRespondKey = "confirm_respond"
+
+// reasonAnswersOff is the refusal of an answer while the account's answers
+// switch is off.
+const reasonAnswersOff = "pcb:answers-off"
+
+func addInvitationRespond(ss *session) {
+	t := &sdkmcp.Tool{
+		Name: "invitation_respond",
+		Description: "Answer an invitation someone else sent you (accepted, tentative or declined): pcb emails the answer to the organizer from the address " +
+			"you were invited on, then records it in Proton. The person may be asked to confirm; declined, nothing is sent. " +
+			"Alarms follow Proton's rule: the calendar's default ones on accepted or tentative, none on declined. comment goes in the email only. " +
+			"Use the event_id invitations_list gives: one occurrence cannot be answered alone.",
+		Annotations: writing("Answer an invitation", false),
+	}
+	t.Description += " " + untrustedNote
+	t.InputSchema = inputSchema[respondIn](t.Name, []tuner{respondBounds})
+	sdkmcp.AddTool(ss.sdk, t, func(ctx context.Context, req *sdkmcp.CallToolRequest, in respondIn) (*sdkmcp.CallToolResult, respondOut, error) {
+		out, ask, err := ss.respond(ctx, req, in)
+		switch {
+		case err != nil:
+			return nil, respondOut{}, toToolError(err)
+		case ask != nil:
+			return ask.result(confirmRespondKey), respondOut{}, nil
+		}
+		text := "answered " + out.Answer + ": reply " + out.Reply
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: text}}}, out, nil
+	})
+}
+
+// respondBounds limits answer to the three answers and comment to
+// maxComment characters.
+func respondBounds(root *jsonschema.Schema) {
+	if p := at(root, "answer"); p != nil {
+		p.Enum = []any{service.AnswerAccepted, service.AnswerTentative, service.AnswerDeclined}
+	}
+	if p := at(root, "comment"); p != nil {
+		p.MaxLength = ip(maxComment)
+	}
+}
+
+// respond runs once, or twice when the person is asked (E19), as
+// deleteEvent does: who cannot be asked first, then the account's answers
+// switch and MCP switch, then the question about the answer as the agenda
+// plans it (PreviewRespond: the title, the organizer, the address it leaves
+// from), bound to the call and the event's version; then the answer.
+func (ss *session) respond(ctx context.Context, req *sdkmcp.CallToolRequest, in respondIn) (respondOut, *question, error) {
+	if err := ss.mayActUnaskedWith(req, CapUnconfirmedRespond, reasonUnconfirmedRespond, "answer to an invitation", "answers"); err != nil {
+		return respondOut{}, nil, err
+	}
+	tgt, err := ss.event(ctx, in.EventID)
+	if err != nil {
+		return respondOut{}, nil, err
+	}
+	if !tgt.info.Answers {
+		return respondOut{}, nil, &toolError{Class: classRefused, Reason: reasonAnswersOff,
+			Message: "answering invitations is off for this account: pcb account answers on",
+			Hint:    "only a person can turn it on, in pcb-ui or with pcb account answers on; do not retry"}
+	}
+	if err := ss.writable(ctx, tgt.info.ID, tgt.ref.CalendarID, noEvent(in.EventID), noEvent(in.EventID)); err != nil {
+		return respondOut{}, nil, err
+	}
+	if tgt.ref.RecurrenceID != nil {
+		return respondOut{}, nil, &toolError{Class: classRefused, Reason: service.RefuseInvitationOccurrence,
+			Message: "one occurrence cannot be answered alone: nothing was sent",
+			Hint:    "answer the whole series with the event_id invitations_list gives"}
+	}
+	answer := service.InvitationAnswer(in.Answer)
+	etag := "" // unconfirmed: answered on whatever version pcb holds
+	if asksForm(req) {
+		declined := refusedErr("the answer was not confirmed: nothing was sent",
+			"the person declined it; do not retry unless they ask for it again")
+		p, err := tgt.ag.PreviewRespond(ctx, tgt.ref, answer)
+		if err != nil {
+			return respondOut{}, nil, respondChanged(sinceAsked(req, confirmRespondKey, writeError(err, in.EventID), declined))
+		}
+		state, err := digest("invitation_respond", in, p.ETag, p.From)
+		if err != nil {
+			return respondOut{}, nil, err
+		}
+		if ask, err := confirmed(req, confirmRespondKey, respondPrompt(p, answer), state, declined); ask != nil || err != nil {
+			return respondOut{}, ask, respondChanged(err)
+		}
+		// The answer is planned again under the calendar's lock: it must be
+		// on the version the person was just asked about.
+		etag = p.ETag
+	}
+	res, err := tgt.ag.RespondInvitation(ctx, tgt.ref, answer, etag, in.Comment)
+	if err != nil {
+		// The event may have changed at Proton while the person was asked.
+		return respondOut{}, nil, respondChanged(sinceAsked(req, confirmRespondKey, respondError(err, in.EventID), changedSinceAsked()))
+	}
+	return respondOut{EventID: in.EventID, Account: tgt.info.Address, CalendarID: tgt.ref.CalendarID, Answer: res.Answer, Reply: res.Reply, Note: res.Note}, nil, nil
+}
+
+// respondError is writeError for an answer, which takes no etag: a
+// conflict is the event changed at Proton since pcb last read it.
+func respondError(err error, eventID string) error {
+	te := toToolError(writeError(err, eventID))
+	if te.Class == classConflict {
+		te.Message = "the invitation changed since pcb last read it: nothing was sent"
+		te.Hint = "list the invitations again (invitations_list), check the answer still applies, then call again"
+	}
+	return te
+}
+
+// respondChanged is err with, for pcb:changed-since-asked, what an agent
+// does about an answer: it has no etag to read again, so it lists the
+// invitations again.
+func respondChanged(err error) error {
+	var te *toolError
+	if errors.As(err, &te) && te.Reason == reasonChangedSinceAsked {
+		c := *te
+		c.Message = "the invitation changed while the person was asked, or this call is not the one they answered: nothing was sent"
+		c.Hint = "list the invitations again with invitations_list, check the answer still applies, then call again: the person is asked again"
+		return &c
+	}
+	return err
+}
+
+// respondPrompt is the question about an answer. The title and the
+// organizer are a third party's text: one line each, without control or
+// direction-changing characters, cut short (service.Display, as the
+// answers' activity shows them), each inside quotes it cannot close.
+func respondPrompt(p service.RespondPreview, answer service.InvitationAnswer) string {
+	return fmt.Sprintf("Answer %q from %q with %s? pcb emails your answer to the organizer from %s.",
+		service.DisplayTitle(p.Title), service.Display(p.Organizer), answer, service.Display(p.From))
 }

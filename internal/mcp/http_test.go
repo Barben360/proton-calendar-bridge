@@ -359,7 +359,7 @@ func TestRemoteMCPServesReadTools(t *testing.T) {
 	t.Parallel()
 	r := newRemote(t, newHub(), nil)
 	cs := r.client(t, r.add(t, access.Token{Name: "agent", Caps: []string{"read"}}))
-	want := []string{"calendars_list", "event_get", "events_list", "events_search", "free_busy", "status"}
+	want := []string{"calendars_list", "event_get", "events_list", "events_search", "free_busy", "invitations_list", "status"}
 	if got, _ := toolNames(t, cs); !slices.Equal(got, want) {
 		t.Errorf("tools = %v, want %v", got, want)
 	}

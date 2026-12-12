@@ -121,3 +121,30 @@ func keys(m map[string]json.RawMessage) []string {
 	}
 	return out
 }
+
+// PutPersonalDefaults sends "Notifications": null: the row takes the
+// calendar's default alarms (Proton's rule on an accepted invitation).
+func TestPutPersonalDefaults(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	id := r.f.AddEvent(r.cal, protontest.Event{UID: "d@x", Start: 1, End: 2, AddressKeyPacket: true,
+		Notifications: []protontest.Notification{{Type: 1, Trigger: "-PT30M"}}})
+	if err := events.PutPersonalDefaults(t.Context(), r.c, r.cal, id, events.Value("#3CBB3A")); err != nil {
+		t.Fatalf("PutPersonalDefaults: %v", err)
+	}
+	calls := r.f.PersonalCalls()
+	if len(calls) != 1 || string(calls[0].Body["Notifications"]) != "null" || string(calls[0].Body["Color"]) != `"#3CBB3A"` || len(calls[0].Body) != 2 {
+		t.Fatalf("personal calls %+v, want one with Notifications null and the colour", calls)
+	}
+	rows, err := events.ListByUID(t.Context(), r.c, r.cal, "d@x")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListByUID: %d rows, %v", len(rows), err)
+	}
+	var f struct{ Notifications json.RawMessage }
+	if err := json.Unmarshal(rows[0].Raw, &f); err != nil || string(f.Notifications) != "null" {
+		t.Errorf("the row's Notifications %s, %v; want null", f.Notifications, err)
+	}
+	if err := events.PutPersonalDefaults(t.Context(), r.c, "", id, events.Null[string]()); err == nil || len(r.f.PersonalCalls()) != 1 {
+		t.Errorf("an empty calendar ID = %v, want an error and nothing sent", err)
+	}
+}

@@ -1578,8 +1578,8 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
     listener) and serves the agent in process (§13) [verified: `TestMCPStdioBecomesTheDaemon`,
     `TestRunWithoutListenerOpensNoPort`; `make rehearse` step 22].
 - **Tools**, exactly: `status`, `calendars_list`, `free_busy` (capability `freebusy`); `events_list`, `event_get`,
-  `events_search` (`read`); `event_create`, `event_update` (`write`); `event_delete` (`delete`); `login` (`login`);
-  `logout` (`manage`). `tools/list` holds only what the grant allows, and `login` and `logout` are never built for
+  `events_search`, `invitations_list` (`read`); `event_create`, `event_update` (`write`); `event_delete` (`delete`);
+  `invitation_respond` (`respond`, 2026-12-12); `login` (`login`); `logout` (`manage`). `tools/list` holds only what the grant allows, and `login` and `logout` are never built for
   remote [verified: `TestToolsListFollowsTheGrant`, `TestWriteToolsAbsentForReadGrant`, `TestLoginAndLogoutNeverRemote`].
   Every result carries `structuredContent` with an `outputSchema` and a one-line text; annotations: `readOnlyHint`
   on the reads, `destructiveHint` on `event_delete` and `logout`. A tool error is a result with `isError` whose text
@@ -1589,18 +1589,22 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   schema) [verified: `TestErrorClasses`].
 - **Grants.** Capabilities `freebusy` < `read` < `write`, plus `delete` (needs `write`: refused otherwise),
   `unconfirmed-delete` (brings `delete`; a delete or sign-out nobody can confirm is refused without it, 2026-11-19, and so
-  is an update removing occurrences, 2026-11-25),
+  is an update removing occurrences, 2026-11-25), `respond` (brings `read`, never `write`) and `unconfirmed-respond` (brings
+  `respond`; an answer to an invitation nobody can confirm is refused without it, 2026-12-12),
   `login` and `manage` (stdio only, refused on tokens); `read` brings `freebusy`, `write` brings `read`
-  [verified: `TestParseCapsAppliesImplications`, `TestMCPTokenRefusesLoginCap`, `TestMCPTokenRefusesDeleteWithoutWrite`].
-  stdio profiles: `full` (all six, the default since 2026-11-14) and `read-only` (`read` + `login`); `--allow` replaces
-  the profile [verified: `TestProfiles`, `TestMCPStdioBecomesTheDaemon`, `TestMCPStdioRelaysToARunningDaemon`]. A grant names accounts (address, case-insensitive, or local ID; none: every account,
+  [verified: `TestParseCapsAppliesImplications`, `TestParseCapsRespondImplications`, `TestMCPTokenRefusesLoginCap`, `TestMCPTokenRefusesDeleteWithoutWrite`].
+  stdio profiles: `full` (`write`, `delete`, `respond`, `login`, `manage` and what they bring, never an `unconfirmed-*`; the
+  default since 2026-11-14, `respond` since 2026-12-12) and `read-only` (`read` + `login`); `--allow` replaces
+  the profile [verified: `TestProfiles`, `TestMCPStdioBecomesTheDaemon`, `TestMCPStdioRelaysToARunningDaemon`,
+  `TestFullProfileHasRespondNotUnconfirmed`]. A token stored before `respond` existed keeps the
+  capabilities it was saved with and lists no `invitation_respond` [verified: `TestOldTokenWithoutRespond`]. A grant names accounts (address, case-insensitive, or local ID; none: every account,
   later ones included) and, for a token, calendar IDs (none: all). An account outside the grant, pending, with
   MCP off (`pcb account mcp off`, the person's kill switch for every agent) or signed out (`logged-out`) is
   invisible: a call naming it or one of its `event_id`s answers as for something that does not exist (`no account
   X`, `no event X`), and its agenda is never asked [verified: `TestScopedGrantCannotSeeOtherAccounts`,
   `TestMCPOffAccountIsInvisible`, `TestAccountRemovedMidSessionIsNotFound`, `TestEventIDOfAnotherAccountOutsideGrant`,
   `TestEventIDToolsHideAccountsLikeMissing`]. An account whose MCP switch is read-only stays visible but caps every
-  grant at reads: `event_create`, `event_update` (`dry_run` included), `event_delete` and `logout` answer `refused`,
+  grant at reads: `event_create`, `event_update` (`dry_run` included), `event_delete`, `invitation_respond` and `logout` answer `refused`,
   reason `pcb:account-read-only`, before anything is asked of its agenda; `calendars_list` and `event_get` show its
   calendars and events `read_only`, `status` the account `read_only`; the switch is read at every call
   [verified: `TestReadOnlyAccountRefusesChanges`]. An account that needs a login stays visible, so `status` can name the
@@ -1690,6 +1694,48 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   `TestDeleteStillAsksWithOptIn`, `TestRemoteTokenWithoutOptInRefusesUnconfirmedDelete`, `TestRelayCarriesAConfirmation`]. Claude Code 2.1.325
   declares form elicitation and asked exactly `Delete the event on 2026-11-15 10:00 Europe/Paris: «pcb-m8 renamed»?`
   (decline: refused, nothing deleted; accept: deleted) `[verified: live 2026-11-14, spec/experiments/M8-live.md]`; what other clients declare is not known.
+- **Answering an invitation** (`invitation_respond`, 2026-12-12; invitations design §6.5). Input `event_id`, `answer`
+  (`accepted`, `tentative`, `declined`: the schema's enum), `comment` (at most 500 characters: the schema's bound). The checks
+  run in `event_delete`'s order: a client without form elicitation is `refused` before anything is read (reason
+  `pcb:unconfirmed-respond`, the hint naming a client with form elicitation and `unconfirmed-respond`) unless the grant
+  holds `unconfirmed-respond`; then the account's answers switch: off, `refused` with exactly `answering invitations is
+  off for this account: pcb account answers on` (reason `pcb:answers-off`); then the MCP switch and the calendar's write
+  gate (`pcb:account-read-only`, as every write); an occurrence's `event_id` is `refused` `pcb:invitation-occurrence`.
+  With form elicitation the agenda plans the answer without sending (`Agenda.PreviewRespond`) and asks `Answer "<title>"
+  from "<organizer>" with <answer>? pcb emails your answer to the organizer from <from>.`, the title and organizer
+  cleaned as the answers' activity is (one line, no control or direction-changing character, cut at 80 characters,
+  `(no title)` when empty), each inside quotes it cannot close; `decline` or `cancel` is `refused`, nothing
+  sent; the answer is bound to the call, the event's ETag and the address, as a delete's (`pcb:changed-since-asked`,
+  whose hint names `invitations_list`, as the tool takes no etag); the confirmed run passes the ETag it asked on to
+  `Agenda.RespondInvitation`, which compares it with the object's under the calendar's lock, so a sync between the
+  question and the planning is `ErrPreconditionFailed`, nothing sent; the address is bound by the digest only
+  (`RespondInvitation` plans it again, never compares it); once planned, an answer waiting its turn (`answerTurn`)
+  is stopped only by a change of the meeting (`sameMeeting`: SEQUENCE, times, recurrence), not of its text
+  [verified: `TestRespondAsksAndSends`, `TestRespondPromptCleansThirdPartyText`, `TestRespondDeclinedElicitationDoesNothing`,
+  `TestRespondNoFormRefused`, `TestRespondUnconfirmedGrant`, `TestRespondSwitchOffRefused`, `TestRespondReadOnlyRefused`,
+  `TestRespondOccurrenceRefused`, `TestRespondAnswerBoundToItsCall`, `TestRespondOnTheVersionAsked`].
+  `Agenda.RespondInvitation` runs §9's answer (the CalDAV path's `Local.answer`, exactly once): the `AnswerWrite` is built
+  by `answerWriteFor` from the cached rows, on the version the person saw (a newer one at Proton is a 412, `conflict`).
+  The address is the account's first address, in the order of the master row's `ATTENDEE` lines, that holds an attendee
+  of the row and that pcb can send from (the invited one, an alias included, never the primary by default): a keyless
+  one is skipped, and only when every invited address is keyless is it `pcb:invitation` (`pcb cannot send from the
+  invited address: its key is not unlocked`); the account's own event `pcb:invitation` (`the event is not an invitation`), before any call. `comment` is
+  the REPLY's `COMMENT` only: the attendees PUT carries `Status` and `UpdateTime` alone (the shape of Proton's `Comment`
+  is unmeasured). Alarms follow Proton's rule on the master row (`PUT …/personal`): `"Notifications": null` (the
+  calendar's defaults) on accepted or tentative, `[]` on declined, kept as `null` in the intent when they wait for a
+  retry; written only when the status changes as `Local.answer` reads it from Proton (`AnswerWrite.AlarmsOnChange`),
+  not as the cache had it: none when Proton already holds this answer, the rule when the cache was behind; a repeat
+  of an answer still unfinished leaves its intent's alarms as they are, the person's saved since included
+  (`answerAgain`) [verified: `TestRespondAlarmsFollowProton`, `TestRespondRepeatKeepsThePersonsAlarms`]. The result's `reply` is `sent` (recorded), `recorded-later`
+  (the email left, the rest in the background), `not-recorded` (the email left, the event changed: given up, `note`
+  says why) or `none` (already the answer, nothing sent). Its failures keep their codes: `pcb:reply-not-sent` and
+  `pcb:too-many-answers` and `pcb:answer-in-flight` are `retry` (the last two with `retry_after_s`),
+  `pcb:reply-outcome-unknown` `must-act` [verified: `TestRespondSendsAndRecords`, `TestRespondAlarmsRule`,
+  `TestRespondCommentInReply`, `TestRespondNotInvitationRefused`, `TestRespondOccurrenceRefused`,
+  `TestRespondFromTheInvitedAddress`, `TestAnswerFromChoosesTheInvitedAddress`, `TestRespondSwitchOffRefused`,
+  `TestRespondErrors`, `TestRespondErrorMapping`, `TestPutPersonalDefaults`]. The `status` tool keeps its alerts but
+  carries no answer to an invitation, no alert of the answers and no event title or third party's address
+  [verified: `TestStatusKeepsAnswerTitlesAway`].
 - **An update that removes occurrences** (2026-11-25). A series change of `event_update` that removes occurrences
   starting after now is held to a delete's rules. The agenda's dry run decides (`UpdateResult.Dropped`, with the
   expansion `events_list` uses). It drops when fewer occurrences start in the window (from now to the original's last
@@ -2099,7 +2145,8 @@ M8 behaviour (decision 0016; `internal/cli` `mcp*.go`, `internal/mcp`, `internal
   same hint; `pcb status` and `pcb doctor` show `kind mcp` on their daemon line (`daemon: running since T (pid N,
   version V, kind mcp)`) and no listener (§4.1, §15) [verified: `TestStatusAndDoctorNameTheDaemonsKind`, `TestBridgeNamesAnAgentSession`,
   `TestServeLockNamesTheKind`; `make rehearse` step 22].
-- `pcb mcp token add NAME --allow CAPS`: `CAPS` among `freebusy`, `read`, `write`, `delete`, `unconfirmed-delete` (duplicates dropped); `login` or
+- `pcb mcp token add NAME --allow CAPS`: `CAPS` among `freebusy`, `read`, `write`, `delete`, `unconfirmed-delete`, `respond`,
+  `unconfirmed-respond` (duplicates dropped); `login` or
   `manage` is exit 2 `login and manage are stdio only: grant them with pcb mcp --profile`, `delete` without `write` exit 2
   `delete needs write: a grant that may delete may also edit` (ruling R19), an unknown one exit 2 naming the valid ones.
   `--account` (repeatable) must name an account (the daemon's view when one answers; else `no account X`, exit 2) and is

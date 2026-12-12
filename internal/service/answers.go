@@ -188,7 +188,7 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 		return AnswerOutcome{}, preconditionFailed() // turned off since a was planned
 	}
 	if pending != nil {
-		return l.answerAgain(ctx, *pending, alarms, unlock != nil)
+		return l.answerAgain(ctx, *pending, alarms, unlock != nil, a.AlarmsOnChange)
 	}
 
 	var rcp mail.Recipient
@@ -213,6 +213,9 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 	// before are out of these, and those saved after find the intent.
 	personal := l.alarmsOf(alarms)
 	if a.Previous == a.Answer.Status() {
+		if a.AlarmsOnChange {
+			personal = nil // no new answer: Proton's rule does not apply
+		}
 		if len(personal) > 0 {
 			err = l.executePersonal(ctx, w, uid, recoloured(personal, group))
 		}
@@ -375,12 +378,15 @@ func equalAnswer(in store.AnswerIntent, a AnswerWrite) bool {
 // succeeds once in's email left (or none was to), else its outcome is
 // unknown. The alarms last sent are the ones to write: they replace in's
 // when answerMu is held; when it is not, in is being recorded with its own,
-// so other ones are RefuseAnswerInFlight.
-func (l *Local) answerAgain(ctx context.Context, in store.AnswerIntent, alarms *waitingAlarms, held bool) (AnswerOutcome, error) {
+// so other ones are RefuseAnswerInFlight. With onChange
+// (AnswerWrite.AlarmsOnChange) a carries no alarms of its own but Proton's
+// rule for a new answer, which a repeat is not: in's stay as they are,
+// those the person saved since included.
+func (l *Local) answerAgain(ctx context.Context, in store.AnswerIntent, alarms *waitingAlarms, held, onChange bool) (AnswerOutcome, error) {
 	if in.Step != store.StepSent {
 		return AnswerOutcome{}, outcomeUnknown()
 	}
-	same := slices.EqualFunc(in.Alarms, intentAlarms(l.alarmsOf(alarms)), func(x, y store.IntentAlarm) bool {
+	same := onChange || slices.EqualFunc(in.Alarms, intentAlarms(l.alarmsOf(alarms)), func(x, y store.IntentAlarm) bool {
 		return x.EventID == y.EventID && bytes.Equal(x.Notifications, y.Notifications)
 	})
 	switch {
@@ -427,7 +433,7 @@ func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWri
 	if a.Seen && !a.sameMeeting(now) {
 		return AnswerWrite{}, cache.Group{}, preconditionFailed()
 	}
-	now.NoReply = a.NoReply
+	now.NoReply, now.AlarmsOnChange = a.NoReply, a.AlarmsOnChange
 	return now, g, nil
 }
 
@@ -491,13 +497,13 @@ func newIntent(calID, uid string, a AnswerWrite, personal []PersonalWrite, comme
 	return in
 }
 
-// intentAlarms is personal as an intent keeps it; a row's colour is read
-// from the row when the alarms are written.
+// intentAlarms is personal as an intent keeps it: the list, or null for the
+// calendar's defaults (PersonalWrite.Defaults); a row's colour is read from
+// the row when the alarms are written.
 func intentAlarms(personal []PersonalWrite) []store.IntentAlarm {
 	var out []store.IntentAlarm
 	for _, p := range personal {
-		raw, _ := json.Marshal(p.Notifications) // ints and strings: never fails
-		out = append(out, store.IntentAlarm{EventID: p.EventID, Notifications: raw})
+		out = append(out, store.IntentAlarm{EventID: p.EventID, Notifications: p.notifications()})
 	}
 	return out
 }
@@ -1030,8 +1036,8 @@ func alarmsToWrite(in store.AnswerIntent, g cache.Group) ([]PersonalWrite, error
 		if row.ID == "" {
 			continue
 		}
-		p := PersonalWrite{EventID: a.EventID}
-		if err := json.Unmarshal(a.Notifications, &p.Notifications); err != nil {
+		p := PersonalWrite{EventID: a.EventID, Defaults: string(bytes.TrimSpace(a.Notifications)) == "null"}
+		if !p.Defaults && json.Unmarshal(a.Notifications, &p.Notifications) != nil {
 			return nil, errors.New("an unfinished answer's alarms cannot be read")
 		}
 		if !personalHeld([]PersonalWrite{p}, []events.Row{{ID: row.ID, Raw: row.Raw}}) {

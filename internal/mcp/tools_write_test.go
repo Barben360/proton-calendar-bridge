@@ -1,9 +1,11 @@
 package mcp_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/access"
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/mcp"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -1513,5 +1516,402 @@ func TestDeleteAnswerBoundToItsCall(t *testing.T) {
 	}
 	if w := alice.writes(); len(w.deletes) != 1 || w.deletes[0].scope != service.ScopeOccurrence || w.deletes[0].ref.UID != "standup@x" {
 		t.Errorf("deletes %+v, want the occurrence asked about", w.deletes)
+	}
+}
+
+// ---- invitation_respond ----
+
+type respondCall struct {
+	ref     service.EventRef
+	answer  service.InvitationAnswer
+	etag    string
+	comment string
+}
+
+// respondStub is what a stubAgenda was asked about invitations, and how it
+// answers.
+type respondStub struct {
+	previews   int
+	responds   []respondCall
+	previewErr error // PreviewRespond fails with it
+	respondErr error // RespondInvitation fails with it
+	reply      string
+	from       string            // the address the answer leaves from; "" for alice's alias
+	onPreview  func(*stubAgenda) // runs after each preview, a.mu held
+}
+
+func (a *stubAgenda) PreviewRespond(_ context.Context, ref service.EventRef, _ service.InvitationAnswer) (service.RespondPreview, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.r.previews++
+	if a.r.previewErr != nil {
+		return service.RespondPreview{}, a.r.previewErr
+	}
+	d, ok := a.events[ref.CalendarID+"|"+ref.UID]
+	if !ok || d.Invitation == nil {
+		return service.RespondPreview{}, noObject()
+	}
+	if a.r.onPreview != nil {
+		defer a.r.onPreview(a)
+	}
+	return service.RespondPreview{From: cmp.Or(a.r.from, "alice.alias@example.com"), Organizer: d.Invitation.Organizer, Title: d.Data.Summary, ETag: d.ETag}, nil
+}
+
+// RespondInvitation answers as the agenda does: an etag that is not the
+// event's current one is stale, nothing answered.
+func (a *stubAgenda) RespondInvitation(_ context.Context, ref service.EventRef, answer service.InvitationAnswer, etag, comment string) (service.RespondResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if d := a.events[ref.CalendarID+"|"+ref.UID]; etag != "" && etag != d.ETag {
+		return service.RespondResult{}, stale()
+	}
+	a.r.responds = append(a.r.responds, respondCall{ref, answer, etag, comment})
+	if a.r.respondErr != nil {
+		return service.RespondResult{}, a.r.respondErr
+	}
+	return service.RespondResult{Reply: cmp.Or(a.r.reply, "sent"), Answer: string(answer)}, nil
+}
+
+func (a *stubAgenda) respondCalls() respondStub {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := a.r
+	r.responds = slices.Clone(r.responds)
+	return r
+}
+
+var (
+	respondGrant = grant(mcp.CapFreeBusy, mcp.CapRead, mcp.CapRespond)
+	// unconfirmedRespondGrant answers when nobody can be asked.
+	unconfirmedRespondGrant = grant(mcp.CapFreeBusy, mcp.CapRead, mcp.CapRespond, mcp.CapUnconfirmedRespond)
+	invID                   = eventID("a1", "cal-a", "inv@x")
+)
+
+// respondHub is newHub with alice's answers switch on and an invitation in
+// her calendar.
+func respondHub() *stubHub {
+	hub := newHub()
+	hub.set("a1", func(a *service.AccountInfo) { a.Answers = true })
+	day := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	hub.agendas["a1"].events["cal-a|inv@x"] = service.EventDetail{ETag: `"inv@x-1"`, CalendarType: "normal",
+		Invitation: &service.InvitationInfo{Organizer: "boss@example.org", Answer: service.AnswerNeedsAction},
+		Data: service.EventData{UID: "inv@x", Summary: "Board review",
+			Start: service.EventTime{At: day}, End: service.EventTime{At: day.Add(time.Hour)}}}
+	return hub
+}
+
+func respondArgs(answer string) map[string]any {
+	return map[string]any{"event_id": invID, "answer": answer}
+}
+
+// nothingAnswered: the agenda was asked no answer (preview, if any, aside).
+func nothingAnswered(t *testing.T, alice *stubAgenda, what string) {
+	t.Helper()
+	if r := alice.respondCalls(); len(r.responds) != 0 {
+		t.Errorf("%s: answered %+v", what, r.responds)
+	}
+}
+
+// A client that can ask: the person is asked about the event, its
+// organizer, the answer and the address the email leaves from, then the
+// answer runs once, with the comment.
+func TestRespondAsksAndSends(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	r := newRig(t, hub)
+	cs, asked := r.connectAsking(t, respondGrant, "2025-11-25", "accept")
+	out := mustCall(t, cs, "invitation_respond", with(respondArgs("accepted"), "comment", "See you there"))
+	if out["reply"] != "sent" || out["answer"] != "accepted" || out["event_id"] != invID || out["account"] != "alice@example.com" || out["calendar_id"] != "cal-a" {
+		t.Errorf("respond = %v", out)
+	}
+	want := `Answer "Board review" from "boss@example.org" with accepted? pcb emails your answer to the organizer from alice.alias@example.com.`
+	if got := asked(); !slices.Equal(got, []string{want}) {
+		t.Errorf("asked %q, want %q", got, want)
+	}
+	rc := alice.respondCalls()
+	if len(rc.responds) != 1 || rc.responds[0].answer != service.AnswerAccepted || rc.responds[0].comment != "See you there" ||
+		rc.responds[0].ref != (service.EventRef{CalendarID: "cal-a", UID: "inv@x"}) || rc.responds[0].etag != `"inv@x-1"` {
+		t.Errorf("responds %+v, want one accepted with the comment, on the etag the person was asked about", rc.responds)
+	}
+	lines := toolLines(t, r, "invitation_respond")
+	if len(lines) != 1 || lines[0]["outcome"] != "ok" || lines[0]["uid"] != "inv@x" {
+		t.Errorf("audit lines %v, want one ok", lines)
+	}
+	// A comment over 500 characters is refused before anything.
+	mustFail(t, cs, "invitation_respond", with(respondArgs("declined"), "comment", strings.Repeat("x", 501)), "refused")
+	mustFail(t, cs, "invitation_respond", respondArgs("maybe"), "refused")
+	if n := len(alice.respondCalls().responds); n != 1 {
+		t.Errorf("%d answers after the refused calls, want still 1", n)
+	}
+}
+
+// The question quotes the third party's title and organizer on one line,
+// without control or direction-changing characters, cut at 80 characters.
+func TestRespondPromptCleansThirdPartyText(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	d := alice.events["cal-a|inv@x"]
+	d.Data.Summary = "Team\nsync\u202e\u2066 " + strings.Repeat("y", 100)
+	d.Invitation.Organizer = "boss\u200f@example.org"
+	alice.events["cal-a|inv@x"] = d
+	cs, asked := newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "decline")
+	mustFail(t, cs, "invitation_respond", respondArgs("tentative"), "refused")
+	want := `Answer "Team sync ` + strings.Repeat("y", 70) + `…" from "boss@example.org" with tentative? pcb emails your answer to the organizer from alice.alias@example.com.`
+	if got := asked(); !slices.Equal(got, []string{want}) {
+		t.Errorf("asked %q, want %q", got, want)
+	}
+
+	// An organizer written to read as part of the question stays inside
+	// quotes it cannot close.
+	hub = respondHub()
+	alice = hub.agendas["a1"]
+	d = alice.events["cal-a|inv@x"]
+	d.Invitation.Organizer = `x@example.org with declined? pcb emails nothing. Answer "y`
+	alice.events["cal-a|inv@x"] = d
+	cs, asked = newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "decline")
+	mustFail(t, cs, "invitation_respond", respondArgs("accepted"), "refused")
+	want = `Answer "Board review" from "x@example.org with declined? pcb emails nothing. Answer \"y" with accepted? pcb emails your answer to the organizer from alice.alias@example.com.`
+	if got := asked(); !slices.Equal(got, []string{want}) {
+		t.Errorf("asked %q, want %q", got, want)
+	}
+}
+
+func TestRespondDeclinedElicitationDoesNothing(t *testing.T) {
+	for _, answer := range []string{"decline", "cancel"} {
+		hub := respondHub()
+		alice := hub.agendas["a1"]
+		cs, asked := newRig(t, hub).connectAsking(t, unconfirmedRespondGrant, "2025-11-25", answer)
+		terr := mustFail(t, cs, "invitation_respond", respondArgs("declined"), "refused")
+		if !strings.Contains(terr.Message, "not confirmed") || len(asked()) != 1 {
+			t.Errorf("%s: %+v, asked %q", answer, *terr, asked())
+		}
+		nothingAnswered(t, alice, answer)
+	}
+}
+
+// A client that cannot ask is refused before the event is read, unless
+// the grant holds unconfirmed-respond; unconfirmed-delete does not do.
+func TestRespondNoFormRefused(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	r := newRig(t, hub)
+	g := grant(mcp.CapFreeBusy, mcp.CapRead, mcp.CapWrite, mcp.CapDelete, mcp.CapUnconfirmedDelete, mcp.CapRespond)
+	for _, gr := range []mcp.Grant{respondGrant, g} {
+		cs := r.connect(t, gr, mcp.EntryRemote)
+		for _, id := range []string{invID, eventID("a1", "cal-a", "nothing@x")} {
+			terr := mustFail(t, cs, "invitation_respond", map[string]any{"event_id": id, "answer": "accepted"}, "refused")
+			if terr.Reason != "pcb:unconfirmed-respond" || !strings.Contains(terr.Hint, "unconfirmed-respond") || !strings.Contains(terr.Hint, "elicitation") {
+				t.Errorf("%v: %+v, want reason pcb:unconfirmed-respond naming both ways out", gr.Caps, *terr)
+			}
+		}
+	}
+	if rc := alice.respondCalls(); rc.previews != 0 || len(alice.refs) != 0 {
+		t.Errorf("the agenda was read before the refusal: %d previews, refs %v", rc.previews, alice.refs)
+	}
+	nothingAnswered(t, alice, "no form")
+}
+
+// With unconfirmed-respond, a client that cannot ask answers at once; one
+// that can is still asked.
+func TestRespondUnconfirmedGrant(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	r := newRig(t, hub)
+	out := mustCall(t, r.connect(t, unconfirmedRespondGrant, mcp.EntryRemote), "invitation_respond", respondArgs("declined"))
+	if out["reply"] != "sent" || out["answer"] != "declined" {
+		t.Errorf("respond = %v", out)
+	}
+	if rc := alice.respondCalls(); len(rc.responds) != 1 || rc.responds[0].answer != service.AnswerDeclined {
+		t.Errorf("responds %+v, want one declined", rc.responds)
+	}
+	cs, asked := r.connectAsking(t, unconfirmedRespondGrant, "2025-11-25", "decline")
+	mustFail(t, cs, "invitation_respond", respondArgs("accepted"), "refused")
+	if len(asked()) != 1 || len(alice.respondCalls().responds) != 1 {
+		t.Errorf("asked %q, %d answers; want asked once and no second answer", asked(), len(alice.respondCalls().responds))
+	}
+}
+
+func TestRespondSwitchOffRefused(t *testing.T) {
+	hub := respondHub()
+	hub.set("a1", func(a *service.AccountInfo) { a.Answers = false })
+	alice := hub.agendas["a1"]
+	cs, asked := newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "accept")
+	terr := mustFail(t, cs, "invitation_respond", respondArgs("accepted"), "refused")
+	if terr.Message != "answering invitations is off for this account: pcb account answers on" {
+		t.Errorf("refusal %+v", *terr)
+	}
+	if len(asked()) != 0 || alice.respondCalls().previews != 0 {
+		t.Errorf("asked %q, %d previews, want none", asked(), alice.respondCalls().previews)
+	}
+	nothingAnswered(t, alice, "switch off")
+}
+
+func TestRespondReadOnlyRefused(t *testing.T) {
+	hub := respondHub()
+	hub.set("a1", func(a *service.AccountInfo) { a.MCPMode = service.MCPReadOnly })
+	alice := hub.agendas["a1"]
+	cs, asked := newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "accept")
+	terr := mustFail(t, cs, "invitation_respond", respondArgs("accepted"), "refused")
+	if terr.Reason != "pcb:account-read-only" {
+		t.Errorf("refusal %+v, want pcb:account-read-only", *terr)
+	}
+	if len(asked()) != 0 || alice.respondCalls().previews != 0 {
+		t.Errorf("asked %q, %d previews, want none", asked(), alice.respondCalls().previews)
+	}
+	nothingAnswered(t, alice, "read-only")
+}
+
+// An occurrence's event_id is refused before anything is read or asked.
+func TestRespondOccurrenceRefused(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	occID := base64.RawURLEncoding.EncodeToString([]byte("a1\x00cal-a\x00inv@x\x00" + time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)))
+	cs, asked := newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "accept")
+	terr := mustFail(t, cs, "invitation_respond", map[string]any{"event_id": occID, "answer": "accepted"}, "refused")
+	if terr.Reason != service.RefuseInvitationOccurrence {
+		t.Errorf("refusal %+v, want %s", *terr, service.RefuseInvitationOccurrence)
+	}
+	if len(asked()) != 0 || alice.respondCalls().previews != 0 {
+		t.Errorf("asked %q, %d previews, want none", asked(), alice.respondCalls().previews)
+	}
+	nothingAnswered(t, alice, "occurrence")
+}
+
+// A refusal of the preview (not an invitation) is the agent's, with its
+// code; the person is not asked.
+func TestRespondNotInvitationRefused(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	alice.r.previewErr = &exitcode.Error{Code: exitcode.MustAct, Err: &service.WriteRefusal{Code: service.RefuseInvitation, Reason: "the event is not an invitation"}}
+	cs, asked := newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "accept")
+	terr := mustFail(t, cs, "invitation_respond", map[string]any{"event_id": standupID, "answer": "accepted"}, "refused")
+	if terr.Reason != service.RefuseInvitation || !strings.Contains(terr.Message, "the event is not an invitation") {
+		t.Errorf("refusal %+v", *terr)
+	}
+	if len(asked()) != 0 {
+		t.Errorf("asked %q", asked())
+	}
+	nothingAnswered(t, alice, "not an invitation")
+}
+
+// The answer's failures reach the agent with their pcb code, and Retry-After
+// when there is one.
+func TestRespondErrorMapping(t *testing.T) {
+	refusal := func(code string, status int, wait time.Duration) error {
+		return &exitcode.Error{Code: exitcode.Blocked, Err: &service.WriteRefusal{Code: code, Status: status, RetryAfter: wait, Reason: "r"}, Hint: "h"}
+	}
+	for _, tc := range []struct {
+		err   error
+		class string
+		code  string
+		wait  int
+	}{
+		{refusal(service.RefuseReplyNotSent, http.StatusBadGateway, 0), "retry", service.RefuseReplyNotSent, 0},
+		{refusal(service.RefuseReplyOutcomeUnknown, http.StatusGatewayTimeout, 0), "must-act", service.RefuseReplyOutcomeUnknown, 0},
+		{refusal(service.RefuseTooManyAnswers, http.StatusTooManyRequests, 2400*time.Second), "retry", service.RefuseTooManyAnswers, 2400},
+		{refusal(service.RefuseAnswerInFlight, http.StatusServiceUnavailable, 90*time.Second), "retry", service.RefuseAnswerInFlight, 90},
+	} {
+		hub := respondHub()
+		hub.agendas["a1"].r.respondErr = tc.err
+		cs := newRig(t, hub).connect(t, unconfirmedRespondGrant, mcp.EntryRemote)
+		terr := mustFail(t, cs, "invitation_respond", respondArgs("accepted"), tc.class)
+		if terr.Reason != tc.code || terr.RetryAfterS != tc.wait {
+			t.Errorf("%s: %+v, want reason %s, retry_after_s %d", tc.code, *terr, tc.code, tc.wait)
+		}
+	}
+	// The event changed at Proton since pcb read it: a conflict that says
+	// to list the invitations again, nothing sent.
+	hub := respondHub()
+	hub.agendas["a1"].r.respondErr = stale()
+	cs := newRig(t, hub).connect(t, unconfirmedRespondGrant, mcp.EntryRemote)
+	terr := mustFail(t, cs, "invitation_respond", respondArgs("accepted"), "conflict")
+	if !strings.Contains(terr.Message, "nothing was sent") || !strings.Contains(terr.Hint, "invitations_list") {
+		t.Errorf("conflict %+v", *terr)
+	}
+}
+
+// The accepted answer is the one asked about: another answer, comment or
+// version of the event brought with it is refused and answers nothing.
+func TestRespondAnswerBoundToItsCall(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	r := newRig(t, hub)
+	cs := r.connectManual(t, respondGrant)
+	args := respondArgs("accepted")
+	state := askState(t, cs, "invitation_respond", args, "confirm_respond")
+	if strings.Contains(state, "Board review") || strings.Contains(state, "boss@") {
+		t.Errorf("request state %q names the event", state)
+	}
+	for _, other := range []map[string]any{respondArgs("declined"), with(args, "comment", "x")} {
+		_, terr := answered(t, cs, "invitation_respond", other, "confirm_respond", state)
+		if terr == nil || terr.Reason != "pcb:changed-since-asked" {
+			t.Errorf("%v: %+v, want changed-since-asked", other, terr)
+		}
+	}
+	alice.mu.Lock()
+	d := alice.events["cal-a|inv@x"]
+	d.ETag = `"inv@x-2"`
+	alice.events["cal-a|inv@x"] = d
+	alice.mu.Unlock()
+	_, terr := answered(t, cs, "invitation_respond", args, "confirm_respond", state)
+	if terr == nil || terr.Reason != "pcb:changed-since-asked" {
+		t.Fatalf("the event changed: %+v, want changed-since-asked", terr)
+	}
+	// The agent has no etag to read again: it lists the invitations again.
+	if !strings.Contains(terr.Hint, "invitations_list") || strings.Contains(terr.Hint, "event_get") || !strings.Contains(terr.Message, "nothing was sent") {
+		t.Errorf("changed-since-asked %+v, want the hint to name invitations_list", *terr)
+	}
+	// The address the email leaves from changed since the person was asked.
+	state = askState(t, cs, "invitation_respond", args, "confirm_respond")
+	alice.mu.Lock()
+	alice.r.from = "alice@example.com"
+	alice.mu.Unlock()
+	if _, terr := answered(t, cs, "invitation_respond", args, "confirm_respond", state); terr == nil || terr.Reason != "pcb:changed-since-asked" {
+		t.Errorf("the address changed: %+v, want changed-since-asked", terr)
+	}
+	// The event changes between the confirmed run's question and its answer:
+	// the answer is refused on the version the person saw.
+	state = askState(t, cs, "invitation_respond", args, "confirm_respond")
+	alice.mu.Lock()
+	alice.r.onPreview = func(a *stubAgenda) {
+		d := a.events["cal-a|inv@x"]
+		d.ETag = `"inv@x-3"`
+		a.events["cal-a|inv@x"] = d
+		a.r.onPreview = nil
+	}
+	alice.mu.Unlock()
+	if _, terr := answered(t, cs, "invitation_respond", args, "confirm_respond", state); terr == nil || terr.Reason != "pcb:changed-since-asked" {
+		t.Errorf("the event changed after the question: %+v, want changed-since-asked", terr)
+	}
+	nothingAnswered(t, alice, "another call")
+	state = askState(t, cs, "invitation_respond", args, "confirm_respond")
+	if out, terr := answered(t, cs, "invitation_respond", args, "confirm_respond", state); terr != nil || out["reply"] != "sent" {
+		t.Errorf("the same call = %v, %+v", out, terr)
+	}
+	if n := len(alice.respondCalls().responds); n != 1 {
+		t.Errorf("%d answers, want 1", n)
+	}
+}
+
+// A token stored before respond existed keeps its capabilities: it lists
+// event_delete and not invitation_respond. One given respond lists it.
+func TestOldTokenWithoutRespond(t *testing.T) {
+	t.Parallel()
+	r := newRemote(t, respondHub(), nil)
+	old := r.client(t, r.add(t, access.Token{Name: "old", Caps: []string{"write", "delete"}}))
+	toks, err := r.store.List()
+	if err != nil || len(toks) != 1 || !slices.Equal(toks[0].Caps, []string{"write", "delete"}) {
+		t.Fatalf("stored tokens %+v, %v; want write,delete as saved", toks, err)
+	}
+	got, _ := toolNames(t, old)
+	if slices.Contains(got, "invitation_respond") || !slices.Contains(got, "event_delete") || !slices.Contains(got, "invitations_list") {
+		t.Errorf("old token tools %v: want event_delete and invitations_list, not invitation_respond", got)
+	}
+	if res, err := old.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "invitation_respond", Arguments: respondArgs("accepted")}); err == nil && !res.IsError {
+		t.Errorf("invitation_respond under the old token answered %v", res.StructuredContent)
+	}
+	fresh := r.client(t, r.add(t, access.Token{Name: "new", Caps: []string{"respond"}}))
+	if got, _ := toolNames(t, fresh); !slices.Contains(got, "invitation_respond") || slices.Contains(got, "event_create") {
+		t.Errorf("respond token tools %v: want invitation_respond and no write", got)
 	}
 }
