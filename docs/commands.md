@@ -17,7 +17,7 @@ Every `pcb` command, how to pick the account a command acts on, the `--json` out
 | `pcb login resume --captcha-token T` | Finishes a login after you solved the CAPTCHA Proton asked for. |
 | `PCB_TOTP=<code> pcb login resume --totp` | Finishes a login that waits in the daemon for its 2FA code (from `$PCB_TOTP`, else asked; never an argument). |
 | `PCB_MAILBOX_PASSWORD=<password> pcb login resume --mailbox-password` | Finishes a login that waits in the daemon for its mailbox password (from `--mailbox-password-fd`, else `$PCB_MAILBOX_PASSWORD`, else asked; never an argument). A wrong password keeps the login waiting, with no new Proton login; after 3 wrong ones the login is cancelled. |
-| `pcb logout [--yes]` | Revokes the session, through the daemon when it runs; `--yes` discards a store this pcb cannot read. |
+| `pcb logout [--yes]` | Revokes the session, through the daemon when it runs; `--yes` discards a store this pcb cannot read. It also drops the answers to invitations not yet finished and their activity, and turns the answers switch off; it names the unfinished answers it dropped, and `--json` adds them as `answers_dropped` (`{not_sent, outcome_unknown, not_recorded, unreadable}`, absent when none). |
 
 Details: [security](security.md#log-in).
 

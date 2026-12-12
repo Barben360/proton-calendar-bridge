@@ -552,7 +552,7 @@ func TestAccountActionsGoThroughTheHub(t *testing.T) {
 	if got := b.Hub().Accounts()[0]; got.MCP || got.CalDAV {
 		t.Errorf("after SetMCP(off): %+v, want MCP and CalDAV off", got)
 	}
-	if err := act.SignOut(t.Context(), id); err != nil {
+	if _, err := act.SignOut(t.Context(), id); err != nil {
 		t.Fatalf("SignOut: %v", err)
 	}
 	if got := b.Hub().Accounts()[0].Phase; got == "ready" {
@@ -639,7 +639,7 @@ func TestActionsRefuseAfterTheDaemonEnded(t *testing.T) {
 func refused(t *testing.T, act ui.Actions) {
 	t.Helper()
 	for name, err := range map[string]error{
-		"SignOut":     act.SignOut(context.Background(), "a"),
+		"SignOut":     func() error { _, err := act.SignOut(context.Background(), "a"); return err }(),
 		"Remove":      act.Remove(context.Background(), "a"),
 		"SetCalDAV":   act.SetCalDAV(context.Background(), "a", true),
 		"SetMCP":      act.SetMCP(context.Background(), "a", service.MCPReadWrite),

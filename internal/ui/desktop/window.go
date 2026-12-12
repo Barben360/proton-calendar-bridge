@@ -272,6 +272,15 @@ func (w *Window) showErr(err error) {
 	dialog.NewCustom("Something went wrong", "OK", wrapped(msg), w.win).Show()
 }
 
+// inform tells the person text after an action that worked, under title;
+// "" opens nothing.
+func (w *Window) inform(title, text string) {
+	if text == "" {
+		return
+	}
+	dialog.NewCustom(title, "OK", wrapped(text), w.win).Show()
+}
+
 func wrapped(text string) *widget.Label {
 	l := widget.NewLabel(text)
 	l.Wrapping = fyne.TextWrapWord

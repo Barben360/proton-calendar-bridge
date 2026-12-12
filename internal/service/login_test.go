@@ -28,6 +28,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/paths"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/auth"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -1788,5 +1789,63 @@ func TestLogoutWipesAnswers(t *testing.T) {
 	}
 	if _, err := os.Stat(answers.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("answers.sealed remains after logout: %v", err)
+	}
+}
+
+// A logout drops the unfinished answers with answers.sealed: the result
+// counts them by how far each got, so the person learns which may have been
+// emailed and which Proton does not hold. An answer whose status Proton
+// already holds (only reminders were left) is not counted.
+func TestLogoutCountsTheAnswersItDrops(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	answers := store.NewAnswers(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	held := mail.AnswerAccepted.Status()
+	if err := answers.Update(t.Context(), func(l *store.AnswerLog) error {
+		l.Intents = append(l.Intents,
+			store.AnswerIntent{ID: "prepared", Answer: "accepted", Step: store.StepPrepared},
+			store.AnswerIntent{ID: "drafted", Answer: "accepted", Step: store.StepDrafted, DraftID: "d1"},
+			store.AnswerIntent{ID: "sending", Answer: "accepted", Step: store.StepSending},
+			store.AnswerIntent{ID: "sent", Answer: "accepted", Step: store.StepSent},
+			store.AnswerIntent{ID: "noreply", Answer: "declined", NoReply: true, Step: store.StepSent},
+			store.AnswerIntent{ID: "held", Answer: "accepted", Step: store.StepSent, Previous: held})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.svc.Logout(t.Context(), service.LogoutRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := service.DroppedAnswers{NotSent: 2, OutcomeUnknown: 1, NotRecorded: 2}
+	if res.AnswersDropped == nil || *res.AnswersDropped != want {
+		t.Errorf("AnswersDropped = %+v, want %+v", res.AnswersDropped, want)
+	}
+
+}
+
+// A logout with no unfinished answer says nothing of them; one whose log
+// cannot be read still wipes it, and says that what it held is unknown.
+func TestLogoutAnswersNoneOrUnreadable(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	if res, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil || res.AnswersDropped != nil {
+		t.Errorf("Logout = %+v, %v; want no answers dropped", res.AnswersDropped, err)
+	}
+
+	e = newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	answers := store.NewAnswers(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	if err := os.WriteFile(answers.Path, []byte("not sealed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.svc.Logout(t.Context(), service.LogoutRequest{})
+	if err != nil || res.AnswersDropped == nil || *res.AnswersDropped != (service.DroppedAnswers{Unreadable: true}) {
+		t.Errorf("Logout over an unreadable log = %+v, %v; want Unreadable", res.AnswersDropped, err)
+	}
+	if _, err := os.Stat(answers.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an unreadable answers.sealed remains after logout: %v", err)
 	}
 }

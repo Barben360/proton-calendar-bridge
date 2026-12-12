@@ -617,7 +617,16 @@ func (p *accountPane) signInOut() {
 		return
 	}
 	id := p.av.ID
-	p.w.run(p.b, "Working…", func(ctx context.Context) error { return p.w.act.SignOut(ctx, id) }, p.report)
+	var res service.LogoutResult
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		res, err = p.w.act.SignOut(ctx, id)
+		return err
+	}, func(err error) {
+		p.report(err)
+		if err == nil {
+			p.w.inform("Signed out", res.AnswersDropped.Text())
+		}
+	})
 }
 
 func (p *accountPane) report(err error) {

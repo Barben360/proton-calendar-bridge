@@ -870,7 +870,7 @@ func TestViewReadsTheActivityOfASignedOutAccount(t *testing.T) {
 	}
 	// Signing out wipes the log: entries seeded after it stand for the ones a
 	// signed-out account keeps (an expired session, a locked keyring).
-	if err := ui.NewActions(b).SignOut(t.Context(), id); err != nil {
+	if _, err := ui.NewActions(b).SignOut(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	l.seedActivity(t, id, store.ActivityEntry{At: time.Date(2026, 12, 9, 9, 12, 0, 0, time.UTC), Kind: store.ActivityReplySent, Title: "Kickoff", Counterparty: "bob@partner.org", Answer: "accepted", Emailed: true})

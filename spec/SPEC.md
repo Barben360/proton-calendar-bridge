@@ -223,7 +223,20 @@ a second account is a second `service.Local` in the same process, held by
   `TestSubmitTOTPWrongCodesLeaveNothing`].
 - **Sign out, remove.** `pcb logout` signs one account out: session revoked, `secrets.sealed` and
   `pcb.db` wiped, the login reset, the directory, the address and `clients.json` kept (CalDAV passwords
-  stay valid and viewable, decision 0013); it is listed as `logged-out`. `pcb account remove` signs
+  stay valid and viewable, decision 0013); it is listed as `logged-out`. `answers.sealed` is wiped after
+  `secrets.sealed` (the answers in progress and the activity log go with the session they were made
+  under: a reply is never sent from a later login; a failed wipe returns the error and leaves the intents
+  until `pcb logout` runs again, idempotent), and the answers switch is reset to off (`state.json` keeps
+  only the address, the adapter switches and the creation time). The unfinished answers it dropped are
+  counted in `LogoutResult.AnswersDropped` (`--json` `answers_dropped`, absent when none:
+  `{not_sent, outcome_unknown, not_recorded, unreadable}`, the zero ones omitted): `not_sent` before step
+  `sending` (no email left; a draft may be left in Proton Mail's Drafts), `outcome_unknown` at `sending`
+  (the email may or may not have left), `not_recorded` at `sent` with the status not held (the email left,
+  or none was to), `unreadable` when `answers.sealed` could not be read before its wipe; an answer at `sent`
+  whose status Proton holds is not counted. `pcb logout`, `pcb uninstall --delete-data` and pcb-ui's sign-out
+  name them, a line per kind [verified: `TestLogoutWipesAnswers`, `TestLogoutCountsTheAnswersItDrops`,
+  `TestLogoutAnswersNoneOrUnreadable`, `TestLogoutNamesTheAnswersItDropped`,
+  `TestSignOutNamesTheAnswersItDropped`]. `pcb account remove` signs
   out, then deletes the directory, confirmed as `logout --yes` is (`--non-interactive` without `--yes`:
   exit 10); a sign-out the store refuses keeps the directory, and calls in flight finish first;
   a CalDAV request does not wait for a removal: the account being removed is skipped (R39)
