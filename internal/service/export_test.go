@@ -299,3 +299,21 @@ func (l *Local) SetAnswerTimer(f func(d time.Duration) <-chan time.Time) { l.ans
 func AnswerCause(err error) string { return answerCause(err) }
 
 var ErrNotTried = errNotTried
+
+// HoldAlarms registers alarm writes to the rows eventIDs of uid, as an
+// answer waiting for its turn does. left is the rows still to be written,
+// release ends the hold.
+func (l *Local) HoldAlarms(calID, uid string, eventIDs ...string) (left func() []string, release func()) {
+	writes := make([]PersonalWrite, 0, len(eventIDs))
+	for _, id := range eventIDs {
+		writes = append(writes, PersonalWrite{EventID: id})
+	}
+	h := l.holdAlarms(calID, uid, writes)
+	return func() []string {
+		var out []string
+		for _, p := range l.alarmsOf(h) {
+			out = append(out, p.EventID)
+		}
+		return out
+	}, func() { l.releaseAlarms(h) }
+}

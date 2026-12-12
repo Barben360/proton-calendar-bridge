@@ -103,7 +103,8 @@ type AccountView struct {
 	// MailAvailable is whether Proton lets pcb send email for the account,
 	// as the last pass read it; nil when not known yet.
 	MailAvailable *bool
-	// AnswersFrom is the address the replies leave from (the account's).
+	// AnswersFrom is the account's address: the one replies usually leave
+	// from (each leaves from the address invited, an alias included).
 	AnswersFrom string
 	// Activity is the answers' activity, newest first, each with its text
 	// cleaned (service.ActivityView.Text). nil: the log was not read (it
@@ -383,7 +384,9 @@ func (b *Bridge) View(ctx context.Context, now time.Time) View {
 
 // Actions are what the window and the tray ask of the bridge.
 type Actions interface {
-	SignOut(ctx context.Context, id string) error
+	// SignOut returns what the sign-out did: the unfinished answers it
+	// dropped are told to the person.
+	SignOut(ctx context.Context, id string) (service.LogoutResult, error)
 	Remove(ctx context.Context, id string) error
 	SetCalDAV(ctx context.Context, id string, on bool) error
 	SetMCP(ctx context.Context, id string, mode service.MCPMode) error
@@ -429,13 +432,12 @@ func (a actions) api(id string) (service.API, error) {
 	return api, err
 }
 
-func (a actions) SignOut(ctx context.Context, id string) error {
+func (a actions) SignOut(ctx context.Context, id string) (service.LogoutResult, error) {
 	h, err := a.hub()
 	if err != nil {
-		return err
+		return service.LogoutResult{}, err
 	}
-	_, err = h.SignOut(ctx, id, service.LogoutRequest{})
-	return err
+	return h.SignOut(ctx, id, service.LogoutRequest{})
 }
 
 func (a actions) Remove(ctx context.Context, id string) error {

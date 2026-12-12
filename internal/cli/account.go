@@ -310,7 +310,8 @@ func (a *app) accountAnswers(cmd *cobra.Command) (service.AnswersView, service.A
 }
 
 // answersText is pcb account answers' text: the switch, what Proton allows,
-// where replies come from and the activity, newest first.
+// where replies come from (the address invited, an alias included: the
+// account's is only the usual one) and the activity, newest first.
 func answersText(info service.AccountInfo, v service.AnswersView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Answers of %s: %s.\n", accountName(info), onOff(v.On))
@@ -320,7 +321,7 @@ func answersText(info service.AccountInfo, v service.AnswersView) string {
 	}
 	fmt.Fprintf(&b, "Proton lets pcb send email: %s.\n", mail)
 	if v.From != "" {
-		fmt.Fprintf(&b, "Replies are sent from %s.\n", service.Display(v.From))
+		fmt.Fprintf(&b, "Replies are sent from the address you were invited on (usually %s).\n", service.Display(v.From))
 	}
 	if len(v.Activity) == 0 {
 		b.WriteString("No activity yet.")

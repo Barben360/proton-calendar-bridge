@@ -8,6 +8,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -63,9 +64,78 @@ func pendingAnswers(log store.AnswerLog, running func(id string) bool) []Pending
 	return out
 }
 
+// DroppedAnswers counts the unfinished answers a logout dropped, by how far
+// each got: NotSent left no email (a draft may be left in Proton Mail's
+// Drafts), OutcomeUnknown may or may not have been emailed, NotRecorded was
+// emailed (or needed no email) but Proton does not hold its status.
+// Unreadable: answers.sealed could not be read, so what it held is unknown.
+// An answer whose status Proton holds, with only its reminders or single
+// dates left, is not counted.
+type DroppedAnswers struct {
+	NotSent        int  `json:"not_sent,omitempty"`
+	OutcomeUnknown int  `json:"outcome_unknown,omitempty"`
+	NotRecorded    int  `json:"not_recorded,omitempty"`
+	Unreadable     bool `json:"unreadable,omitempty"`
+}
+
+// droppedAnswers counts the unfinished answers of log (err: it could not be
+// read); nil when there is nothing to tell.
+func droppedAnswers(log store.AnswerLog, err error) *DroppedAnswers {
+	if err != nil {
+		return &DroppedAnswers{Unreadable: true}
+	}
+	var d DroppedAnswers
+	for _, in := range log.Intents {
+		switch {
+		case in.Step == store.StepSending:
+			d.OutcomeUnknown++
+		case in.Step == store.StepSent && in.Previous != mail.Answer(in.Answer).Status():
+			d.NotRecorded++
+		case in.Step != store.StepSent:
+			d.NotSent++
+		}
+	}
+	if d == (DroppedAnswers{}) {
+		return nil
+	}
+	return &d
+}
+
+// Text is what pcb logout and pcb-ui say of d, one line per kind; "" for
+// nil.
+func (d *DroppedAnswers) Text() string {
+	if d == nil {
+		return ""
+	}
+	answers := func(n int) string {
+		if n == 1 {
+			return "1 answer to an invitation"
+		}
+		return strconv.Itoa(n) + " answers to invitations"
+	}
+	var lines []string
+	if d.Unreadable {
+		lines = append(lines, "The answers to invitations in progress could not be read before they were dropped: "+
+			"check Proton Mail's Sent folder for any that left.")
+	}
+	if d.OutcomeUnknown > 0 {
+		lines = append(lines, "Dropped "+answers(d.OutcomeUnknown)+" that may or may not have been emailed: "+
+			"check Proton Mail's Sent folder (one not sent is left in Drafts).")
+	}
+	if d.NotRecorded > 0 {
+		lines = append(lines, "Dropped "+answers(d.NotRecorded)+" that left by email (or needed none) "+
+			"but that your Proton calendar does not hold yet.")
+	}
+	if d.NotSent > 0 {
+		lines = append(lines, "Dropped "+answers(d.NotSent)+" before any email left: answer again once signed in.")
+	}
+	return strings.Join(lines, "\n")
+}
+
 // AnswersView is what pcb account answers shows: the switch, whether Proton
-// lets pcb send email (nil: not known, as outside Serve), the address the
-// replies are sent from, and the activity, newest first.
+// lets pcb send email (nil: not known, as outside Serve), the account's
+// address (From: the one replies usually leave from; each leaves from the
+// address invited, an alias included), and the activity, newest first.
 type AnswersView struct {
 	On            bool           `json:"on"`
 	MailAvailable *bool          `json:"mail_available"`
@@ -127,6 +197,12 @@ func Display(s string) string {
 		return s
 	}
 	return string([]rune(s)[:maxShown]) + "…"
+}
+
+// OneLine is s cleaned as Display cleans it, but whole: for text the person
+// must see all of before it leaves, as the note emailed with an answer.
+func OneLine(s string) string {
+	return clean(s)
 }
 
 // DisplayTitle is Display of an event's title, or noTitle when it is empty.
@@ -224,7 +300,7 @@ func ActivityText(e store.ActivityEntry) string {
 		case e.Held == store.HeldYes && e.Answer != "":
 			text = answer + " recorded in Proton; anything still waiting was dropped"
 		case e.Held == store.HeldUnknown && e.Answer != "":
-			text = answer + " dropped, and pcb could not check that Proton holds it"
+			text = answer + " dropped, and pcb could not tell whether Proton kept it"
 		}
 		if d := clean(e.Detail); d != "" {
 			text += ": " + d

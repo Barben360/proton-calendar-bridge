@@ -307,9 +307,10 @@ var ErrDraftUnread = errors.New("the draft could not be read")
 
 // LoadDraft reads a draft back (after a restart): its state and, when the
 // ICS is attached, the attachment's key, opened with kr. A gone draft is
-// returned with StateGone and no error. A read that failed wraps
-// ErrDraftUnread; any other error is the draft's own (its ICS's key does
-// not open).
+// returned with StateGone and no error, a sent one with StateSent and no
+// error before its attachment is looked at: what left is never taken for a
+// draft to abandon. A read that failed wraps ErrDraftUnread; any other
+// error is the draft's own (its ICS's key does not open).
 func LoadDraft(ctx context.Context, c *api.Client, kr *crypto.KeyRing, draftID string) (Draft, State, error) {
 	m, gone, err := readMessage(ctx, c, draftID)
 	switch {
@@ -317,6 +318,8 @@ func LoadDraft(ctx context.Context, c *api.Client, kr *crypto.KeyRing, draftID s
 		return Draft{}, 0, fmt.Errorf("%w: %w", ErrDraftUnread, err)
 	case gone:
 		return Draft{ID: draftID}, StateGone, nil
+	case stateOf(m) == StateSent:
+		return Draft{ID: draftID}, StateSent, nil
 	}
 	d := Draft{ID: draftID}
 	for _, a := range m.Attachments {
@@ -337,7 +340,7 @@ func LoadDraft(ctx context.Context, c *api.Client, kr *crypto.KeyRing, draftID s
 		d.attID, d.attKey = a.ID, sk
 		break
 	}
-	return d, stateOf(m), nil
+	return d, StateDraft, nil
 }
 
 // SendDraft sends the draft d to the organiser to, sealed for r: a text

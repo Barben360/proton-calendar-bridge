@@ -424,10 +424,14 @@ const answersLimit = 10
 // answersState is the answers switch's sub-line and whether it can be used.
 // Signed out, or with Proton refusing mail while the switch is off, it
 // cannot be turned on. With the switch on it stays usable whatever the mail
-// says, so that it can be turned off.
+// or the session says, so that it can be turned off. The reply leaves from
+// the address invited, which may be an alias: the account's address is only
+// the usual one.
 func answersState(av ui.AccountView) (line string, usable bool) {
 	mailRefused := av.MailAvailable != nil && !*av.MailAvailable
 	switch {
+	case !av.SignedIn && av.Answers: // a session that expired, or a CAPTCHA
+		return "Signed out: answers are not sent until you sign in again.", true
 	case !av.SignedIn:
 		return "Sign in to answer invitations from your calendar apps.", false
 	case mailRefused && av.Answers:
@@ -439,7 +443,7 @@ func answersState(av ui.AccountView) (line string, usable bool) {
 	if from == "" {
 		from = av.Address
 	}
-	return "Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from " + from + ".", true
+	return "Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from the address you were invited on (usually " + from + ").", true
 }
 
 // showAnswers draws the answers switch, its sub-line and the activity.
@@ -617,7 +621,16 @@ func (p *accountPane) signInOut() {
 		return
 	}
 	id := p.av.ID
-	p.w.run(p.b, "Working…", func(ctx context.Context) error { return p.w.act.SignOut(ctx, id) }, p.report)
+	var res service.LogoutResult
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		res, err = p.w.act.SignOut(ctx, id)
+		return err
+	}, func(err error) {
+		p.report(err)
+		if err == nil {
+			p.w.inform("Signed out", res.AnswersDropped.Text())
+		}
+	})
 }
 
 func (p *accountPane) report(err error) {

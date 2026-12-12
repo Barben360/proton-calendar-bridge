@@ -56,6 +56,7 @@ Only `pcb login` offers it. `pcb-ui` and the login page an AI agent opens never 
 - When the stored secrets were written by a newer pcb or another sealer, pcb cannot revoke the session. It says so, asks you to end the session in the Proton web app (Settings, Security, Sessions), then to type `discard` (or run `pcb logout --yes`) to remove the local files.
 - If another process is syncing, the logout finishes and tells you to run it again once that process stops.
 - `pcb logout` keeps the CalDAV clients and the key; `pcb uninstall --delete-data` removes them.
+- `pcb logout` also deletes the answers to invitations pcb has not finished and their activity, and turns the account's answers switch off: an answer given under one session is never emailed from a later one. When it drops unfinished answers it says so, one line per kind: those that may or may not have been emailed (check Proton Mail's Sent folder; one not sent is left in Drafts), those that left by email (or needed none) but that your Proton calendar does not hold yet, and those dropped before any email left (answer them again once signed in). Signing out in pcb-ui says the same.
 
 ## The sealing key
 

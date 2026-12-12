@@ -113,10 +113,12 @@ func (l *Local) executeAnswer(ctx context.Context, w *write, uid string, p plann
 
 // waitingAlarms is the alarm changes of a PUT whose answer waits: no lock
 // is held meanwhile, so newer ones may be saved, which take theirs out
-// (alarmsReplaced). Local.alarmsMu guards writes.
+// (alarmsReplaced). Local.alarmsMu guards writes. order is when they were
+// saved, among those of the other answers that wait.
 type waitingAlarms struct {
 	calID, uid string
 	writes     []PersonalWrite
+	order      uint64
 }
 
 // holdAlarms records the alarm changes of an answer about to wait, until
@@ -125,6 +127,8 @@ func (l *Local) holdAlarms(calID, uid string, writes []PersonalWrite) *waitingAl
 	h := &waitingAlarms{calID: calID, uid: uid, writes: slices.Clone(writes)}
 	l.alarmsMu.Lock()
 	defer l.alarmsMu.Unlock()
+	l.alarmsHeld++
+	h.order = l.alarmsHeld
 	l.alarmsWaiting[h] = true
 	return h
 }
@@ -217,7 +221,13 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 			personal = nil // no new answer: Proton's rule does not apply
 		}
 		if len(personal) > 0 {
-			err = l.executePersonal(ctx, w, uid, recoloured(personal, group))
+			// A save of these alarms, as an alarm-only PUT is, but saved
+			// when this answer's PUT was: they replace the older ones of the
+			// answers that waited before it, not the newer ones of those
+			// that came after it.
+			if err = l.executePersonal(ctx, w, uid, recoloured(personal, group)); err == nil {
+				l.alarmsReplaced(ctx, calID, uid, personal, alarms)
+			}
 		}
 		return AnswerOutcome{Reply: replyNone, Recorded: err == nil}, err
 	}
@@ -609,16 +619,18 @@ func (l *Local) answerRecorded(ctx context.Context, in store.AnswerIntent, entry
 
 // alarmsReplaced takes the alarms of the rows writes was just written to out
 // of the answers to uid that wait, then out of the unfinished one, if there
-// is one: the last ones saved stay. The calendar's lock is held, as it is
-// while an answer's alarms are written (recordAnswer).
-func (l *Local) alarmsReplaced(ctx context.Context, calID, uid string, writes []PersonalWrite) {
+// is one: the last ones saved stay. With by, writes are by's, an answer's
+// that waited: only the answers that waited before it are older. The
+// calendar's lock is held, as it is while an answer's alarms are written
+// (recordAnswer).
+func (l *Local) alarmsReplaced(ctx context.Context, calID, uid string, writes []PersonalWrite, by *waitingAlarms) {
 	stale := func(a store.IntentAlarm) bool {
 		return slices.ContainsFunc(writes, func(p PersonalWrite) bool { return p.EventID == a.EventID })
 	}
 	waited := false
 	l.alarmsMu.Lock()
 	for h := range l.alarmsWaiting {
-		if h.calID == calID && h.uid == uid {
+		if h.calID == calID && h.uid == uid && (by == nil || h.order < by.order) {
 			n := len(h.writes)
 			h.writes = slices.DeleteFunc(h.writes, func(p PersonalWrite) bool { return stale(store.IntentAlarm{EventID: p.EventID}) })
 			waited = waited || len(h.writes) < n
@@ -1055,7 +1067,10 @@ const (
 	dropUninvited = "the account is no longer invited"
 	dropChanged   = "the organizer changed the event"
 	dropElsewhere = "the invitation was answered elsewhere"
-	dropKeyless   = "pcb cannot send from the invited address: its key is not unlocked"
+	// dropOtherShown is dropElsewhere's words when Proton only acknowledged
+	// pcb's status (dropEntry).
+	dropOtherShown = "the invitation shows another answer"
+	dropKeyless    = "pcb cannot send from the invited address: its key is not unlocked"
 )
 
 // calendarGone is dropGone for a calendar Proton no longer lists, else err:

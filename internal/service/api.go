@@ -313,10 +313,13 @@ const SecretsKeyUnavailable = "key-unavailable"
 // be told (the local secrets are gone anyway).
 // SyncRunning: another pcb process held the sync lock (pcb sync, its
 // watch, or pcb serve); a pass of it may write the event cache again.
+// AnswersDropped: the unfinished answers to invitations the logout dropped
+// with answers.sealed; nil when there were none.
 type LogoutResult struct {
-	WasLoggedIn bool `json:"was_logged_in"`
-	Revoked     bool `json:"revoked"`
-	SyncRunning bool `json:"sync_running,omitempty"`
+	WasLoggedIn    bool            `json:"was_logged_in"`
+	Revoked        bool            `json:"revoked"`
+	SyncRunning    bool            `json:"sync_running,omitempty"`
+	AnswersDropped *DroppedAnswers `json:"answers_dropped,omitempty"`
 }
 
 // Status is the login as the files describe it. Phase is the store's phase

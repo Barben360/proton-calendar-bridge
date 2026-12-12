@@ -205,8 +205,9 @@ func (pl *planner) keyless(email string) bool {
 // body's master counts (accountsOn): the one whose PARTSTAT differs from
 // what the render serves (account.served) is the answer, given from that
 // line's address. There is none when no line differs. When several do, they
-// must give the same answer, and the first stored one is taken: one REPLY
-// for one PUT.
+// must give the same answer, and only the first stored one is answered: one
+// REPLY for one PUT, from that address. The other addresses' changed lines
+// get no email and no status: they read back as Proton holds them.
 //
 // Refused (RefuseInvitation): a value other than ACCEPTED, TENTATIVE or
 // DECLINED, an address pcb cannot send from (Defaults.Keyless), and two
@@ -216,7 +217,10 @@ func (pl *planner) keyless(email string) bool {
 // serves and from the same address's new answer on the series is an answer
 // to one occurrence: RefuseInvitationOccurrence. That holds when it equals
 // the series' old answer, or another address's: nothing would be sent or
-// recorded for it, so it is never accepted in silence.
+// recorded for it, so it is never accepted in silence. One that equals its
+// address's new answer on the series is accepted: for the answering address
+// the series' answer resets that row; for a second address whose series
+// line changed alike, nothing is sent or recorded, as for that series line.
 func (pl *planner) answer(master *row, exceptions map[int64]*row, in ical.Incoming) (*AnswerWrite, error) {
 	var from account
 	var line ical.Property

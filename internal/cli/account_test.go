@@ -1007,7 +1007,7 @@ func TestAccountAnswersText(t *testing.T) {
 	} {
 		hub.accounts[0].view.MailAvailable = tc.mail
 		r.want(exitcode.OK, "account", "answers")
-		want := "Answers of " + userA + " (00000000): on.\n" + tc.line + "\nReplies are sent from " + userA + ".\nActivity, newest first:\n" +
+		want := "Answers of " + userA + " (00000000): on.\n" + tc.line + "\nReplies are sent from the address you were invited on (usually " + userA + ").\nActivity, newest first:\n" +
 			"  2026-12-09T09:12:00Z  Kickoff: \"accepted\" sent to bob@partner.org\n" +
 			"  2026-12-08T14:03:00Z  Demo: \"declined\" recorded in Proton\n"
 		if r.out.String() != want {

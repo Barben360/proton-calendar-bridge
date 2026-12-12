@@ -366,10 +366,18 @@ func (l *Local) dropAnswers(ctx context.Context, reason string) (err error) {
 
 // dropEntry is the answer-dropped entry of in. Held is what pcb saw, and only
 // when the reason leaves it so: a row that shows another answer, or none, or
-// an event the organizer changed says nothing of the answer pcb gave.
+// an event the organizer changed says nothing of the answer pcb gave. A row
+// that shows another answer after Proton only acknowledged pcb's (Unseen) is
+// either one given elsewhere or pcb's not kept: pcb cannot tell which, so it
+// claims neither.
 func (l *Local) dropEntry(in store.AnswerIntent, reason, reply string) *store.ActivityEntry {
+	if reason == dropElsewhere && in.Unseen {
+		reason = dropOtherShown
+	}
 	e := l.activity(in, store.ActivityAnswerDropped, reason+"; "+reply)
 	switch reason {
+	case dropOtherShown:
+		e.Held = store.HeldUnknown
 	case dropElsewhere:
 		e.Held = store.HeldNo
 	case dropGone, dropUninvited, dropChanged:

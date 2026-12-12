@@ -78,6 +78,7 @@ type Local struct {
 	answerDone    map[string]*store.ActivityEntry // the intents (by ID) wholly recorded at Proton that answers.sealed still holds, with the entry their removal adds (may be nil)
 	alarmsMu      sync.Mutex
 	alarmsWaiting map[*waitingAlarms]bool // the alarm changes of the answers that wait (guarded by alarmsMu, a leaf lock)
+	alarmsHeld    uint64                  // how many holdAlarms ran: each one's order (guarded by alarmsMu)
 	answerAsked   sync.Map                // the intents (by ID) to try now, whatever their next try (askAnswer)
 	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
 	mgr           *gpa.Manager
@@ -449,7 +450,13 @@ func (l *Local) Logout(ctx context.Context, req LogoutRequest) (LogoutResult, er
 		}
 	}
 	// The answers in progress go with the session they were made under: a
-	// reply is never sent from a later login.
+	// reply is never sent from a later login. The person is told what is
+	// dropped, as it may have been emailed (haltServe stopped the worker, so
+	// the log read here is the one wiped). The wipe comes after the
+	// secrets': a failure here returns the error and leaves the intents
+	// until pcb logout runs again, which is idempotent (the secrets are
+	// already gone; it wipes again).
+	res.AnswersDropped = droppedAnswers(l.answers.Load())
 	if werr := l.answers.Wipe(wipe); werr != nil {
 		return LogoutResult{}, storeError(werr, l.keyFile())
 	}

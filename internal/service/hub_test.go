@@ -936,13 +936,14 @@ func TestExpiredTOTPAddIsRemovedLazily(t *testing.T) {
 
 // Ruling R11, at open: an abandoned add's directory goes once it is older
 // than the login TTL and a margin; a younger one may be another process's
-// add in flight and stays (unlisted).
+// add in flight and stays (unlisted). One that holds answers.sealed holds
+// data, so it is not an abandoned add, however old.
 func TestOpenHubRemovesOldAbandonedAdds(t *testing.T) {
 	t.Parallel()
 	e := newHubEnv(t)
 	_ = e.open(t).Close()
-	old, young := "0000000a", "0000000b"
-	for id, age := range map[string]time.Duration{old: 7 * time.Minute, young: time.Minute} {
+	old, young, answers := "0000000a", "0000000b", "0000000c"
+	for id, age := range map[string]time.Duration{old: 7 * time.Minute, young: time.Minute, answers: 7 * time.Minute} {
 		dir := store.AccountDir(e.dirs.State, id)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -950,17 +951,22 @@ func TestOpenHubRemovesOldAbandonedAdds(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "state.lock"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if id == answers {
+			if err := os.WriteFile(filepath.Join(dir, "answers.sealed"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		at := e.clk.Now().Add(-age)
 		if err := os.Chtimes(dir, at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
 	h := e.open(t)
-	if got := h.Accounts(); len(got) != 0 {
-		t.Errorf("Accounts = %+v, want none listed", got)
+	if got := h.Accounts(); len(got) != 1 || got[0].ID != answers {
+		t.Errorf("Accounts = %+v, want only %s listed", got, answers)
 	}
-	if got := e.accountDirs(t); !slices.Equal(got, []string{young}) {
-		t.Fatalf("accounts/ = %v, want only the young %s", got, young)
+	if got := e.accountDirs(t); !slices.Equal(got, []string{young, answers}) {
+		t.Fatalf("accounts/ = %v, want only the young %s and %s, which holds answers", got, young, answers)
 	}
 }
 
