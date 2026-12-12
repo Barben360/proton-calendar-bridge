@@ -129,6 +129,12 @@ func Display(s string) string {
 	return string([]rune(s)[:maxShown]) + "…"
 }
 
+// OneLine is s cleaned as Display cleans it, but whole: for text the person
+// must see all of before it leaves, as the note emailed with an answer.
+func OneLine(s string) string {
+	return clean(s)
+}
+
 // DisplayTitle is Display of an event's title, or noTitle when it is empty.
 func DisplayTitle(s string) string {
 	if s = Display(s); s != "" {

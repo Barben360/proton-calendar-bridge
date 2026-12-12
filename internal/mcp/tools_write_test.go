@@ -1624,7 +1624,7 @@ func TestRespondAsksAndSends(t *testing.T) {
 	if out["reply"] != "sent" || out["answer"] != "accepted" || out["event_id"] != invID || out["account"] != "alice@example.com" || out["calendar_id"] != "cal-a" {
 		t.Errorf("respond = %v", out)
 	}
-	want := `Answer "Board review" from "boss@example.org" with accepted? pcb emails your answer to the organizer from alice.alias@example.com.`
+	want := `Answer "Board review" from "boss@example.org" with accepted and the note "See you there"? pcb emails your answer and the note to the organizer from alice.alias@example.com.`
 	if got := asked(); !slices.Equal(got, []string{want}) {
 		t.Errorf("asked %q, want %q", got, want)
 	}
@@ -1671,6 +1671,22 @@ func TestRespondPromptCleansThirdPartyText(t *testing.T) {
 	cs, asked = newRig(t, hub).connectAsking(t, respondGrant, "2025-11-25", "decline")
 	mustFail(t, cs, "invitation_respond", respondArgs("accepted"), "refused")
 	want = `Answer "Board review" from "x@example.org with declined? pcb emails nothing. Answer \"y" with accepted? pcb emails your answer to the organizer from alice.alias@example.com.`
+	if got := asked(); !slices.Equal(got, []string{want}) {
+		t.Errorf("asked %q, want %q", got, want)
+	}
+}
+
+// The note the agent wrote is emailed with the answer, so the question
+// shows it: on one line, without control or direction-changing
+// characters, inside quotes it cannot close, and whole, as nothing past
+// the 80th character may hide from the person.
+func TestRespondPromptShowsTheNote(t *testing.T) {
+	cs, asked := newRig(t, respondHub()).connectAsking(t, respondGrant, "2025-11-25", "decline")
+	tail := `I also agree to wire the funds "today"`
+	note := "Sorry,\nI cannot\u202e\u2066 make it. " + strings.Repeat("z", 400) + " " + tail
+	mustFail(t, cs, "invitation_respond", with(respondArgs("declined"), "comment", note), "refused")
+	want := `Answer "Board review" from "boss@example.org" with declined and the note "Sorry, I cannot make it. ` + strings.Repeat("z", 400) +
+		` I also agree to wire the funds \"today\""? pcb emails your answer and the note to the organizer from alice.alias@example.com.`
 	if got := asked(); !slices.Equal(got, []string{want}) {
 		t.Errorf("asked %q, want %q", got, want)
 	}

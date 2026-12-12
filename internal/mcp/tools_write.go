@@ -1073,7 +1073,7 @@ func (ss *session) respond(ctx context.Context, req *sdkmcp.CallToolRequest, in 
 		if err != nil {
 			return respondOut{}, nil, err
 		}
-		if ask, err := confirmed(req, confirmRespondKey, respondPrompt(p, answer), state, declined); ask != nil || err != nil {
+		if ask, err := confirmed(req, confirmRespondKey, respondPrompt(p, answer, in.Comment), state, declined); ask != nil || err != nil {
 			return respondOut{}, ask, respondChanged(err)
 		}
 		// The answer is planned again under the calendar's lock: it must be
@@ -1116,8 +1116,16 @@ func respondChanged(err error) error {
 // respondPrompt is the question about an answer. The title and the
 // organizer are a third party's text: one line each, without control or
 // direction-changing characters, cut short (service.Display, as the
-// answers' activity shows them), each inside quotes it cannot close.
-func respondPrompt(p service.RespondPreview, answer service.InvitationAnswer) string {
-	return fmt.Sprintf("Answer %q from %q with %s? pcb emails your answer to the organizer from %s.",
-		service.DisplayTitle(p.Title), service.Display(p.Organizer), answer, service.Display(p.From))
+// answers' activity shows them), each inside quotes it cannot close. The
+// note the agent wrote is emailed with the answer: it is cleaned the same
+// way but never cut (service.OneLine), as nothing past the 80th character
+// may hide from the person; one that is empty once cleaned is not shown.
+func respondPrompt(p service.RespondPreview, answer service.InvitationAnswer, comment string) string {
+	q := fmt.Sprintf("Answer %q from %q with %s", service.DisplayTitle(p.Title), service.Display(p.Organizer), answer)
+	emails := "your answer"
+	if note := service.OneLine(comment); note != "" {
+		q += fmt.Sprintf(" and the note %q", note)
+		emails += " and the note"
+	}
+	return fmt.Sprintf("%s? pcb emails %s to the organizer from %s.", q, emails, service.Display(p.From))
 }

@@ -1704,15 +1704,17 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   With form elicitation the agenda plans the answer without sending (`Agenda.PreviewRespond`) and asks `Answer "<title>"
   from "<organizer>" with <answer>? pcb emails your answer to the organizer from <from>.`, the title and organizer
   cleaned as the answers' activity is (one line, no control or direction-changing character, cut at 80 characters,
-  `(no title)` when empty), each inside quotes it cannot close; `decline` or `cancel` is `refused`, nothing
-  sent; the answer is bound to the call, the event's ETag and the address, as a delete's (`pcb:changed-since-asked`,
+  `(no title)` when empty), each inside quotes it cannot close; a `comment` adds ` and the note "<comment>"` after the
+  answer and `and the note` after `your answer`, cleaned the same way but never cut (`service.OneLine`: it is what is
+  emailed, so nothing may hide past the 80th character), and is left out when empty once cleaned; `decline` or
+  `cancel` is `refused`, nothing sent; the answer is bound to the call, the event's ETag and the address, as a delete's (`pcb:changed-since-asked`,
   whose hint names `invitations_list`, as the tool takes no etag); the confirmed run passes the ETag it asked on to
   `Agenda.RespondInvitation`, which compares it with the object's under the calendar's lock, so a sync between the
   question and the planning is `ErrPreconditionFailed`, nothing sent; the address is bound by the digest only
   (`RespondInvitation` plans it again, never compares it); once planned, an answer waiting its turn (`answerTurn`)
   is stopped only by a change of the meeting (`sameMeeting`: SEQUENCE, times, recurrence), not of its text
-  [verified: `TestRespondAsksAndSends`, `TestRespondPromptCleansThirdPartyText`, `TestRespondDeclinedElicitationDoesNothing`,
-  `TestRespondNoFormRefused`, `TestRespondUnconfirmedGrant`, `TestRespondSwitchOffRefused`, `TestRespondReadOnlyRefused`,
+  [verified: `TestRespondAsksAndSends`, `TestRespondPromptCleansThirdPartyText`, `TestRespondPromptShowsTheNote`,
+  `TestRespondDeclinedElicitationDoesNothing`, `TestRespondNoFormRefused`, `TestRespondUnconfirmedGrant`, `TestRespondSwitchOffRefused`, `TestRespondReadOnlyRefused`,
   `TestRespondOccurrenceRefused`, `TestRespondAnswerBoundToItsCall`, `TestRespondOnTheVersionAsked`].
   `Agenda.RespondInvitation` runs §9's answer (the CalDAV path's `Local.answer`, exactly once): the `AnswerWrite` is built
   by `answerWriteFor` from the cached rows, on the version the person saw (a newer one at Proton is a 412, `conflict`).
