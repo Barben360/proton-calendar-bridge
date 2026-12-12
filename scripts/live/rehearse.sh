@@ -682,7 +682,7 @@ step 22 "pcb mcp with no daemon serves the session itself (kind mcp, no listener
 mcp_open --profile read-only
 mcp_rpc tools/list '{}'
 equal "$(jq -c '[.result.tools[].name] | sort' "$RUN/mcp.json")" \
-	'["calendars_list","event_get","events_list","events_search","free_busy","login","status"]' \
+	'["calendars_list","event_get","events_list","events_search","free_busy","invitations_list","login","status"]' \
 	"tools of the read-only profile"
 run 0 "$PCB" status --json
 equal "$(jq -c '[.data.daemon.kind, .data.listener, .data.mcp.sessions.stdio]' "$RUN/out")" '["mcp",null,1]' "the session daemon"
