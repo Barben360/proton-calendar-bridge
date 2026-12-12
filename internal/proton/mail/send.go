@@ -60,12 +60,14 @@ func (o Outcome) String() string {
 
 // Result is a send's outcome: the draft's ID once one exists, and the
 // failure behind an outcome other than Sent. DraftLeft is set on NotSent
-// when the draft was not deleted: it is still in the mailbox.
+// when the draft was not deleted: it is still in the mailbox, and DeleteErr
+// is why (never part of Cause, which says why the reply was not sent).
 type Result struct {
 	Outcome   Outcome
 	DraftID   string
 	Cause     error
 	DraftLeft bool
+	DeleteErr error
 }
 
 // Send sends the REPLY m from from (kr: its unlocked keyring) to the
@@ -113,7 +115,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 		case st == StateSent:
 			return Result{Outcome: OutcomeSent, DraftID: draftID}
 		case st == StateGone:
-			return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: errors.New("the reply's draft is gone")}
+			return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: ErrDraftGone}
 		}
 	}
 	if d.attKey == nil {
@@ -140,10 +142,10 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 }
 
 // abandon deletes the draft of a reply that was not sent: NotSent, cause
-// first. A delete that fails is joined to it and sets DraftLeft.
+// first. A delete that fails sets DraftLeft and is kept apart, in DeleteErr.
 func abandon(ctx context.Context, c *api.Client, draftID string, cause error) Result {
 	if err := deleteDetached(ctx, c, draftID); err != nil {
-		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: errors.Join(cause, err), DraftLeft: true}
+		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: cause, DraftLeft: true, DeleteErr: err}
 	}
 	return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: cause}
 }
@@ -158,7 +160,17 @@ func deleteDetached(ctx context.Context, c *api.Client, draftID string) error {
 
 // errUnsent is the cause of a draft that still reads unsent within the
 // grace: the send may yet complete.
-var errUnsent = fmt.Errorf("%w: the reply's draft still reads unsent", ErrAmbiguous)
+var errUnsent = fmt.Errorf("%w: %w", ErrAmbiguous, ErrUnsentYet)
+
+// The causes Resolve (and Send) give for a draft they read back, for a
+// caller to word truthfully: the draft is gone from Proton Mail; it still
+// reads unsent within SendGrace of the send, which may yet complete; it
+// still read unsent once SendGrace had passed, and was deleted.
+var (
+	ErrDraftGone        = errors.New("the reply's draft is gone")
+	ErrUnsentYet        = errors.New("the reply's draft still reads unsent")
+	ErrUnsentAfterGrace = errors.New("the reply's draft still read unsent after the send's grace")
+)
 
 // Resolve reads back the draft of a send called at sendAt whose outcome was
 // lost: sent is Sent, gone NotSent; still a draft before sendAt+SendGrace
@@ -173,7 +185,7 @@ func Resolve(ctx context.Context, c *api.Client, draftID string, sendAt, now tim
 	case st == StateSent:
 		return Result{Outcome: OutcomeSent, DraftID: draftID}
 	case st == StateGone:
-		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: errors.New("the reply's draft is gone")}
+		return Result{Outcome: OutcomeNotSent, DraftID: draftID, Cause: ErrDraftGone}
 	case now.Before(sendAt.Add(SendGrace)):
 		return Result{Outcome: OutcomeUnknown, DraftID: draftID, Cause: errUnsent}
 	}
@@ -181,5 +193,5 @@ func Resolve(ctx context.Context, c *api.Client, draftID string, sendAt, now tim
 		return Result{Outcome: OutcomeUnknown, DraftID: draftID, Cause: err}
 	}
 	return Result{Outcome: OutcomeNotSent, DraftID: draftID,
-		Cause: fmt.Errorf("the reply's draft still read unsent %s after the send", SendGrace)}
+		Cause: fmt.Errorf("%w (%s)", ErrUnsentAfterGrace, SendGrace)}
 }

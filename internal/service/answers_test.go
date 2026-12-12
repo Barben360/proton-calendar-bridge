@@ -1353,12 +1353,16 @@ func TestAnswerChangedWhileRunningSendsBothInOrder(t *testing.T) {
 }
 
 // A different answer waits for an unfinished one that settles in time, then
-// runs: the wait ends with the settling, not with the budget.
+// runs: the wait ends with the settling, not with the budget. The try of the
+// earlier one that the answer asks for fails first.
 func TestAnswerWaitsForTheUnfinishedOne(t *testing.T) {
 	t.Parallel()
 	var id string
 	a := newAnswerRig(t, seedInvitation(&id))
 	body := partstat(t, a.get(t), "NEEDS-ACTION", "DECLINED")
+	if d := a.idle(t); d != 0 { // Serve's first pass, before the intent exists
+		t.Fatalf("precondition: the worker waits %v at start, want nothing to do", d)
+	}
 	a.pendingIntent(t, store.StepSent, id)
 	a.hook(nil, failing(http.StatusServiceUnavailable, isStatus))
 	waiting := make(chan struct{})
@@ -1366,6 +1370,11 @@ func TestAnswerWaitsForTheUnfinishedOne(t *testing.T) {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- a.do(t.Context(), http.MethodPut, a.url(), body) }()
 	await(t, waiting, "the second answer to wait")
+	// Only the answer woke the worker: its next rest follows the asked try.
+	a.idle(t)
+	if s := a.statuses(); len(s) != 0 {
+		t.Fatalf("precondition: statuses %v after the asked try, want it failed", s)
+	}
 	a.hook(nil, nil)
 	if err := a.svc.SettleAnswer(t.Context(), "earlier"); err != nil {
 		t.Fatal(err)

@@ -45,8 +45,8 @@ func (a *app) newDoctor() *cobra.Command {
 
 // doctorFailure is pcb doctor's failure, nil without an error result (ux-I2):
 // exit 20 when every error may pass by itself (Result.Transient: the
-// daemon did not answer its control socket cleanly, or a DPAPI key out of
-// this logon's reach), else 10: a file, a mode, config.toml or an alert a
+// daemon did not answer its control socket cleanly, a DPAPI key out of
+// this logon's reach, or an answer to an invitation pcb is retrying), else 10: a file, a mode, config.toml or an alert a
 // person must fix.
 func doctorFailure(results []doctor.Result) error {
 	n, transient := 0, true
@@ -157,6 +157,8 @@ func alertResults(prefix string, alerts []ctl.Alert, waiting bool) []doctor.Resu
 		}
 		if al.Severity == ctl.SeverityError && (al.Code != ctl.CodeNeedsLogin || !waiting) {
 			r.Status = doctor.StatusError
+			// pcb is retrying these by itself ("nothing to do"): no one has to act.
+			r.Transient = al.Code == ctl.CodeAnswerOutcomeUnknown || al.Code == ctl.CodeAnswerNotRecorded
 		}
 		out = append(out, r)
 	}

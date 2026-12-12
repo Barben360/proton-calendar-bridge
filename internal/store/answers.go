@@ -61,7 +61,8 @@ type AnswerIntent struct {
 	NoReply                      bool   // SCHEDULE-AGENT=CLIENT: record only, no email
 	Sequence                     int    // the organizer's SEQUENCE when answered
 	Meeting                      string // a digest of the event's times and recurrence when answered; "" in an intent written before it was kept
-	Previous                     int    // the account's status before the answer; the answer's once Proton was seen to hold it
+	Previous                     int    // the account's status before the answer; the answer's once Proton was seen to hold it, or acknowledged it
+	Unseen                       bool   // Previous is the answer's from Proton's acknowledgement alone: the rows were not read to see it (false in an intent written before)
 	AttendeeID                   string
 	Exceptions                   []IntentAttendee // exception rows to reset
 	Upgrade                      bool             // the master row carried an AddressKeyPacket
@@ -94,7 +95,26 @@ type ActivityEntry struct {
 	At                          time.Time
 	Kind                        ActivityKind
 	Title, Counterparty, Detail string
+	// Answer is what was answered (accepted | tentative | declined), Emailed
+	// whether the answer sends an email (no NoReply), and Held whether
+	// Proton holds the answer's status when the entry was written. An entry
+	// written before they were kept has none of them: it cannot say.
+	Answer  string
+	Emailed bool
+	Held    StatusHeld
 }
+
+// StatusHeld is whether Proton holds an answer's status: it does (what is
+// left are its reminders or its single dates), it does not as far as pcb
+// could write it, or pcb could not read the rows back to tell.
+type StatusHeld string
+
+// The values of ActivityEntry.Held.
+const (
+	HeldYes     StatusHeld = "held"
+	HeldNo      StatusHeld = "not-held"
+	HeldUnknown StatusHeld = "unknown"
+)
 
 // AnswerLog is the content of answers.sealed. Activity is oldest first.
 type AnswerLog struct {

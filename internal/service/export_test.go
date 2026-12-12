@@ -294,3 +294,8 @@ func (l *Local) SetAnswerSendBudget(d time.Duration) { l.answerSend = d }
 // until its next try (0: no answer is unfinished), and returns the channel
 // that ends the wait. Set it before Serve.
 func (l *Local) SetAnswerTimer(f func(d time.Duration) <-chan time.Time) { l.answerTick = f }
+
+// AnswerCause is answerCause, and ErrNotTried the cause of a call never made.
+func AnswerCause(err error) string { return answerCause(err) }
+
+var ErrNotTried = errNotTried

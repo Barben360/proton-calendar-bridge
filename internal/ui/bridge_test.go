@@ -26,6 +26,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/report"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/tlsutil"
 	"github.com/Barben360/proton-calendar-bridge/internal/ui"
 )
@@ -817,5 +818,80 @@ func TestBridgeViewShowsARunningPass(t *testing.T) {
 	}
 	if v.Accounts[0].Progress != nil || v.RefreshAfter() != 0 {
 		t.Errorf("after the pass: progress %+v, refresh %v; want none, 0", v.Accounts[0].Progress, v.RefreshAfter())
+	}
+}
+
+// seedActivity writes entries into the account's sealed answers log, as the
+// daemon's own sealer (the key file of the lab's config) seals it.
+func (l *lab) seedActivity(t *testing.T, id string, entries ...store.ActivityEntry) {
+	t.Helper()
+	info, err := store.ReadLayout(l.dirs.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := service.NewSealer(l.dirs.State, info.Sealer, filepath.Join(l.dirs.Config, "secrets.key"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := store.NewAnswers(store.AccountDir(l.dirs.State, id), s)
+	if err := log.Update(t.Context(), func(al *store.AnswerLog) error { al.Activity = append(al.Activity, entries...); return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The view of a signed-in account carries its answers activity, newest
+// first, in the words the service wrote, and the address replies leave from.
+func TestViewCarriesTheAnswersActivity(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	at := time.Date(2026, 12, 9, 9, 12, 0, 0, time.UTC)
+	l.seedActivity(t, id,
+		store.ActivityEntry{At: at, Kind: store.ActivityReplySent, Title: "Kickoff", Counterparty: "bob@partner.org", Answer: "accepted", Emailed: true},
+		store.ActivityEntry{At: at.Add(time.Hour), Kind: store.ActivityReplyNotSent, Title: "Review", Counterparty: "bob@partner.org", Detail: "Proton refused"})
+	a := b.View(t.Context(), time.Now()).Accounts[0]
+	if len(a.Activity) != 2 || a.Activity[0].Title != "Review" || a.Activity[1].Title != "Kickoff" {
+		t.Fatalf("activity = %+v, want Review then Kickoff", a.Activity)
+	}
+	if got, want := a.Activity[1].Text, `Kickoff: "accepted" sent to bob@partner.org`; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+// The activity is read for an account that is not signed in too (its log
+// needs no session), and an account with nothing in its log reads as an
+// empty activity, not as one that was not read.
+func TestViewReadsTheActivityOfASignedOutAccount(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	if a := b.View(t.Context(), time.Now()).Accounts[0]; a.Activity == nil || len(a.Activity) != 0 {
+		t.Fatalf("an empty log reads as %#v, want an empty, non-nil activity", a.Activity)
+	}
+	// Signing out wipes the log: entries seeded after it stand for the ones a
+	// signed-out account keeps (an expired session, a locked keyring).
+	if err := ui.NewActions(b).SignOut(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	l.seedActivity(t, id, store.ActivityEntry{At: time.Date(2026, 12, 9, 9, 12, 0, 0, time.UTC), Kind: store.ActivityReplySent, Title: "Kickoff", Counterparty: "bob@partner.org", Answer: "accepted", Emailed: true})
+	a := b.View(t.Context(), time.Now()).Accounts[0]
+	if a.SignedIn || len(a.Activity) != 1 {
+		t.Fatalf("signed in = %v, activity = %+v; want a signed-out account with its one entry", a.SignedIn, a.Activity)
+	}
+}
+
+// A log nothing can read shows no activity, and the rest of the view
+// stays: the window shows no error for it.
+func TestViewWithAnUnreadableAnswersLogShowsNoActivity(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	sealed := filepath.Join(l.dirs.State, "accounts", id, "answers.sealed")
+	if err := os.WriteFile(sealed, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := b.View(t.Context(), time.Now())
+	if len(v.Accounts) != 1 || v.Accounts[0].Activity != nil || v.Accounts[0].Address == "" {
+		t.Fatalf("view = %+v, want the account with a nil activity (not read), not an empty one", v.Accounts)
 	}
 }

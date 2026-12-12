@@ -103,6 +103,12 @@ type AccountView struct {
 	// MailAvailable is whether Proton lets pcb send email for the account,
 	// as the last pass read it; nil when not known yet.
 	MailAvailable *bool
+	// AnswersFrom is the address the replies leave from (the account's).
+	AnswersFrom string
+	// Activity is the answers' activity, newest first, each with its text
+	// cleaned (service.ActivityView.Text). nil: the log was not read (it
+	// cannot be); empty: it was read and holds nothing.
+	Activity []service.ActivityView
 }
 
 // CalendarView is one calendar of an account. ReadOnly is set while its
@@ -171,6 +177,7 @@ func accountView(as ctl.AccountStatus, ln *ctl.Listener, now time.Time) AccountV
 	if a.Address == "" {
 		a.Address, a.Username = as.Login.Address, as.Login.Address
 	}
+	a.AnswersFrom = a.Address
 	if ln != nil && ln.TLS {
 		a.Fingerprint = ln.Fingerprint
 	}
@@ -360,7 +367,18 @@ func (b *Bridge) View(ctx context.Context, now time.Time) View {
 		return Build(ctl.Status{}, now)
 	}
 	d := ctl.NewDaemon(kind, "", "", now)
-	return Build(ctl.BuildStatus(ctx, hub, d, b.Info().CTL(), now), now)
+	v := Build(ctl.BuildStatus(ctx, hub, d, b.Info().CTL(), now), now)
+	// The answers' activity is read at each redraw, as the rest of the view
+	// is (the window's own ticks and changes; no timer of its own), for
+	// every account: its log needs no session. A log that cannot be read
+	// leaves Activity nil, which the window shows as nothing: not an error
+	// box, and never "no answers", which only a log read empty says.
+	for i, a := range v.Accounts {
+		if av, err := hub.Answers(ctx, a.ID); err == nil {
+			v.Accounts[i].Activity = av.Activity
+		}
+	}
+	return v
 }
 
 // Actions are what the window and the tray ask of the bridge.

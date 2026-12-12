@@ -160,13 +160,13 @@ func (l *Local) retryAnswer(ctx context.Context, in *store.AnswerIntent, step st
 		return
 	}
 	detail := answerCause(cause)
-	l.serveLog().Warn("an unfinished answer could not be finished", "calendar", in.CalendarID, "step", in.Step, "cause", detail)
+	l.serveLog().Warn("an unfinished answer could not be finished", "calendar", in.CalendarID, "step", in.Step, "cause", detail, "error", unclassified(cause))
 	var entry *store.ActivityEntry
 	if in.Step != step && in.Step == store.StepSending {
 		entry = l.activity(*in, store.ActivityReplyOutcomeUnknown, detail)
 	}
 	if in.Step != step && in.Step == store.StepSent {
-		entry = l.activity(*in, store.ActivityStatusPending, detail)
+		entry = l.pendingEntry(*in, store.ActivityStatusPending, cause)
 	}
 	err := l.advanceAnswer(ctx, in, entry, func(n *store.AnswerIntent) {
 		if !scheduled {
@@ -364,6 +364,22 @@ func (l *Local) dropAnswers(ctx context.Context, reason string) (err error) {
 	return errors.Join(errs...)
 }
 
+// dropEntry is the answer-dropped entry of in. Held is what pcb saw, and only
+// when the reason leaves it so: a row that shows another answer, or none, or
+// an event the organizer changed says nothing of the answer pcb gave.
+func (l *Local) dropEntry(in store.AnswerIntent, reason, reply string) *store.ActivityEntry {
+	e := l.activity(in, store.ActivityAnswerDropped, reason+"; "+reply)
+	switch reason {
+	case dropElsewhere:
+		e.Held = store.HeldNo
+	case dropGone, dropUninvited, dropChanged:
+		if e.Held == store.HeldYes { // what pcb never wrote stays "not held"
+			e.Held = store.HeldUnknown
+		}
+	}
+	return e
+}
+
 // dropAnswer ends in, whose answer is not wanted any more, with one
 // answer-dropped entry: reason, and what became of its reply. A draft that
 // was never sent is deleted; one whose send was called is read back once,
@@ -397,5 +413,5 @@ func (l *Local) dropAnswer(ctx context.Context, in store.AnswerIntent, reason st
 		}
 	}
 	l.serveLog().Info("an unfinished answer was dropped", "calendar", in.CalendarID, "step", in.Step, "reason", reason, "reply", reply)
-	return l.removeIntent(ctx, in, l.activity(in, store.ActivityAnswerDropped, reason+"; "+reply))
+	return l.removeIntent(ctx, in, l.dropEntry(in, reason, reply))
 }

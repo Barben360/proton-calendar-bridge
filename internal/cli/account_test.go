@@ -373,8 +373,8 @@ func TestAccountListShowsBothSwitches(t *testing.T) {
 	}
 	r.want(exitcode.OK, "account", "list")
 	lines := strings.Split(strings.TrimSpace(r.out.String()), "\n")
-	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "ID ADDRESS PHASE CALDAV MCP LAST SYNC" {
-		t.Fatalf("account list:\n%s\nwant a header ID ADDRESS PHASE CALDAV MCP LAST SYNC and two rows", r.out.String())
+	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "ID ADDRESS PHASE CALDAV MCP ANSWERS LAST SYNC" {
+		t.Fatalf("account list:\n%s\nwant a header ID ADDRESS PHASE CALDAV MCP ANSWERS LAST SYNC and two rows", r.out.String())
 	}
 	for i, want := range []string{"on off", "off read-write"} {
 		f := strings.Fields(lines[i+1])
@@ -927,5 +927,165 @@ func TestAccountAnswersThroughTheDaemon(t *testing.T) {
 	}
 	if want := []string{"answers 00000001 on"}; !slices.Equal(hub.calls(), want) {
 		t.Errorf("Hub calls = %v, want %v", hub.calls(), want)
+	}
+}
+
+// answersData is data of pcb account answers --json.
+type answersData struct {
+	On            bool   `json:"on"`
+	MailAvailable *bool  `json:"mail_available"`
+	From          string `json:"from"`
+	Activity      []struct {
+		At           time.Time `json:"at"`
+		Kind         string    `json:"kind"`
+		Title        string    `json:"title"`
+		Counterparty string    `json:"counterparty"`
+		Text         string    `json:"text"`
+	} `json:"activity"`
+}
+
+// pcb account answers with no operand reads the switch and the activity
+// through the daemon, newest first as the Hub gives it, with the one-line
+// text of each entry; nothing is changed.
+func TestAccountAnswersJSON(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	hub := newStubHub(&stubAPI{statusPhase: "ready"})
+	hub.accounts[0].address = userA
+	hub.accounts[0].answers = true
+	newer, older := time.Date(2026, 12, 9, 9, 12, 0, 0, time.UTC), time.Date(2026, 12, 8, 14, 3, 0, 0, time.UTC)
+	yes := true
+	hub.accounts[0].view = service.AnswersView{MailAvailable: &yes, From: userA, Activity: []service.ActivityView{
+		{At: newer, Kind: "reply-sent", Title: "Kickoff", Counterparty: "bob@partner.org", Text: `Kickoff: "accepted" sent to bob@partner.org`},
+		{At: older, Kind: "reply-not-sent", Title: "Demo", Counterparty: "eve@partner.org", Text: `Demo: "declined" not sent to eve@partner.org (Proton answered HTTP 500, code 0)`},
+	}}
+	startDaemon(t, r, hub, nil)
+	noInProcess(t, r)
+	r.want(exitcode.OK, "account", "answers", "--json")
+	env := r.envelope()
+	if env.Command != "account answers" || !env.OK {
+		t.Fatalf("envelope = %s", r.out.String())
+	}
+	var got answersData
+	mustUnmarshal(t, env.Data, &got)
+	if !got.On || got.MailAvailable == nil || !*got.MailAvailable || got.From != userA || len(got.Activity) != 2 {
+		t.Fatalf("data = %s", env.Data)
+	}
+	if !got.Activity[0].At.Equal(newer) || got.Activity[0].Text != `Kickoff: "accepted" sent to bob@partner.org` ||
+		got.Activity[0].Title != "Kickoff" || got.Activity[0].Counterparty != "bob@partner.org" || got.Activity[0].Kind != "reply-sent" {
+		t.Errorf("first entry = %+v, want the newer one", got.Activity[0])
+	}
+	if !got.Activity[1].At.Equal(older) || !strings.HasPrefix(got.Activity[1].Text, `Demo: "declined" not sent to`) {
+		t.Errorf("second entry = %+v", got.Activity[1])
+	}
+	if calls := hub.calls(); !slices.Equal(calls, []string{"answers-view 00000000"}) {
+		t.Errorf("Hub calls = %v, want only the read", calls)
+	}
+}
+
+func TestAccountAnswersText(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	hub := newStubHub(&stubAPI{statusPhase: "ready"})
+	hub.accounts[0].address = userA
+	hub.accounts[0].answers = true
+	hub.accounts[0].view = service.AnswersView{From: userA, Activity: []service.ActivityView{
+		{At: time.Date(2026, 12, 9, 9, 12, 0, 0, time.UTC), Kind: "reply-sent", Text: `Kickoff: "accepted" sent to bob@partner.org`},
+		{At: time.Date(2026, 12, 8, 14, 3, 0, 0, time.UTC), Kind: "status-recorded", Text: `Demo: "declined" recorded in Proton`},
+	}}
+	startDaemon(t, r, hub, nil)
+	r.want(exitcode.OK, "account", "answers")
+	// The whole text, for each answer Proton can give about mail.
+	yes, no := true, false
+	for _, tc := range []struct {
+		mail *bool
+		line string
+	}{
+		{nil, "Proton lets pcb send email: unknown (a running pcb checks)."},
+		{&yes, "Proton lets pcb send email: yes."},
+		{&no, "Proton lets pcb send email: no."},
+	} {
+		hub.accounts[0].view.MailAvailable = tc.mail
+		r.want(exitcode.OK, "account", "answers")
+		want := "Answers of " + userA + " (00000000): on.\n" + tc.line + "\nReplies are sent from " + userA + ".\nActivity, newest first:\n" +
+			"  2026-12-09T09:12:00Z  Kickoff: \"accepted\" sent to bob@partner.org\n" +
+			"  2026-12-08T14:03:00Z  Demo: \"declined\" recorded in Proton\n"
+		if r.out.String() != want {
+			t.Errorf("mail %v: stdout\n%q\nwant\n%q", tc.mail, r.out.String(), want)
+		}
+	}
+	hub.accounts[0].view.Activity = nil
+	r.want(exitcode.OK, "account", "answers")
+	if !strings.Contains(r.out.String(), "No activity yet") {
+		t.Errorf("no activity: stdout %q", r.out.String())
+	}
+}
+
+// With no daemon the command reads the account's files, as its neighbours
+// do; its sealed log that cannot be read is said, never an empty activity.
+func TestAccountAnswersWithoutDaemon(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	loginAs(t, r, userA, exitcode.OK)
+	r.want(exitcode.OK, "account", "answers", "--json")
+	var got answersData
+	mustUnmarshal(t, r.envelope().Data, &got)
+	if got.On || got.Activity == nil || len(got.Activity) != 0 || got.MailAvailable != nil {
+		t.Fatalf("a fresh account: %s", r.out.String())
+	}
+	r.want(exitcode.OK, "account", "answers", "on")
+	r.want(exitcode.OK, "account", "answers", "--json")
+	mustUnmarshal(t, r.envelope().Data, &got)
+	if !got.On || got.From != userA {
+		t.Errorf("after on: %s", r.out.String())
+	}
+	// A log nothing can open.
+	if err := os.WriteFile(filepath.Join(accountDir(t, r), "answers.sealed"), []byte("not a sealed store"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run("account", "answers"); code == exitcode.OK {
+		t.Fatalf("an unreadable log printed: %s", r.out.String())
+	}
+	if strings.Contains(r.out.String(), "No activity") || !strings.Contains(r.errb.String(), "Error: ") {
+		t.Errorf("stdout %q, stderr %q: want the failure said, no empty activity", r.out.String(), r.errb.String())
+	}
+}
+
+// Turning the switch on while Proton gives no mail is "you must act" (10),
+// with the reason and the consequence, and the switch stays off.
+func TestAccountAnswersOnExit10(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	loginAs(t, r, userA, exitcode.OK)
+	r.f.DenyMail(true)
+	r.want(exitcode.MustAct, "account", "answers", "on")
+	if want := "Error: Proton does not let pcb send email for this account\nHint: answering invitations stays off\n"; r.errb.String() != want {
+		t.Errorf("stderr = %q, want %q", r.errb.String(), want)
+	}
+	if list := accountList(t, r); len(list) != 1 || list[0].Answers {
+		t.Errorf("account list = %+v, want answers off", list)
+	}
+}
+
+// pcb account list shows the switch of each account in its ANSWERS column.
+func TestAccountListAnswersColumn(t *testing.T) {
+	t.Parallel()
+	r := twoAccounts(t)
+	r.want(exitcode.OK, "account", "answers", "on", "--account", userB)
+	r.want(exitcode.OK, "account", "list")
+	lines := strings.Split(strings.TrimSpace(r.out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("account list:\n%s", r.out.String())
+	}
+	header := strings.Fields(lines[0])
+	col := slices.Index(header, "ANSWERS")
+	if col < 0 || col != slices.Index(header, "MCP")+1 {
+		t.Fatalf("header = %v, want ANSWERS after MCP", header)
+	}
+	for _, tc := range []struct{ line, want string }{{lines[1], "off"}, {lines[2], "on"}} {
+		f := strings.Fields(tc.line)
+		if len(f) <= col || f[col] != tc.want {
+			t.Errorf("row %q: ANSWERS = %v, want %s", tc.line, f, tc.want)
+		}
 	}
 }

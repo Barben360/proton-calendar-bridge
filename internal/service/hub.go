@@ -1361,6 +1361,21 @@ func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (Account
 	return info, nil
 }
 
+// Answers is the account's answers switch and its activity, newest first
+// (Local.AnswersView); a sealed log that cannot be read is an error.
+func (h *Hub) Answers(ctx context.Context, selector string) (AnswersView, error) {
+	a, err := h.pick(selector)
+	if err != nil {
+		return AnswersView{}, err
+	}
+	leave, err := a.enter()
+	if err != nil {
+		return AnswersView{}, err
+	}
+	defer leave()
+	return a.local.AnswersView(ctx)
+}
+
 // setSwitch writes an adapter switch (set) of the account into its
 // state.json, then makes the loops match.
 func (h *Hub) setSwitch(ctx context.Context, selector, adapter string, set func(*store.State)) (AccountInfo, error) {

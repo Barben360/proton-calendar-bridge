@@ -234,7 +234,9 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 	if err := l.updateAnswers(ctx, func(log *store.AnswerLog) error { log.Intents = append(log.Intents, in); return nil }); err != nil {
 		return AnswerOutcome{}, err
 	}
-	defer l.wakeAnswers() // however it ends, answerLoop looks at what it left
+	l.answerFirst.Store(in.ID, true)
+	defer l.answerFirst.Delete(in.ID) // from then on what it left is listed (Health.Answers)
+	defer l.wakeAnswers()             // however it ends, answerLoop looks at what it left
 	if lookupErr != nil {
 		return AnswerOutcome{}, l.replyNotSent(ctx, &in, mail.Result{Cause: lookupErr})
 	}
@@ -636,7 +638,26 @@ func (l *Local) alarmsReplaced(ctx context.Context, calID, uid string, writes []
 }
 
 func (l *Local) activity(in store.AnswerIntent, kind store.ActivityKind, detail string) *store.ActivityEntry {
-	return &store.ActivityEntry{At: l.o.Now(), Kind: kind, Title: in.Title, Counterparty: in.To, Detail: detail}
+	return &store.ActivityEntry{At: l.o.Now(), Kind: kind, Title: in.Title, Counterparty: in.To, Detail: detail, Answer: in.Answer, Emailed: !in.NoReply,
+		Held: heldOf(in)}
+}
+
+// pendingEntry is the activity entry of in, left unfinished by cause.
+func (l *Local) pendingEntry(in store.AnswerIntent, kind store.ActivityKind, cause error) *store.ActivityEntry {
+	return l.activity(in, kind, answerCause(cause))
+}
+
+// heldOf is whether Proton holds in's status: in.Previous is the answer's
+// once the rows read from Proton showed it, or once Proton acknowledged it
+// (Unseen: nothing was read since, so pcb cannot tell).
+func heldOf(in store.AnswerIntent) store.StatusHeld {
+	switch {
+	case in.Previous != mail.Answer(in.Answer).Status():
+		return store.HeldNo
+	case in.Unseen:
+		return store.HeldUnknown
+	}
+	return store.HeldYes
 }
 
 // answerCall runs op on the session of account (Serve's), and returns op's
@@ -944,6 +965,7 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 	if err != nil {
 		for _, x := range acked {
 			done(x)
+			in.Unseen = in.Unseen || x.eventID == in.EventID // acknowledged, not seen
 		}
 		if failed == nil {
 			failed = errNotReadBack
@@ -958,6 +980,9 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 	for _, x := range want {
 		if statusHeld(x, rows) {
 			done(x)
+			if x.eventID == in.EventID {
+				in.Unseen = false
+			}
 		} else {
 			held = false
 		}
@@ -1088,7 +1113,7 @@ func (l *Local) standing(ctx context.Context, w *write, in *store.AnswerIntent) 
 	case s.now.Sequence > in.Sequence:
 		s.drop = dropChanged
 	case s.now.Previous == s.now.Answer.Status():
-		in.Previous = s.now.Previous
+		in.Previous, in.Unseen = s.now.Previous, false
 	case s.now.Previous != in.Previous:
 		s.drop = dropElsewhere
 	}
@@ -1123,28 +1148,27 @@ func (l *Local) endNotSent(ctx context.Context, in store.AnswerIntent, res mail.
 	if res.DraftLeft {
 		detail += "; its draft is still in Proton Mail"
 	}
-	l.serveLog().Warn("an answer's reply was not sent: nothing was recorded", "calendar", in.CalendarID, "step", in.Step, "cause", detail, "draft_left", res.DraftLeft)
+	l.serveLog().Warn("an answer's reply was not sent: nothing was recorded", "calendar", in.CalendarID, "step", in.Step, "cause", detail, "error", unclassified(res.Cause), "draft_left", res.DraftLeft, "delete_cause", deleteCause(res.DeleteErr))
 	return l.removeIntent(ctx, in, l.activity(in, store.ActivityReplyNotSent, detail))
 }
 
 // replyUnknown keeps in, whose email may have left: RefuseReplyOutcomeUnknown.
 func (l *Local) replyUnknown(ctx context.Context, in *store.AnswerIntent, res mail.Result) error {
 	detail := answerCause(res.Cause)
-	l.serveLog().Warn("an answer's reply may have been sent: nothing more is written until pcb knows", "calendar", in.CalendarID, "cause", detail)
-	l.postponeAnswer(ctx, in, store.ActivityReplyOutcomeUnknown, detail)
+	l.serveLog().Warn("an answer's reply may have been sent: nothing more is written until pcb knows", "calendar", in.CalendarID, "cause", detail, "error", unclassified(res.Cause))
+	l.postponeAnswer(ctx, in, l.activity(*in, store.ActivityReplyOutcomeUnknown, detail))
 	return outcomeUnknown()
 }
 
 // answerPending keeps in, whose email left but whose status is not recorded.
 func (l *Local) answerPending(ctx context.Context, in *store.AnswerIntent, cause error) {
-	detail := answerCause(cause)
-	l.serveLog().Warn("an answer could not be recorded yet", "calendar", in.CalendarID, "cause", detail)
-	l.postponeAnswer(ctx, in, store.ActivityStatusPending, detail)
+	l.serveLog().Warn("an answer could not be recorded yet", "calendar", in.CalendarID, "cause", answerCause(cause), "error", unclassified(cause))
+	l.postponeAnswer(ctx, in, l.pendingEntry(*in, store.ActivityStatusPending, cause))
 }
 
 // postponeAnswer sets in's next try, with an activity entry.
-func (l *Local) postponeAnswer(ctx context.Context, in *store.AnswerIntent, kind store.ActivityKind, detail string) {
-	err := l.advanceAnswer(ctx, in, l.activity(*in, kind, detail), func(n *store.AnswerIntent) {
+func (l *Local) postponeAnswer(ctx context.Context, in *store.AnswerIntent, entry *store.ActivityEntry) {
+	err := l.advanceAnswer(ctx, in, entry, func(n *store.AnswerIntent) {
 		n.NextTry = l.o.Now().Add(answerBackoff(n.Attempts))
 	})
 	if err != nil {
@@ -1153,27 +1177,66 @@ func (l *Local) postponeAnswer(ctx context.Context, in *store.AnswerIntent, kind
 }
 
 // answerCause says in a few fixed words why a step of an answer failed:
-// Proton's status and code, never its text, which may quote an address.
+// Proton's status and code, never its text, which may quote an address. A
+// cause it cannot tell is said so, never given a reason it may not have.
 func answerCause(err error) string {
+	text, _ := describeCause(err)
+	return text
+}
+
+// deleteCause is answerCause of a failed delete of a draft, "" when it did not fail.
+func deleteCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	return answerCause(err)
+}
+
+// unclassified is err's own text when answerCause has no words for it (an
+// error of pcb's own, which names no address), else "": for the log, which
+// says more than the activity does.
+func unclassified(err error) string {
+	if _, ok := describeCause(err); ok || err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// describeCause is answerCause; named says whether a cause was recognised.
+func describeCause(err error) (text string, named bool) {
 	var (
 		ae *api.Error
 		ne net.Error
 		ue *url.Error
 	)
 	switch {
+	// What the read back of a draft found decides before the send's own
+	// failure, which it joins.
+	case errors.Is(err, mail.ErrDraftGone):
+		return "the reply's draft is gone from Proton Mail", true
+	case errors.Is(err, mail.ErrUnsentAfterGrace):
+		return fmt.Sprintf("the reply's draft still read unsent %d minutes after the send", int(mail.SendGrace.Minutes())), true
+	case errors.Is(err, mail.ErrUnsentYet):
+		return "the reply's draft still reads unsent: the send may yet complete", true
+	case errors.Is(err, mail.ErrDraftUnread):
+		return "the reply's draft could not be read", true
 	case errors.Is(err, errNotReadBack):
-		return "Proton could not be read back to check it"
+		return "Proton could not be read back to check it", true
 	case errors.As(err, &ae):
-		return fmt.Sprintf("Proton answered HTTP %d, code %d", ae.Status, ae.Code)
+		return fmt.Sprintf("Proton answered HTTP %d, code %d", ae.Status, ae.Code), true
 	case errors.Is(err, api.ErrSessionEnded):
-		return "the Proton session ended"
+		return "the Proton session ended", true
+	case errors.Is(err, errNotTried):
+		return "pcb had no usable Proton session or keys", true
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne), errors.As(err, &ue),
 		errors.Is(err, events.ErrAmbiguous), errors.Is(err, mail.ErrAmbiguous), errorClass(err) == classNetwork:
-		return "Proton gave no usable answer"
+		return "Proton gave no usable answer", true
 	case errors.Is(err, ErrWriteNotConfirmed):
-		return "Proton does not show it yet"
+		return "Proton does not show it yet", true
+	case errors.Is(err, api.ErrNotSent):
+		return "the request could not be made", true
 	}
-	return "pcb could not prepare it"
+	return "pcb could not complete it: see its log", false
 }
 
 // answerFailed is a failed answer. It is Blocked, not a Usage refusal: the

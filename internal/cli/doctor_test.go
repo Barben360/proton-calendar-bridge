@@ -331,6 +331,38 @@ func TestDoctorTransientDaemonErrorIsExit20(t *testing.T) {
 	r.want(exitcode.MustAct, "doctor")
 }
 
+// An answer pcb is retrying by itself (its fix says there is nothing to do)
+// is an error that may pass without a person: exit 20, unless another error
+// needs one.
+func TestDoctorAnswersPcbRetriesAreExit20(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, stage string
+		age         time.Duration
+	}{
+		{"outcome unknown", service.StageOutcomeUnknown, time.Minute},
+		{"not recorded for a day", service.StageNotRecorded, 25 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := stubRig(t, &stubAPI{})
+			since := daemonNow.Add(-time.Hour)
+			api := &daemonAPI{status: service.Status{Phase: "ready"}, health: service.Health{Serve: service.ServeServing, Since: &since, IntervalSeconds: 30,
+				Calendars: []service.CalendarHealth{}, AnswersOn: true,
+				Answers: []service.PendingAnswer{{Title: "Kickoff", Stage: tc.stage, Since: daemonNow.Add(-tc.age)}}}}
+			startDaemon(t, r, newStubHub(api), nil)
+			r.want(exitcode.Blocked, "doctor")
+			if want := "✗  " + stubAccountID + ": alert answer-"; !strings.Contains(r.out.String(), want) ||
+				!strings.Contains(r.out.String(), "fix: nothing to do: pcb ") {
+				t.Errorf("doctor lacks the error alert with its fix:\n%s", r.out.String())
+			}
+			// A person's own error alongside makes it 10.
+			api.status = service.Status{Phase: "needs-login", Reason: "Proton ended the session"}
+			r.want(exitcode.MustAct, "doctor")
+		})
+	}
+}
+
 // ux Minor: pcb doctor warns per client whose sealed password the key
 // file no longer opens (here: a new key file), with the rotation to run,
 // named by its account. (Signed out first: the new key would fail the

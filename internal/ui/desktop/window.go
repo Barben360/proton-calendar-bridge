@@ -148,12 +148,14 @@ type Window struct {
 	// the test is on).
 	dispatch func(func())
 	tips     *tipLayer // the info icons' hover tips
+	// now is the clock the activity's dates are drawn against (tests set it).
+	now func() time.Time
 }
 
 // NewWindow builds the window, hidden. newWizard starts a fresh add-account
 // flow; open opens a URL in the browser.
 func NewWindow(a fyne.App, act ui.Actions, set Settings, newWizard func() WizardModel, open func(u *url.URL) error) *Window {
-	w := &Window{app: a, act: act, set: set, newWizard: newWizard, open: open, view: ui.View{Accounts: []ui.AccountView{}}, dispatch: fyne.Do}
+	w := &Window{app: a, act: act, set: set, newWizard: newWizard, open: open, view: ui.View{Accounts: []ui.AccountView{}}, dispatch: fyne.Do, now: time.Now}
 	a.Settings().SetTheme(Theme())
 	w.win = a.NewWindow("pcb")
 	w.banner = widget.NewLabel("")
