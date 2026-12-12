@@ -1949,3 +1949,48 @@ func TestRespondAlarmsFollowProton(t *testing.T) {
 		}
 	})
 }
+
+// An agent's answer is still being recorded when the person saves their own
+// alarms over CalDAV; the agent then repeats the same answer. The repeat
+// succeeds without sending anything, and it does not put Proton's rule back
+// over the person's alarms: theirs are the ones Proton keeps.
+func TestRespondRepeatKeepsThePersonsAlarms(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/attendees/") {
+			return protonSays(req, http.StatusServiceUnavailable, 0), nil
+		}
+		return nil, nil
+	})
+	if res, err := a.respond(t, service.AnswerAccepted, ""); err != nil || res.Reply != service.ReplyRecordedLater {
+		t.Fatalf("respond = %+v, %v; want recorded-later", res, err)
+	}
+	a.untilIdle(t, 30*time.Second)
+	// The person's own alarms, saved while the answer is unfinished.
+	wantAnswer(t, a.putDAV(t, edit(t, a.get(t), "TRIGGER:-PT30M", "TRIGGER:-PT10M")), http.StatusNoContent, "")
+	if in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending); len(in.Alarms) != 0 {
+		t.Fatalf("intent alarms %+v after the person's save, want none left", in.Alarms)
+	}
+	res, err := a.respond(t, service.AnswerAccepted, "")
+	if err != nil {
+		t.Fatalf("the repeat = %v, want it to succeed", err)
+	}
+	if res.Answer != "accepted" || len(a.f.SentMail()) != 1 {
+		t.Errorf("the repeat = %+v with %d emails, want accepted and still 1", res, len(a.f.SentMail()))
+	}
+	if in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending); len(in.Alarms) != 0 {
+		t.Errorf("intent alarms %+v after the repeat, want none: the person's stay", in.Alarms)
+	}
+	a.hook(nil, nil)
+	if d := a.after(t, 30*time.Second); d != 0 {
+		t.Errorf("the worker waits %v more, want nothing left", d)
+	}
+	a.wantLog(t, "", store.ActivityReplySent, store.ActivityStatusPending, store.ActivityStatusRecorded)
+	c := a.f.PersonalCalls()
+	if len(c) == 0 || string(c[len(c)-1].Body["Notifications"]) == "null" {
+		t.Errorf("personal calls %+v, want the person's alarms last", c)
+	}
+	contains(t, "the next GET", a.get(t), "PARTSTAT=ACCEPTED:mailto:"+answerMe, "TRIGGER:-PT10M\r\n")
+}

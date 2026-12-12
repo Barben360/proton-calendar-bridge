@@ -1708,7 +1708,9 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   sent; the answer is bound to the call, the event's ETag and the address, as a delete's (`pcb:changed-since-asked`,
   whose hint names `invitations_list`, as the tool takes no etag); the confirmed run passes the ETag it asked on to
   `Agenda.RespondInvitation`, which compares it with the object's under the calendar's lock, so a sync between the
-  question and the answer is `ErrPreconditionFailed`, nothing sent
+  question and the planning is `ErrPreconditionFailed`, nothing sent; the address is bound by the digest only
+  (`RespondInvitation` plans it again, never compares it); once planned, an answer waiting its turn (`answerTurn`)
+  is stopped only by a change of the meeting (`sameMeeting`: SEQUENCE, times, recurrence), not of its text
   [verified: `TestRespondAsksAndSends`, `TestRespondPromptCleansThirdPartyText`, `TestRespondDeclinedElicitationDoesNothing`,
   `TestRespondNoFormRefused`, `TestRespondUnconfirmedGrant`, `TestRespondSwitchOffRefused`, `TestRespondReadOnlyRefused`,
   `TestRespondOccurrenceRefused`, `TestRespondAnswerBoundToItsCall`, `TestRespondOnTheVersionAsked`].
@@ -1722,8 +1724,9 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   is unmeasured). Alarms follow Proton's rule on the master row (`PUT …/personal`): `"Notifications": null` (the
   calendar's defaults) on accepted or tentative, `[]` on declined, kept as `null` in the intent when they wait for a
   retry; written only when the status changes as `Local.answer` reads it from Proton (`AnswerWrite.AlarmsOnChange`),
-  not as the cache had it: none when Proton already holds this answer, the rule when the cache was behind
-  [verified: `TestRespondAlarmsFollowProton`]. The result's `reply` is `sent` (recorded), `recorded-later`
+  not as the cache had it: none when Proton already holds this answer, the rule when the cache was behind; a repeat
+  of an answer still unfinished leaves its intent's alarms as they are, the person's saved since included
+  (`answerAgain`) [verified: `TestRespondAlarmsFollowProton`, `TestRespondRepeatKeepsThePersonsAlarms`]. The result's `reply` is `sent` (recorded), `recorded-later`
   (the email left, the rest in the background), `not-recorded` (the email left, the event changed: given up, `note`
   says why) or `none` (already the answer, nothing sent). Its failures keep their codes: `pcb:reply-not-sent` and
   `pcb:too-many-answers` and `pcb:answer-in-flight` are `retry` (the last two with `retry_after_s`),
