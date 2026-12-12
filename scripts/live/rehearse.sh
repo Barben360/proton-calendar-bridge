@@ -592,7 +592,7 @@ mcp_open --allow write,delete,unconfirmed-delete,login,manage
 equal "$(jq -c '.result.capabilities.tools != null' "$RUN/mcp.json")" true "the server offers tools"
 mcp_rpc tools/list '{}'
 equal "$(jq -c '[.result.tools[].name] | sort' "$RUN/mcp.json")" \
-	'["calendars_list","event_create","event_delete","event_get","event_update","events_list","events_search","free_busy","login","logout","status"]' \
+	'["calendars_list","event_create","event_delete","event_get","event_update","events_list","events_search","free_busy","invitations_list","login","logout","status"]' \
 	"tools of the full capabilities over stdio"
 run 0 "$PCB" status --json
 equal "$(jq -c '[.data.daemon.kind, .data.daemon.pid, .data.mcp.sessions.relay]' "$RUN/out")" "[\"serve\",$PID,1]" "the daemon serves the relayed session"
