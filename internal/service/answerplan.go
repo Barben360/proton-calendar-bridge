@@ -22,6 +22,7 @@ const (
 	reasonKeyless     = "pcb cannot send from the invited address: its key is not unlocked"
 	reasonTwoAnswers  = "the account's addresses on this invitation have different answers: answer with one of them"
 	reasonNoOrganizer = "pcb cannot find this invitation's organizer"
+	reasonCancelled   = "the organizer cancelled this event: it cannot be answered"
 	reasonNotInvited  = "only an invitation from someone else can be answered"
 	reasonOccurrence  = "answering one occurrence is not supported yet: answer the whole series"
 	// reasonNotInvitation refuses an agent's answer to an event that is no
@@ -371,7 +372,9 @@ func answerWriteFor(g Group, answer mail.Answer, from string, own func(string) b
 // answerWriteRows is answerWriteFor on rows checkGroup read. The account
 // is found on the master row under its address from (accountAs): without
 // its line and attendee, RefuseInvitation (reasonNoAccount); without an
-// ORGANIZER to reply to, RefuseInvitation too. Exceptions lists each
+// ORGANIZER to reply to, or cancelled by its organizer (STATUS:CANCELLED on
+// the master: Proton's web app offers no answer there, and a REPLY would
+// only add mail; live, E21 16.4), RefuseInvitation too. Exceptions lists each
 // exception row that address's attendee is on, in recurrence order. NoReply is left false: it is the
 // client's to ask.
 func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer, from string) (AnswerWrite, error) {
@@ -380,6 +383,9 @@ func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer,
 	}
 	if master == nil {
 		return AnswerWrite{}, refused(RefuseInvitationOccurrence, reasonOccurrence)
+	}
+	if st, ok := master.stored.Get("STATUS"); ok && strings.EqualFold(st.Value, "CANCELLED") {
+		return AnswerWrite{}, refused(RefuseInvitation, reasonCancelled)
 	}
 	acc, err := accountAs(master, from)
 	if err != nil {

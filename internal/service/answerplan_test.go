@@ -185,6 +185,38 @@ func TestAnswerPlansAnswer(t *testing.T) {
 	})
 }
 
+// An invitation its organizer cancelled is not answered (live, E21 16.4: a
+// decline of one sent a REPLY): the PUT from a calendar app and the MCP
+// tool are refused alike, nothing sent. Proton's web app offers no answer
+// on a cancelled event either.
+func TestAnswerCancelledInvitationRefused(t *testing.T) {
+	const reason = "the organizer cancelled this event: it cannot be answered"
+	parts := externalParts()
+	parts[ical.CalendarSigned] = strings.Replace(parts[ical.CalendarSigned], "STATUS:CONFIRMED", "STATUS:CANCELLED", 1)
+	g := group(t, seed{id: "row-m", parts: parts, attendees: externalStatus, foreign: allKinds})
+	for _, partstat := range []string{"ACCEPTED", "TENTATIVE", "DECLINED"} {
+		t.Run("a calendar app's "+partstat, func(t *testing.T) {
+			body := with(t, externalBody(partstat), map[string]string{"STATUS:CONFIRMED": "STATUS:CANCELLED"})
+			p, err := Plan(g, parse(t, cal(body)), answersDefaults(t))
+			refusedFor(t, err, RefuseInvitation, reason)
+			if p.Answer != nil {
+				t.Errorf("Answer = %+v, want none", p.Answer)
+			}
+		})
+	}
+	t.Run("the agent's", func(t *testing.T) {
+		_, err := answerWriteFor(g, mail.AnswerDeclined, meEmail, ownTest)
+		refusedFor(t, err, RefuseInvitation, reason)
+	})
+	t.Run("its alarms alone still change", func(t *testing.T) {
+		body := with(t, externalBody("NEEDS-ACTION"), map[string]string{"STATUS:CONFIRMED": "STATUS:CANCELLED"})
+		p, err := Plan(g, parse(t, cal(body)), answersDefaults(t))
+		if err != nil || p.Answer != nil {
+			t.Errorf("Plan = %+v, %v; want no answer, no error", p.Answer, err)
+		}
+	})
+}
+
 // The upgrade step is for an auto-added row alone: a Proton organizer's
 // (its key wrapped to the account's address key, AddressKeyPacket).
 func TestAnswerUpgradeOnlyWithAddressKeyPacket(t *testing.T) {
