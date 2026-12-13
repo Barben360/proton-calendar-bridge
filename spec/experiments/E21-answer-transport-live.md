@@ -68,7 +68,7 @@ pcb as built (phase 2 on `feat/invitations`, then with the fixes below), answeri
 ### 16.1 The external organizer, then the Proton organizer
 
 - 2026-12-12 14:04:02: the external organizer created `pcb-e21 ext 1` inviting the test account. No row after 13.5 minutes. Moved by 30 minutes at 14:17:56, so that Google sends it again; `pcb-e21 ext series` created at 14:18:05. Neither was added.
-- 17:15: `pcb-lab probe mail-folders` (added for this run, commit 045e500): the day's three Google invitation emails were in the test account's inbox, unread, not in spam; Proton had added none to the calendar. The author checked the test account's Settings (Filters, and Calendar's "Add to calendar and mark as pending"): as expected. Updates to rows Proton had added before still applied.
+- 17:15: `pcb-lab probe mail-folders` (added for this run, commit `Add pcb-lab probes for the mail folders and the alarms read back`): the day's three Google invitation emails were in the test account's inbox, unread, not in spam; Proton had added none to the calendar. The author checked the test account's Settings (Filters, and Calendar's "Add to calendar and mark as pending"): as expected. Updates to rows Proton had added before still applied.
 - **Finding about Proton, not pcb.** Since E20's spam test (2026-12-09 17:40: the external organizer's address on the spam list, then removed), Proton adds the test account's new Google invitations only rarely: one of two on 2026-12-10, after a move (Results above), none of the three on 2026-12-12. With the setting on and the address off the spam list, the reason is not known.
 - So 16.1 to 16.3 and 16.4 ran with the Proton organizer (the controller's ruling), and the Google path through Thunderbird stays unchecked live.
 
@@ -92,7 +92,7 @@ The Proton organizer's `pcb-e21 pro serie` (master `764bc51154bb`; one occurrenc
 
 - 17:29:52 `accepted`: `reply` `sent`; master status `3`; the exception row untouched at `0` (it was not answered before, so the reset changes nothing). One email, `Accepted: pcb-e21 pro serie`.
 - An occurrence's `event_id`: `refused`, `pcb:invitation-occurrence`, nothing sent.
-- An event the account organises: `refused`, `pcb:invitation`, `the event is not an invitation`. The refusal's hint said "make it in the Proton web app", which does not fit an agent's answer: it now says "nothing was sent" (commit 9888ccd). A slip on the way: the agent's first pick was E21's own Google invitation of run 1, already accepted: `reply` `none`, nothing sent.
+- An event the account organises: `refused`, `pcb:invitation`, `the event is not an invitation`. The refusal's hint said "make it in the Proton web app", which does not fit an agent's answer: it now says "nothing was sent" (commit `Hint "nothing was sent" when an agent's answer is refused`). A slip on the way: the agent's first pick was E21's own Google invitation of run 1, already accepted: `reply` `none`, nothing sent.
 
 ### 16.3 The switch off and on
 
@@ -120,7 +120,7 @@ Alarms: Thunderbird sent no VALARM with its tentative (16.4.2), so the row read 
 ### 16.5 Decline, both paths
 
 - 17:37:56: the author declined `pcb-e21 pro 2` in Thunderbird, with a response. 403 `pcb:invitation`, `only the alarms of an invitation can change` (F4); Thunderbird showed "maybe" again. Nothing was sent.
-- 20:29: the proxy's capture showed why: Thunderbird's decline adds `CREATED:<now>`, a line pcb never serves and did not count as Thunderbird noise. Fixed (commit 7f716b7).
+- 20:29: the proxy's capture showed why: Thunderbird's decline adds `CREATED:<now>`, a line pcb never serves and did not count as Thunderbird noise. Fixed (commit `Ignore Thunderbird's CREATED line on an invitation`).
 - 20:40:33, with the fix: the same decline in Thunderbird. PUT 204, reply sent, "declined"; row status `2`; Thunderbird showed declined; one email, `Declined: pcb-e21 pro 2`. The row kept its one alarm: Thunderbird sent back the VALARM pcb served (the client's alarms are written as sent).
 - 20:41:59: the agent declined `pcb-e21 pro serie` through `invitation_respond`. `reply` `sent`; master status `2`; `notifications` `[]` (the default alarm removed: the MCP rule, design §6.5); the 22 December exception stayed `0`. One email, `Declined: pcb-e21 pro serie` (the author, at 16.6).
 
@@ -131,11 +131,11 @@ Alarms: Thunderbird sent no VALARM with its tentative (16.4.2), so the row read 
 | # | Finding | Outcome |
 |---|---|---|
 | F1 | Thunderbird's "Do not send a response" (16.4.3): pcb sent the reply anyway | A Thunderbird limit. Its source (comm-central, `calendar/itip/CalItipMessageSender.sys.mjs`) shows that the response mode NONE only skips Thunderbird's own iMIP message. It adds no `SCHEDULE-AGENT` and no `Schedule-Reply` header, so the PUT is the one an answer with a response sends, and pcb cannot tell. pcb sends the reply in every case from Thunderbird; `docs/thunderbird.md` says so. Design §6.3's open question is answered: no |
-| F2 | A cancelled invitation (`STATUS:CANCELLED`) declined in Thunderbird: pcb sent a REPLY | Fixed, commit 881253b: refused 403 `pcb:invitation`, `the organizer cancelled this event: it cannot be answered`, from a calendar app and from the MCP tool; its alarms still change |
+| F2 | A cancelled invitation (`STATUS:CANCELLED`) declined in Thunderbird: pcb sent a REPLY | Fixed, commit `Refuse an answer to a cancelled invitation`: refused 403 `pcb:invitation`, `the organizer cancelled this event: it cannot be answered`, from a calendar app and from the MCP tool; its alarms still change |
 | F3 | The plan's 16.4.4 asked Thunderbird to create a meeting the account organises: pcb refuses attendees by design (`pcb:attendee-change`, phase 3) | A plan defect. Dropped from this run (the controller's ruling): the served `SCHEDULE-AGENT=CLIENT` stays covered by unit tests, and its live check moves to phase 3 |
-| F4 | Thunderbird's decline adds a `CREATED` line: refused 403 `pcb:invitation` | Fixed, commit 7f716b7: `CREATED` joins `DTSTAMP`, `LAST-MODIFIED` and `X-MOZ-*` as a client's noise on an invitation. Checked live after the fix (16.5) |
+| F4 | Thunderbird's decline adds a `CREATED` line: refused 403 `pcb:invitation` | Fixed, commit `Ignore Thunderbird's CREATED line on an invitation`: `CREATED` joins `DTSTAMP`, `LAST-MODIFIED` and `X-MOZ-*` as a client's noise on an invitation. Checked live after the fix (16.5) |
 
-Also fixed: the MCP refusal's hint (16.2, commit 9888ccd). Added for the run: `pcb-lab probe mail-folders` and the `notifications` field of `probe invitation-rows` (commit 045e500).
+Also fixed: the MCP refusal's hint (16.2, commit `Hint "nothing was sent" when an agent's answer is refused`). Added for the run: `pcb-lab probe mail-folders` and the `notifications` field of `probe invitation-rows` (commit `Add pcb-lab probes for the mail folders and the alarms read back`).
 
 Against design §6.2 to §6.5: the switch, OPTIONS on the per-account URL only, the order upgrade, email, status, one email per answer, the refusals, a series answer, the alarms rule of each path: **pass** [verified: live 2026-12-12 and 2026-12-13]. "Do not send a response" recorded without an email: **fails**, a Thunderbird limit (F1). Thunderbird keeping its own emails for organised meetings: **not run** (phase 3).
 
