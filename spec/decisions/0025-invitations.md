@@ -22,6 +22,7 @@ Why:
 Evidence:
 - E20 (2026-12-09): Proton adds and updates invitations from both organizers server-side; two row shapes; the upgrade on answer; the web app's REPLY to a Proton organizer; alarms on an invitation written by `PUT …/personal`.
 - E21 runs 1 to 3 (2026-12-10, 2026-12-11): drafts carry the REPLY to an external and a Proton organizer; `send/direct` is refused (400/2060) and not used.
+- E21 "Google organizer" (2026-12-13): answers through MCP and a CalDAV save reached Google's guest list within seconds.
 - E21 "End to end" (2026-12-12, 2026-12-13, with the Proton organizer): MCP and Thunderbird answers, one email per answer, none from Proton beside it, none for a repeat or a refusal; the series answer; the switch and `OPTIONS`; the alarms of both paths. Its F2 (a cancelled invitation was answered) and F4 (Thunderbird's decline adds `CREATED`) are fixed.
 
 Deviations, chosen:
@@ -33,7 +34,7 @@ Not done:
 - Answering one occurrence; delegation; counter-proposals; invitations forwarded from another address.
 - Reading the mailbox: Proton applies organizers' updates and attendees' replies itself (E20 15.5), so design §6.6 is not built.
 - Keeping an invitation's alarms when its organizer updates it: Proton drops them (E20 F1, https://github.com/Barben360/proton-calendar-bridge/issues/132, the author's decision).
-- The `Comment` in the attendees PUT (its shape is unmeasured), a PGP/MIME organizer live, and an external organizer end to end (Proton stopped adding the test account's Google invitations reliably after E20's spam test): `spec/OPEN.md`.
+- The `Comment` in the attendees PUT (its shape is unmeasured), a PGP/MIME organizer live, and Thunderbird itself answering a Google invitation (the external organizer end to end passed through MCP and a CalDAV save, E21 "Google organizer"; Proton adds the test account's Google invitations unreliably): `spec/OPEN.md`.
 
 Consequences and limits:
 - pcb now sends email in the person's name, only as the result of the person's own answer, at most one per answer, retries included.

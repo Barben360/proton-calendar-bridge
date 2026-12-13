@@ -13,7 +13,7 @@
 > [!IMPORTANT]
 > proton-calendar-bridge is an independent project. It is not affiliated with, endorsed by or supported by Proton AG. Proton and Proton Calendar are trademarks of Proton AG.
 
-Your [Proton Calendar](https://proton.me/calendar) in Thunderbird and in your AI agents. The calendar counterpart of Proton Mail Bridge.
+Your [Proton Calendar](https://proton.me/calendar) in your calendar apps and your AI agents. The calendar counterpart of Proton Mail Bridge.
 
 - **What**: `pcb`, one Go binary that logs into Proton, decrypts your calendars on your machine and serves them over **CalDAV** (read and write) and **MCP** (for AI agents). `pcb-ui` is the same bridge as a desktop app for Linux and Windows.
 - **Why**: Proton Calendar is end-to-end encrypted with no public API, so standard calendar apps and agents cannot reach it. pcb does the decryption locally and speaks the standard protocols.
@@ -24,9 +24,9 @@ Your [Proton Calendar](https://proton.me/calendar) in Thunderbird and in your AI
 
 ## What it does for you
 
-- **Your calendars in Thunderbird**, read and write: create, edit, move and delete events, single occurrences included. Each change goes to Proton and is read back before Thunderbird gets its answer.
+- **Your calendars in your calendar app**, read and write, over CalDAV: create, edit, move and delete events, single occurrences included. Each change goes to Proton and is read back before the app gets its answer. Thunderbird is the app it is tested with; any app that speaks CalDAV connects the same way.
 - **Your calendars for AI agents**, through MCP: Claude Code or any MCP client lists, searches and, when you allow it, edits events. You decide per agent what it may do, and a delete asks you first, and is refused when the agent's client cannot ask, unless you allow it.
-- **Answers invitations** when you switch it on: accept, maybe or decline in Thunderbird or through an agent, and pcb emails the organizer once from the invited address and records your answer in Proton. Organising meetings with attendees is not supported yet.
+- **Answers invitations** when you switch it on: accept, maybe or decline in your calendar app or through an agent, and pcb emails the organizer once, from the address you were invited on (Proton, Google Calendar or any other organizer), and records your answer in Proton. Organising meetings with attendees is not supported yet.
 - **Signs in the way Proton asks**: password, 2FA code, CAPTCHA, and the mailbox password of an account in Proton's two-password mode.
 - **Several Proton accounts in one bridge**, each with its own CalDAV address, passwords, cache and sync, so one account's problem never stops another.
 - **Keeps your secrets yours.** The cache is encrypted, the Proton session is sealed with a key held in your desktop keyring or a key file, and passwords never go through command-line arguments. Calendar apps sign in with app passwords you can revoke one by one.
@@ -34,11 +34,11 @@ Your [Proton Calendar](https://proton.me/calendar) in Thunderbird and in your AI
 
 ## The desktop app
 
-`pcb-ui` puts the bridge in your tray: add an account (password, 2FA code, mailbox password for a two-password account, CAPTCHA), copy the connection into Thunderbird, switch CalDAV or MCP per account, and get a notification when an account needs you. It follows your desktop's light or dark theme.
+`pcb-ui` puts the bridge in your tray: add an account (password, 2FA code, mailbox password for a two-password account, CAPTCHA), copy the connection into your calendar app, switch CalDAV or MCP per account, and get a notification when an account needs you. It follows your desktop's light or dark theme.
 
 <p align="center">
-<img alt="pcb-ui showing an account: its adapters, its CalDAV connection to copy into Thunderbird, and its calendars" src="docs/assets/ui/account-light.png#gh-light-mode-only" width="720">
-<img alt="pcb-ui showing an account: its adapters, its CalDAV connection to copy into Thunderbird, and its calendars" src="docs/assets/ui/account-dark.png#gh-dark-mode-only" width="720">
+<img alt="pcb-ui showing an account: its adapters, its CalDAV connection to copy into a calendar app, and its calendars" src="docs/assets/ui/account-light.png#gh-light-mode-only" width="720">
+<img alt="pcb-ui showing an account: its adapters, its CalDAV connection to copy into a calendar app, and its calendars" src="docs/assets/ui/account-dark.png#gh-dark-mode-only" width="720">
 </p>
 
 More pictures and every setting: [docs/desktop.md](docs/desktop.md).
@@ -48,7 +48,7 @@ More pictures and every setting: [docs/desktop.md](docs/desktop.md).
 ```mermaid
 flowchart LR
     proton[("Proton Calendar<br/>end-to-end encrypted")] <-->|"sync and writes"| pcb["pcb<br/>decrypts locally,<br/>encrypted cache"]
-    pcb <-->|"CalDAV, app password"| tb["Thunderbird"]
+    pcb <-->|"CalDAV, app password"| tb["Calendar apps<br/>(Thunderbird…)"]
     pcb <-->|"MCP, stdio or token"| agent["AI agent"]
     pcb <-->|"CLI, --json"| you["You, scripts"]
 ```
@@ -91,17 +91,34 @@ make install                 # pcb into ~/.local/bin
 pcb install                  # a user service running pcb serve; it waits for your login
 loginctl enable-linger "$USER"
 pcb login                    # username, password, 2FA code (and mailbox password) at a prompt
-pcb client show              # the CalDAV URL, username and password for Thunderbird
+pcb client show              # the CalDAV URL, username and password for your calendar app
 pcb doctor                   # every check, with the fix for each failure
 ```
 
 A system-wide service (`sudo pcb install --system`) and the container are in [service](docs/service.md) and [container](docs/container.md).
 
-## Connect Thunderbird
+## Connect a calendar app
 
-In Thunderbird: New Calendar, On the Network, format CalDAV. Use the URL, username and password that `pcb client show` prints (or the desktop app's Copy buttons), and keep "Offline support" checked. Each device can have its own revocable password: `pcb client add laptop`.
+Add a CalDAV calendar (some apps call it a network or online account) with the URL, username and password that `pcb client show` prints, or the desktop app's Copy buttons. The app finds your calendars from that URL. Each app or device can have its own revocable password: `pcb client add laptop`.
 
-Proton cannot store everything Thunderbird can: pcb refuses what it cannot keep faithfully (attendees, changes to an invitation other than your answer and reminders, some recurrence rules) and never notifies the attendees of your own meetings. The list: [docs/thunderbird.md](docs/thunderbird.md#writes-from-thunderbird).
+In Thunderbird, the tested app: New Calendar, On the Network, format CalDAV, and keep "Offline support" checked. Its details: [docs/thunderbird.md](docs/thunderbird.md).
+
+Proton cannot store everything a calendar app can: pcb refuses what it cannot keep faithfully (attendees, changes to an invitation other than your answer and reminders, some recurrence rules) and never notifies the attendees of your own meetings. The list: [docs/thunderbird.md](docs/thunderbird.md#writes-from-thunderbird).
+
+## Answer invitations
+
+Proton adds the invitations you receive to your calendar (its own setting, "add invitations to the calendar", which `pcb-ui` shows), and pcb serves them to your calendar apps and agents as invitations: who organizes, your answer, cancelled ones. Turn answering on for an account to answer them without opening the email:
+
+```sh
+pcb account answers on       # or the "Answer invitations from my calendar apps" switch in pcb-ui
+```
+
+- **From your calendar app**: accept, maybe or decline as usual, on the account's own URL (`/dav/<local-id>/`, the one `pcb client show` prints). pcb emails your answer to the organizer and records it in Proton, so your other devices and Proton's apps show it.
+- **From an agent**: `invitations_list` and `invitation_respond`, with a confirmation asked first when the agent's client can ask you ([agents](docs/agents.md#invitations)).
+- **One email per answer**, from the address you were invited on; saving the same answer again sends nothing. Checked live with a Proton and a Google Calendar organizer ([status](docs/status.md#invitations)).
+- **What it does not do**: answer one occurrence of a series alone, answer an invitation its organizer cancelled, or change an invitation beyond your answer and your reminders. Proton drops your reminders when the organizer updates the event.
+
+Off (the default), invitations are read-only besides their reminders: answer in Proton's apps. Every detail, and what each error means: [calendar apps](docs/thunderbird.md#answering-invitations-from-thunderbird).
 
 ## Give an AI agent your calendar
 
@@ -126,7 +143,7 @@ Every command takes `--json` and prints one envelope, `{schema_version, command,
 | [desktop](docs/desktop.md) | `pcb-ui`: the tray, the window, adding accounts, connecting an agent, start at login, removing it. |
 | [service](docs/service.md) | `pcb serve` as a systemd user or system service. |
 | [container](docs/container.md) | The image, compose, the key file, a container that restarts in a loop. |
-| [Thunderbird](docs/thunderbird.md) | Connecting, app passwords, several accounts, what writes Proton accepts, the listener and TLS. |
+| [calendar apps](docs/thunderbird.md) | Connecting a CalDAV app (Thunderbird in detail), app passwords, several accounts, what writes Proton accepts, the listener and TLS. |
 | [agents](docs/agents.md) | MCP over stdio or remote, grants, tokens, logins from an agent, audit. |
 | [commands](docs/commands.md) | Every command, account selection, `--json`, exit codes. |
 | [security](docs/security.md) | Logins and secrets, the sealing key and the desktop keyring, CalDAV passwords, TLS. |
