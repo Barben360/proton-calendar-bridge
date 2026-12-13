@@ -375,7 +375,8 @@ func invitationRow(gr *GroupRow, packet json.RawMessage, own func(string) bool) 
 
 // invitationNoise are what a client changes on every save of an invitation
 // without meaning a change (design §6.1): Thunderbird stamps DTSTAMP and
-// LAST-MODIFIED and bumps or adds its X-MOZ-* lines (X-MOZ-GENERATION,
+// LAST-MODIFIED, adds a CREATED pcb never served (live, E21 16.5: on a
+// decline) and bumps or adds its X-MOZ-* lines (X-MOZ-GENERATION,
 // X-MOZ-LASTACK, X-MOZ-SNOOZE-TIME…). They are ignored on an invitation
 // and never stored. The attendees' parameters are ignored too (ical.Patch
 // knows an ATTENDEE by its address alone); the account's own PARTSTAT is
@@ -384,7 +385,7 @@ func invitationRow(gr *GroupRow, packet json.RawMessage, own func(string) bool) 
 var invitationNoise = struct {
 	names  map[string]bool
 	prefix string
-}{names: map[string]bool{"DTSTAMP": true, "LAST-MODIFIED": true}, prefix: "X-MOZ-"}
+}{names: map[string]bool{"DTSTAMP": true, "LAST-MODIFIED": true, "CREATED": true}, prefix: "X-MOZ-"}
 
 // isInvitationNoise reports whether property name (any case) is noise on
 // an invitation.

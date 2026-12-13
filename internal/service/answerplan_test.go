@@ -145,6 +145,14 @@ func TestAnswerPlansAnswer(t *testing.T) {
 			}
 		})
 	}
+	// Thunderbird adds a CREATED line pcb never served to the decline it
+	// PUTs (live, E21 16.5): still the answer, not a refused change.
+	t.Run("with Thunderbird's CREATED line", func(t *testing.T) {
+		a := wantAnswer(t, planAnswer(t, g, cal(append(externalBody("DECLINED"), "CREATED:20261213T174008Z"))))
+		if a.Answer != mail.AnswerDeclined {
+			t.Errorf("Answer = %q, want declined", a.Answer)
+		}
+	})
 	t.Run("answerWriteFor builds the same answer", func(t *testing.T) {
 		planned := wantAnswer(t, planAnswer(t, g, cal(externalBody("DECLINED"))))
 		built, err := answerWriteFor(g, mail.AnswerDeclined, meEmail, ownTest)
