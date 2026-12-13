@@ -83,7 +83,9 @@ func refusedInvalid(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 var retryAfterOf = service.ProtonRetryAfter
 
 // toToolError classifies err: a stale ETag is a conflict; a selector that
-// names nothing is not-found; a refused change is refused with its code;
+// names nothing is not-found; a refused change is refused with its code
+// (an answer to an invitation that failed is classed by answerClass, with
+// its Retry-After);
 // then by exit code: MustAct is must-act, Usage refused; a Blocked error
 // no retry fixes (service.NeedsPerson) is must-act, any other retry (with
 // Proton's Retry-After in seconds). An error that is not an
@@ -113,7 +115,10 @@ func toToolError(err error) *toolError {
 	case errors.Is(err, service.ErrNoAccount), errors.Is(err, service.ErrNoSuchCalendar), errors.Is(err, service.ErrNoSuchObject):
 		out.Class = classNotFound
 	case errors.As(err, &wr):
-		out.Class, out.Reason = classRefused, wr.Code
+		out.Class, out.Reason = answerClass(wr.Code), wr.Code
+		if wr.RetryAfter > 0 {
+			out.RetryAfterS = int(math.Ceil(wr.RetryAfter.Seconds()))
+		}
 	case ee.Code == exitcode.MustAct:
 		out.Class = classMustAct
 	case ee.Code == exitcode.Usage:
@@ -127,4 +132,20 @@ func toToolError(err error) *toolError {
 		}
 	}
 	return out
+}
+
+// answerClass is the class of a refusal: refused, but for an answer to an
+// invitation that failed (design §6.3). Its email did not leave, or
+// another answer or the hour's rate holds it up: retry (after
+// retry_after_s when given). Whether its email left is unknown: must-act,
+// since answering again could send a second one; pcb resolves it by itself
+// and Proton Mail's Sent folder shows it.
+func answerClass(code string) string {
+	switch code {
+	case service.RefuseReplyNotSent, service.RefuseTooManyAnswers, service.RefuseAnswerInFlight:
+		return classRetry
+	case service.RefuseReplyOutcomeUnknown:
+		return classMustAct
+	}
+	return classRefused
 }

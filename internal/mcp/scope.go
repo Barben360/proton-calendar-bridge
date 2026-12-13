@@ -271,6 +271,11 @@ func (ss *session) span(from, to, tz string) (span, error) {
 	if err != nil {
 		return span{}, err
 	}
+	return spanOf(f, t, loc)
+}
+
+// spanOf is the range [f, t) read in loc, refused when empty or too long.
+func spanOf(f, t time.Time, loc *time.Location) (span, error) {
 	// The range is judged before any account is: an 882-day one is refused
 	// whether or not there is anything to read (the service's own limit).
 	switch {

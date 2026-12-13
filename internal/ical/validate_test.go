@@ -691,3 +691,97 @@ func TestSameRecurrence(t *testing.T) {
 		t.Error("BYDAY=2TU and BYDAY=TU;BYSETPOS=2 are not the same recurrence")
 	}
 }
+
+// ParseLenient is ParseWrite with the refusals of Proton's recurrence
+// write subset deferred (an invitation's recurrence is only compared,
+// never written): the first is kept in Unwritable, the lines as sent.
+// ParseWrite still refuses them; any other refusal stays one.
+func TestParseLenientDefersTheRecurrenceSubset(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		code       RefusalCode
+		kept       string
+	}{
+		{"YEARLY BYDAY", on("20270308", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO"), UnsupportedRecurrence, "RRULE"},
+		{"COUNT above 49", on("20261105", "RRULE:FREQ=WEEKLY;COUNT=60"), UnsupportedRecurrence, "RRULE"},
+		{"RDATE", on("20261105", "RDATE:20261201T090000Z"), RDate, "RDATE"},
+		{"EXRULE", on("20261105", "RRULE:FREQ=WEEKLY", "EXRULE:FREQ=MONTHLY"), ExRule, "EXRULE"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if r := refusalOf(t, wcal(c.body)); r.Code != c.code {
+				t.Errorf("ParseWrite refusal %s, want %s", r.Code, c.code)
+			}
+			in, err := ParseLenient(wcal(c.body))
+			if err != nil {
+				t.Fatalf("ParseLenient: %v", err)
+			}
+			if in.Unwritable == nil || in.Unwritable.Code != c.code {
+				t.Errorf("Unwritable = %v, want %s", in.Unwritable, c.code)
+			}
+			if in.Master == nil {
+				t.Fatal("no master")
+			}
+			if _, ok := in.Master.Comp.Get(c.kept); !ok {
+				t.Errorf("%s dropped", c.kept)
+			}
+		})
+	}
+	t.Run("a writable body", func(t *testing.T) {
+		in, err := ParseLenient(wcal(on("20261105", "RRULE:FREQ=WEEKLY")))
+		if err != nil || in.Unwritable != nil {
+			t.Errorf("err %v, Unwritable %v; want neither", err, in.Unwritable)
+		}
+	})
+	t.Run("other refusals stay", func(t *testing.T) {
+		for _, body := range [][]byte{
+			wcal(wev(slices.Concat(head, []string{"DTSTART:20261105T100000"})...)),        // floating
+			wcal(on("20261105", "RRULE:FREQ=WEEKLY;COUNT=0")),                             // malformed rule
+			wcal(on("20261105", "RRULE:FREQ=WEEKLY"), on("20261106", "RRULE:FREQ=DAILY")), // two masters
+		} {
+			if _, err := ParseLenient(body); err == nil {
+				t.Errorf("ParseLenient accepted:\n%s", body)
+			}
+		}
+	})
+}
+
+// Normalised puts a stored VEVENT through ParseWrite's normalisation, the
+// write subset not enforced, so that it compares with a client's body: a
+// DURATION is the DTEND it means, STATUS:TENTATIVE is dropped, an ordinal
+// MONTHLY BYDAY is written with BYSETPOS.
+func TestNormalisedStoredEvent(t *testing.T) {
+	stored, err := Parse([]byte(wev("UID:u1", "DTSTAMP:20261101T080000Z", "DTSTART;TZID=Europe/Paris:20261115T100000",
+		"DURATION:PT1H", "STATUS:TENTATIVE", "RRULE:FREQ=MONTHLY;BYDAY=3SU", "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT5M", "END:VALARM")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := Normalised(stored[0])
+	if !ok {
+		t.Fatal("Normalised refused the stored event")
+	}
+	if p, _ := got.Get("DTEND"); p.Value != "20261115T110000" {
+		t.Errorf("DTEND = %q", p.Value)
+	}
+	for _, gone := range []string{"DURATION", "STATUS"} {
+		if _, ok := got.Get(gone); ok {
+			t.Errorf("%s kept", gone)
+		}
+	}
+	if p, _ := got.Get("RRULE"); p.Value != "FREQ=MONTHLY;BYDAY=SU;BYSETPOS=3" {
+		t.Errorf("RRULE = %q", p.Value)
+	}
+	unwritable, err := Parse([]byte(wev("UID:u1", "DTSTART;TZID=Europe/Paris:20270308T100000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2MO")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Normalised(unwritable[0]); !ok {
+		t.Error("Normalised refused a rule outside the write subset")
+	}
+	floating, err := Parse([]byte(wev("UID:u1", "DTSTART:20261105T100000")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Normalised(floating[0]); ok {
+		t.Error("Normalised took a floating time")
+	}
+}

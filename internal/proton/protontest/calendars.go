@@ -2,6 +2,7 @@ package protontest
 
 import (
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	gpa "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
@@ -48,6 +50,9 @@ type calendars struct {
 	onList   func(calID string, page int) // OnListPage, nil: none
 	noTotal  bool                         // ListWithoutTotal
 	syncs    []syncRecord                 // every sync request, in order (SyncCalls)
+	personal []PersonalCall               // every personal request, in order (PersonalCalls)
+	upgrades []UpgradeCall                // every upgrade request, in order (UpgradeCalls)
+	attCalls []AttendeeCall               // every attendees request, in order (AttendeeCalls)
 }
 
 // user returns username's state, creating it. Caller holds mu.
@@ -63,6 +68,8 @@ func (c *calendars) user(username string) *userCalendars {
 type userCalendars struct {
 	list      []*calendarRec
 	defaultID string
+	// autoImport is CalendarUserSettings.AutoImportInvite; nil leaves the key out.
+	autoImport *int
 }
 
 type calendarRec struct {
@@ -195,6 +202,15 @@ func (f *Fake) SetDefaultCalendar(username, id string) {
 	f.cal.mu.Lock()
 	defer f.cal.mu.Unlock()
 	f.cal.user(username).defaultID = id
+}
+
+// SetAutoImportInvite sets the "add invitations to the calendar" setting
+// (CalendarUserSettings.AutoImportInvite, 0 or 1) the fake's user serves; nil
+// leaves the key out, as an account that never set it.
+func (f *Fake) SetAutoImportInvite(v *int) {
+	f.cal.mu.Lock()
+	defer f.cal.mu.Unlock()
+	f.cal.user(f.Username).autoImport = v
 }
 
 // RotateCalendarKey adds a new calendar key, locked with the calendar's
@@ -335,6 +351,71 @@ func (f *Fake) AddAddress(username, email string) (addrID string) {
 	return addr
 }
 
+// AddKeylessAddress is AddAddress for an enabled address whose key is then
+// removed: Proton lists it, and nothing can unlock it.
+func (f *Fake) AddKeylessAddress(username, email string) (addrID string) {
+	f.t.Helper()
+	addrID = f.AddAddress(username, email)
+	tok := f.Login(f.t, username)
+	m := gpa.New(gpa.WithHostURL(f.backend.GetHostURL()), gpa.WithAppVersion(appVersion), gpa.WithRetryCount(0))
+	defer m.Close()
+	c := m.NewClient(tok.UID, tok.AccessToken, tok.RefreshToken)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	addr, err := c.GetAddress(ctx, addrID)
+	if err != nil {
+		f.t.Fatalf("protontest: read address: %v", err)
+	}
+	f.mu.Lock()
+	id := f.users[username]
+	f.mu.Unlock()
+	for _, k := range addr.Keys {
+		if err := f.backend.RemoveAddressKey(id, addrID, k.ID); err != nil {
+			f.t.Fatalf("protontest: remove address key: %v", err)
+		}
+	}
+	return addrID
+}
+
+// SetAddressOrder reorders username's addresses: the ones named by email come
+// first, in that order (Order 1, 2, ...), then the others in their old order.
+// The account is changed, so the backend is not reused after this test.
+func (f *Fake) SetAddressOrder(username string, emails ...string) {
+	f.t.Helper()
+	f.pool.spoil()
+	tok := f.Login(f.t, username)
+	m := gpa.New(gpa.WithHostURL(f.backend.GetHostURL()), gpa.WithAppVersion(appVersion), gpa.WithRetryCount(0))
+	defer m.Close()
+	c := m.NewClient(tok.UID, tok.AccessToken, tok.RefreshToken)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	addrs, err := c.GetAddresses(ctx)
+	if err != nil {
+		f.t.Fatalf("protontest: list addresses: %v", err)
+	}
+	slices.SortStableFunc(addrs, func(a, b gpa.Address) int { return cmp.Compare(a.Order, b.Order) })
+	var ids []string
+	for _, e := range emails {
+		i := slices.IndexFunc(addrs, func(a gpa.Address) bool { return a.Email == e })
+		if i < 0 {
+			f.t.Fatalf("protontest: %q has no address %s", username, e)
+		}
+		ids = append(ids, addrs[i].ID)
+		addrs = slices.Delete(addrs, i, i+1)
+	}
+	for _, a := range addrs {
+		ids = append(ids, a.ID)
+	}
+	f.mu.Lock()
+	id := f.users[username]
+	f.mu.Unlock()
+	if err := f.backend.SetAddressOrder(id, ids); err != nil {
+		f.t.Fatalf("protontest: set address order: %v", err)
+	}
+}
+
 func (f *Fake) serveCalendar(w http.ResponseWriter, r *http.Request) {
 	name, front := f.sessionUser(r)
 	if !front {
@@ -368,7 +449,11 @@ func (f *Fake) serveCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case path == "/settings/calendar":
-		writeJSON(w, http.StatusOK, map[string]any{"Code": 1000, "CalendarUserSettings": map[string]any{"DefaultCalendarID": u.defaultID}})
+		set := map[string]any{"DefaultCalendarID": u.defaultID}
+		if u.autoImport != nil {
+			set["AutoImportInvite"] = *u.autoImport
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"Code": 1000, "CalendarUserSettings": set})
 	case path == "/calendar/v1":
 		cals := make([]any, 0, len(u.list))
 		for _, rec := range u.list {

@@ -217,3 +217,20 @@ func TestEscapeText(t *testing.T) {
 		}
 	}
 }
+
+// Param reads one parameter of a line: any case, quotes removed, a quoted
+// ";" kept inside its value.
+func TestPropertyParam(t *testing.T) {
+	p := Property{Name: "ATTENDEE", Params: `;CN="Doe; Jane";partstat=ACCEPTED;X-PM-TOKEN=tok1`, Value: "mailto:jane@x.test"}
+	for name, want := range map[string]string{"CN": "Doe; Jane", "PARTSTAT": "ACCEPTED", "x-pm-token": "tok1"} {
+		if got, ok := p.Param(name); !ok || got != want {
+			t.Errorf("Param(%s) = %q, %v; want %q", name, got, ok, want)
+		}
+	}
+	if got, ok := p.Param("SCHEDULE-AGENT"); ok {
+		t.Errorf("Param(SCHEDULE-AGENT) = %q, want none", got)
+	}
+	if _, ok := (Property{Name: "SUMMARY", Value: "x"}).Param("CN"); ok {
+		t.Error("a line without parameters has one")
+	}
+}

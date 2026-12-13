@@ -27,6 +27,10 @@ const (
 	CodeKeyringUnavailable = "keyring-unavailable"
 	CodeKeyUnavailable     = "key-unavailable"
 
+	CodeAnswerOutcomeUnknown = "answer-outcome-unknown"
+	CodeAnswerNotRecorded    = "answer-not-recorded"
+	CodeMailScopeMissing     = "mail-scope-missing"
+
 	SeverityError   = "error"
 	SeverityWarning = "warning"
 )
@@ -36,6 +40,9 @@ const (
 const (
 	stalledAfter = 5
 	certWarn     = 30 * 24 * time.Hour
+	// notRecordedErrorAfter is how long an answer Proton does not hold yet
+	// stays a warning.
+	notRecordedErrorAfter = 24 * time.Hour
 )
 
 const certFix = "renew caldav.tls_cert; a generated one is renewed by restarting pcb"
@@ -158,6 +165,7 @@ func healthAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix
 			interval = service.IdleInterval
 		}
 	}
+	answerAlerts(h, now, add)
 	for _, c := range h.Calendars {
 		if h.Serve == service.ServeServing {
 			if ref, ok := lastGood(h.Since, c.SyncedAt); ok {
@@ -176,6 +184,37 @@ func healthAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix
 			add(CodeWriteGateUndecided, SeverityWarning, fmt.Sprintf("writes to %s answer 503: %s", c.Name, c.GateReason),
 				"check the calendar's keys in the Proton web app, then restart pcb (pcb service restart, or restart its container)", c.ID)
 		}
+	}
+}
+
+// answerAlerts raises the alerts of the answers to invitations: one for each
+// unfinished answer, from Health.Answers, and the loss of the mail scope
+// while the switch is on and Proton is known to refuse mail (unknown: none).
+// Titles are other people's words: they are shown cleaned (service.Display).
+func answerAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix, cal string)) {
+	for _, p := range h.Answers {
+		title := service.DisplayTitle(p.Title)
+		switch p.Stage {
+		case service.StageOutcomeUnknown:
+			add(CodeAnswerOutcomeUnknown, SeverityError,
+				fmt.Sprintf(`pcb is checking whether your reply to "%s" left: Proton did not say (Proton Mail's Sent folder shows it if it did)`, title),
+				"nothing to do: pcb checks again by itself; pcb account answers off stops it", "")
+		case service.StageNotRecorded:
+			sev := SeverityWarning
+			if now.Sub(p.Since) >= notRecordedErrorAfter {
+				sev = SeverityError
+			}
+			msg := fmt.Sprintf(`your reply to "%s" was sent, but Proton has not recorded your answer yet: pcb writes it again`, title)
+			if p.NoReply { // no email left: never say one did
+				msg = fmt.Sprintf(`Proton has not recorded your answer to "%s" yet: pcb writes it again`, title)
+			}
+			add(CodeAnswerNotRecorded, sev, msg, "nothing to do: pcb retries until the event ends; pcb account answers off stops it", "")
+		}
+	}
+	if h.AnswersOn && h.MailAvailable != nil && !*h.MailAvailable {
+		add(CodeMailScopeMissing, SeverityError,
+			"Proton no longer lets pcb send email for this account: answers from your calendar apps are not sent",
+			"run pcb login; if it stays, run pcb account answers off", "")
 	}
 }
 

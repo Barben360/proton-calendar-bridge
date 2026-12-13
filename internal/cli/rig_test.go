@@ -128,6 +128,8 @@ func (*stubAPI) Serve(context.Context, service.ServeOptions) error { return nil 
 
 func (*stubAPI) Health(context.Context) (service.Health, error) { return service.Health{}, nil }
 
+func (*stubAPI) Addresses(context.Context) ([]string, error) { return nil, nil }
+
 func (*stubAPI) Events(context.Context, service.EventsRequest) ([]service.Event, error) {
 	return nil, nil
 }

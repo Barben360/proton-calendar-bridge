@@ -43,7 +43,12 @@ func screenshotView() ui.View {
 		Accounts: []ui.AccountView{
 			{
 				ID: "1a2b3c4d", Address: "alice@proton.me", Short: "synced 1 min ago", Dot: ui.TrayOK,
-				SignedIn: true, CalDAV: true, MCP: true, MCPMode: service.MCPReadWrite, LastSync: &synced,
+				SignedIn: true, CalDAV: true, MCP: true, MCPMode: service.MCPReadWrite, LastSync: &synced, ProtonAddsInvitations: boolPtr(true),
+				Answers: true, MailAvailable: boolPtr(true), AnswersFrom: "alice@proton.me",
+				Activity: []service.ActivityView{
+					{At: synced.Add(-29 * time.Minute), Text: `Planning: "accepted" sent to bob@partner.org and recorded in Proton; its reminders or single dates are not yet`},
+					{At: synced.Add(-26 * time.Hour), Text: `Kickoff: "declined" sent to carol@example.org`},
+				},
 				URL: "http://127.0.0.1:1080/dav/1a2b3c4d/", Username: "alice@proton.me",
 				Calendars: []ui.CalendarView{
 					{Name: "Personal", Color: "#3F51B5"},
@@ -81,10 +86,10 @@ func TestScreenshots(t *testing.T) {
 		setup func(f *fixture)
 	}{
 		{"account", func(f *fixture) {
-			// Taller than the default window, so the calendars show. The
+			// Taller than the default window, so the answers and the calendars show. The
 			// read-only calendar's info icon shows, but the pointer stays
 			// off it: its tooltip would cover the calendar above.
-			f.w.win.Resize(fyne.NewSize(880, 720))
+			f.w.win.Resize(fyne.NewSize(880, 1140))
 			f.w.selectAccount("1a2b3c4d")
 			if tips := f.infoTips(); len(tips) != 1 {
 				t.Fatalf("%d info icons in the account picture, want 1", len(tips))
@@ -92,7 +97,7 @@ func TestScreenshots(t *testing.T) {
 		}},
 		// A long pass: its bar and what it does under the account's name.
 		{"syncing", func(f *fixture) {
-			f.w.win.Resize(fyne.NewSize(880, 720))
+			f.w.win.Resize(fyne.NewSize(880, 1140))
 			f.w.selectAccount("5e6f7a8b")
 		}},
 		// A report saved while pcb-ui runs: the panel over the account.
@@ -125,6 +130,7 @@ func TestScreenshots(t *testing.T) {
 		for i, va := range variants {
 			f := newFixture(t)
 			f.app.Settings().SetTheme(fixedVariant{Theme(), va.v})
+			f.w.now = func() time.Time { return time.Date(2026, 11, 14, 9, 42, 0, 0, time.Local) }
 			f.w.Update(screenshotView())
 			s.setup(f)
 			f.wait()

@@ -2,10 +2,13 @@ package caldav_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -118,5 +121,72 @@ func TestServeFlowOnItsOwnHandle(t *testing.T) {
 	again, gone := listed(t, r.syncReport(t, cal, *delta.token))
 	if len(again) != 0 || len(gone) != 0 {
 		t.Errorf("the next delta lists %v, deleted %v; want nothing", again, gone)
+	}
+}
+
+// Thunderbird's first request: the principal's calendar-user-address-set,
+// before any calendar read and with nothing synced. The real service loads
+// the account's keys for it, and the hrefs come in Proton's order.
+func TestPrincipalAddressSetIsServedBeforeAnyCalendarRead(t *testing.T) {
+	t.Parallel()
+	r := newUnsyncedRig(t, func(f *protontest.Fake) {
+		f.AddAddress(f.Username, "alias@example.org")
+		f.SetAddressOrder(f.Username, "alias@example.org")
+	})
+	ask := `<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-user-address-set/></D:prop></D:propfind>`
+	rec := r.do("PROPFIND", principal, ask, "Depth", "0")
+	set := parseMS(t, rec).get(t, principal).prop(t, nsC, "calendar-user-address-set")
+	var got []string
+	for _, k := range set.Kids {
+		got = append(got, strings.TrimSpace(k.Text))
+	}
+	want := []string{"mailto:alias@example.org", "mailto:pcbfake@proton.local", "mailto:second-pcbfake@proton.local"}
+	if !slices.Equal(got, want) {
+		t.Errorf("hrefs = %v, want %v\n%s", got, want, rec.Body)
+	}
+}
+
+// SPEC §8.1 (waiting for a login): the principal still answers 207 while
+// Serve waits for a login. A PROPFIND naming calendar-user-address-set
+// calls Addresses, which answers ErrWaitingForLogin: the property is a 404
+// in its propstat, never a failed request.
+func TestPrincipalAddressSetWhileWaitingForALogin(t *testing.T) {
+	t.Parallel()
+	r := newUnsyncedRig(t, func(*protontest.Fake) {})
+	if _, err := r.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	states, done := make(chan service.ServeState, 8), make(chan error, 1)
+	go func() {
+		done <- r.svc.Serve(ctx, service.ServeOptions{WaitForLogin: true, LoginPoll: time.Hour,
+			OnState: func(s service.ServeState) { states <- s }})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Serve after the test cancelled = %v, want nil", err)
+		}
+	})
+	select {
+	case s := <-states:
+		if s != service.ServeWaitingForLogin {
+			t.Fatalf("Serve entered %v, want waiting for a login", s)
+		}
+	case err := <-done:
+		t.Fatalf("Serve returned %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve never waited for a login")
+	}
+	if _, err := r.svc.Addresses(t.Context()); !errors.Is(err, service.ErrWaitingForLogin) {
+		t.Errorf("Addresses while waiting = %v, want ErrWaitingForLogin", err)
+	}
+	ask := `<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-user-address-set/></D:prop></D:propfind>`
+	rec := r.do("PROPFIND", principal, ask, "Depth", "0")
+	if rec.Code != http.StatusMultiStatus {
+		t.Fatalf("PROPFIND on the principal while waiting: %d, want 207\n%s", rec.Code, rec.Body)
+	}
+	if res := parseMS(t, rec).get(t, principal); !res.missing[n(nsC, "calendar-user-address-set")] {
+		t.Errorf("want calendar-user-address-set 404 in its propstat while waiting:\n%s", rec.Body)
 	}
 }

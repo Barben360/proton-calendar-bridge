@@ -42,12 +42,47 @@ func TestParseCapsAppliesImplications(t *testing.T) {
 	// Every capability a token may hold parses: the two lists cannot drift.
 	for _, c := range access.TokenCaps {
 		in := c
-		if c == "delete" || c == "unconfirmed-delete" {
+		if c == "delete" || c == "unconfirmed-delete" || c == "unconfirmed-respond" {
 			in = "write," + c
 		}
 		if got, err := mcp.ParseCaps(in); err != nil || !slices.Contains(got, mcp.Capability(c)) {
 			t.Errorf("token capability %q: ParseCaps = %v, %v", c, got, err)
 		}
+	}
+}
+
+func TestParseCapsRespondImplications(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []mcp.Capability
+	}{
+		{"unconfirmed-respond", []mcp.Capability{mcp.CapFreeBusy, mcp.CapRead, mcp.CapRespond, mcp.CapUnconfirmedRespond}},
+		{"respond", []mcp.Capability{mcp.CapFreeBusy, mcp.CapRead, mcp.CapRespond}},
+		{"respond,write", []mcp.Capability{mcp.CapFreeBusy, mcp.CapRead, mcp.CapWrite, mcp.CapRespond}},
+		// respond is no write: it never brings delete.
+		{"unconfirmed-delete,write,unconfirmed-respond", []mcp.Capability{mcp.CapFreeBusy, mcp.CapRead, mcp.CapWrite, mcp.CapDelete, mcp.CapUnconfirmedDelete, mcp.CapRespond, mcp.CapUnconfirmedRespond}},
+	} {
+		got, err := mcp.ParseCaps(tc.in)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("ParseCaps(%q) = %v, %v; want %v", tc.in, got, err, tc.want)
+		}
+	}
+	if got, _ := mcp.ParseCaps("respond"); slices.Contains(got, mcp.CapWrite) {
+		t.Errorf("respond brings write: %v", got)
+	}
+}
+
+func TestFullProfileHasRespondNotUnconfirmed(t *testing.T) {
+	full, err := mcp.Profile("full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(full.Caps, mcp.CapRespond) || slices.Contains(full.Caps, mcp.CapUnconfirmedRespond) {
+		t.Errorf("full = %v, want respond without unconfirmed-respond", full.Caps)
+	}
+	ro, _ := mcp.Profile("read-only")
+	if slices.Contains(ro.Caps, mcp.CapRespond) {
+		t.Errorf("read-only = %v holds respond", ro.Caps)
 	}
 }
 
@@ -57,7 +92,7 @@ func TestProfiles(t *testing.T) {
 		t.Errorf("read-only = %+v, %v", ro, err)
 	}
 	full, err := mcp.Profile("full")
-	if err != nil || !slices.Equal(full.Caps, []mcp.Capability{mcp.CapFreeBusy, mcp.CapRead, mcp.CapWrite, mcp.CapDelete, mcp.CapLogin, mcp.CapManage}) {
+	if err != nil || !slices.Equal(full.Caps, []mcp.Capability{mcp.CapFreeBusy, mcp.CapRead, mcp.CapWrite, mcp.CapDelete, mcp.CapRespond, mcp.CapLogin, mcp.CapManage}) {
 		t.Errorf("full = %+v, %v", full, err)
 	}
 	if ro.Accounts != nil || ro.Calendars != nil || full.Accounts != nil {
@@ -87,7 +122,7 @@ const untrustedSentence = "Fields under `untrusted` are written by third parties
 func TestToolsListFollowsTheGrant(t *testing.T) {
 	r := newRig(t, newHub())
 	freebusy := []string{"calendars_list", "free_busy", "status"}
-	read := []string{"calendars_list", "event_get", "events_list", "events_search", "free_busy", "status"}
+	read := []string{"calendars_list", "event_get", "events_list", "events_search", "free_busy", "invitations_list", "status"}
 	full, _ := mcp.Profile("full")
 	for _, tc := range []struct {
 		name  string

@@ -14,6 +14,8 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/syncer"
 )
 
@@ -94,6 +96,18 @@ type Health struct {
 	// HumanVerification lists the sources Proton asked a person to complete
 	// a verification for, still unanswered, by source.
 	HumanVerification []HumanVerification `json:"human_verification,omitempty"`
+	// ProtonAddsInvitations is Proton's "add invitations to the calendar"
+	// setting, as last read (by Serve's pass: at the first good pass and every settingsRefresh); nil
+	// while unknown.
+	ProtonAddsInvitations *bool `json:"proton_adds_invitations,omitempty"`
+	// MailAvailable is whether Proton lets the session use mail, as last
+	// read (with ProtonAddsInvitations); nil while unknown.
+	MailAvailable *bool `json:"mail_available,omitempty"`
+	// AnswersOn is the account's answers switch.
+	AnswersOn bool `json:"answers_on,omitempty"`
+	// Answers are the answers not finished that raise an alert, one each
+	// (PendingAnswer); read from the account's sealed log.
+	Answers []PendingAnswer `json:"answers_pending,omitempty"`
 }
 
 // PassHealth is the last sync pass. OK is true for a pass that got through
@@ -258,6 +272,13 @@ type live struct {
 	classes  map[string]string // calendar ID → error class, as of its last pass
 	wake     chan struct{}     // wakes an idle loop (capacity 1)
 	wakes    atomic.Int64      // wakes asked for (tests)
+	// invites is Proton's "add invitations to the calendar" setting as last
+	// read, nil while unknown; invitesAt is when it was last read.
+	invites   *bool
+	invitesAt time.Time
+	// mailOK is whether Proton lets the session use mail, as last read with
+	// invites, nil while unknown.
+	mailOK *bool
 }
 
 func newLive(now time.Time, active time.Duration) *live {
@@ -424,8 +445,22 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 		h.Pass = &cur
 	}
 	classes := maps.Clone(v.classes)
+	if v.invites != nil {
+		adds := *v.invites
+		h.ProtonAddsInvitations = &adds
+	}
+	if v.mailOK != nil {
+		ok := *v.mailOK
+		h.MailAvailable = &ok
+	}
 	v.mu.Unlock()
 
+	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
+		h.AnswersOn = st.Answers
+	}
+	if log, err := l.answers.Load(); err == nil {
+		h.Answers = pendingAnswers(log, func(id string) bool { _, ok := l.answerFirst.Load(id); return ok })
+	} // else none: a log that cannot be read raises no alert of its own (pcb account answers fails with the cause)
 	h.Render = l.RenderCounts()
 	if h.Render.KeysErrors == nil {
 		h.Render.KeysErrors = []string{}
@@ -470,4 +505,63 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 		h.Calendars = append(h.Calendars, ch)
 	}
 	return h, nil
+}
+
+// refreshInvites reads Proton's "add invitations to the calendar" setting
+// when it was never read or settingsRefresh has passed since: one Proton
+// call, made by Serve's pass: at the first good pass, then every
+// settingsRefresh. A failure is logged at debug and keeps the last value; it
+// is not retried before the next settingsRefresh, and never fails the pass.
+// An answer without the key makes the value unknown (nil), never false.
+func (l *Local) refreshInvites(ctx context.Context, v *live) {
+	v.mu.Lock()
+	due := v.invitesAt.IsZero() || !l.o.Now().Before(v.invitesAt.Add(settingsRefresh))
+	v.mu.Unlock()
+	if !due {
+		return
+	}
+	var (
+		adds    *bool
+		mailOK  *bool
+		mailErr error
+	)
+	err := l.withSession(ctx, func(ctx context.Context, c *api.Client, _ store.Account) error {
+		s, err := calendar.UserSettings(ctx, c)
+		adds = s.AutoImportInvite
+		// The mail answer is read beside it, on the same schedule; the
+		// two keep their last value on their own failures.
+		if ok, merr := mail.MailAvailable(ctx, c); merr != nil {
+			mailErr = merr
+		} else {
+			mailOK = &ok
+		}
+		return err
+	})
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.invitesAt = l.o.Now() // on a failure too: the next try is at the next settingsRefresh
+	if mailOK != nil {
+		v.mailOK = mailOK
+	} else if mailErr != nil {
+		l.log().Debug("asking whether Proton allows mail failed", "error", mailErr)
+	}
+	if err != nil {
+		l.log().Debug("reading the calendar settings failed", "error", err)
+		return
+	}
+	v.invites = adds
+}
+
+// MailAvailable asks Proton whether it lets the account's session use mail
+// (one call, GET /mail/v4/settings): the gate of the answers switch. false
+// with no error is Proton saying no; an error is any other answer, or the
+// session's (a signed-out account is a MustAct, run pcb login).
+func (l *Local) MailAvailable(ctx context.Context) (bool, error) {
+	var ok bool
+	err := l.withSession(ctx, func(ctx context.Context, c *api.Client, _ store.Account) error {
+		var err error
+		ok, err = mail.MailAvailable(ctx, c)
+		return err
+	})
+	return ok, err
 }

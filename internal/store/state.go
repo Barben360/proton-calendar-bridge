@@ -44,7 +44,10 @@ type Captcha struct {
 // switch: nil (an M5 state.json) is on. MCP is its MCP switch: nil (a
 // state.json before M8) is on. MCPReadOnly, with MCP on, keeps every agent
 // to reads on the account, whatever its grant; absent, agents may write as
-// their grants allow. Created is when the account was added.
+// their grants allow. Answers is the account's answers switch (pcb sends
+// the replies its calendar apps give to invitations): absent is off, so an
+// older pcb reads a state.json with it off. Created is when the account was
+// added.
 type State struct {
 	AccountID   string    `json:"account_id,omitempty"`
 	Phase       Phase     `json:"phase"`
@@ -57,6 +60,7 @@ type State struct {
 	CalDAV      *bool     `json:"caldav,omitempty"`
 	MCP         *bool     `json:"mcp,omitempty"`
 	MCPReadOnly bool      `json:"mcp_read_only,omitempty"`
+	Answers     bool      `json:"answers,omitempty"`
 	Created     time.Time `json:"created,omitzero"`
 
 	SecretsGeneration uint64 `json:"secrets_generation,omitempty"`

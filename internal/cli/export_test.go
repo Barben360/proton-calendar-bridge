@@ -32,3 +32,6 @@ func SetLocalZone(z *time.Location) (restore func()) {
 // LoggerFrom is the logger a command's context carries (nil: none), the
 // one IO.OpenHub's accounts warn on.
 func LoggerFrom(ctx context.Context) *slog.Logger { return loggerFrom(ctx) }
+
+// LogoutText is what pcb logout prints of res.
+func LogoutText(res service.LogoutResult) string { return logoutText(res) }

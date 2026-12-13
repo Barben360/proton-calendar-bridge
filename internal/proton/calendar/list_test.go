@@ -142,6 +142,44 @@ func TestDefaultID(t *testing.T) {
 	}
 }
 
+func TestUserSettingsAutoImportInvite(t *testing.T) {
+	t.Parallel()
+	one, zero, two := 1, 0, 2
+	for _, tc := range []struct {
+		name string
+		set  *int
+		want *bool
+	}{
+		{"1 is true", &one, ptrTo(true)},
+		{"any non-zero number is true", &two, ptrTo(true)},
+		{"0 is false", &zero, ptrTo(false)},
+		{"absent is unknown", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, c, _ := session(t)
+			id := f.AddCalendar(f.Username, protontest.Calendar{Name: "A"})
+			f.SetDefaultCalendar(f.Username, id)
+			f.SetAutoImportInvite(tc.set)
+			got, err := calendar.UserSettings(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.DefaultCalendarID != id {
+				t.Errorf("DefaultCalendarID = %q, want %q", got.DefaultCalendarID, id)
+			}
+			switch {
+			case tc.want == nil && got.AutoImportInvite != nil:
+				t.Errorf("AutoImportInvite = %v, want nil", *got.AutoImportInvite)
+			case tc.want != nil && (got.AutoImportInvite == nil || *got.AutoImportInvite != *tc.want):
+				t.Errorf("AutoImportInvite = %v, want %v", got.AutoImportInvite, *tc.want)
+			}
+		})
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }
+
 func TestListIsNotCached(t *testing.T) {
 	t.Parallel()
 	f, c, _ := session(t)

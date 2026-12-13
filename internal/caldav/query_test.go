@@ -474,7 +474,7 @@ func TestObjectsAdvertiseTheirReports(t *testing.T) {
 // multiply an object far past its size.
 func TestReshapedReportsPastTheResponseCapAre507(t *testing.T) {
 	t.Parallel()
-	h := caldav.HandlerWithResponseCap(oneAccount{calendarStub()}, caldav.Options{}, 900)
+	h := caldav.HandlerWithResponseCap(oneAccount{api: calendarStub()}, caldav.Options{}, 900)
 	rec := do(h, "REPORT", calPath(workID), noctalia("20270101T000000Z", "20270301T000000Z"), "Depth", "1")
 	wantStatus(t, rec, http.StatusInsufficientStorage)
 	body := `<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop>` +

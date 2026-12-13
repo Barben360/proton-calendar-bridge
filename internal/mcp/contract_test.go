@@ -113,6 +113,12 @@ func TestInputSchemasCarryTheirConstraints(t *testing.T) {
 			t.Errorf("%s limit %v, want 0 (the default) to 500", tool, l)
 		}
 	}
+	if got := fmt.Sprint(prop("events_list", "invitations")["enum"]); got != "[all unanswered]" {
+		t.Errorf("events_list invitations enum %s, want [all unanswered]", got)
+	}
+	if _, ok := obj(schemas["events_search"]["properties"])["invitations"]; ok {
+		t.Error("events_search takes invitations: it is events_list's")
+	}
 	for _, p := range [][]string{{"start_date"}, {"end_date"}} {
 		if pat, _ := prop("event_create", p...)["pattern"].(string); pat == "" {
 			t.Errorf("event_create %v has no pattern", p)

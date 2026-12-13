@@ -58,6 +58,13 @@ func limitBounds(root *jsonschema.Schema) {
 	}
 }
 
+// invitationsEnum limits invitations to the values the service knows.
+func invitationsEnum(root *jsonschema.Schema) {
+	if p := at(root, "invitations"); p != nil {
+		p.Enum = []any{service.InvitationsAll, service.InvitationsUnanswered}
+	}
+}
+
 // dateFields give start_date and end_date their pattern, under path.
 func dateFields(path ...string) tuner {
 	return func(root *jsonschema.Schema) {

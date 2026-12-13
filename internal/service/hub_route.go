@@ -16,6 +16,10 @@ import (
 // Retry-After); err, the router cannot answer (503).
 type Router interface {
 	Route(ctx context.Context, accountID, password, remote string) (api API, localID string, retryAfter time.Duration, err error)
+	// AnswersOn reports whether the account localID has its answers switch
+	// on, what its OPTIONS advertise (calendar-auto-schedule). An unknown
+	// account, or one whose state cannot be read, is off.
+	AnswersOn(localID string) bool
 }
 
 // AccountPath is the base of the CalDAV URLs of the account localID:
@@ -28,6 +32,16 @@ func AccountPath(localID string) string { return "/dav/" + localID + "/" }
 const accountRetry = 30 * time.Second
 
 var _ Router = (*Hub)(nil)
+
+// AnswersOn implements Router.
+func (h *Hub) AnswersOn(localID string) bool {
+	a := h.byID(localID)
+	if a == nil {
+		return false
+	}
+	st, err := store.LoadState(a.dir)
+	return err == nil && st.Answers
+}
 
 // Route implements Router. The shared limiter is consulted once, before any
 // password is looked at, and charged once for a request refused 401 on a

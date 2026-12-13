@@ -113,13 +113,36 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// DefaultID returns the account's default calendar ID, "" when unset.
-func DefaultID(ctx context.Context, c *api.Client) (string, error) {
+// AccountSettings is what pcb reads of the account's calendar settings.
+type AccountSettings struct {
+	// DefaultCalendarID is the default calendar, "" when unset.
+	DefaultCalendarID string
+	// AutoImportInvite is Proton's "add invitations to the calendar"
+	// setting: nil when the key is absent, true for any non-zero number.
+	AutoImportInvite *bool
+}
+
+// UserSettings reads the account's calendar settings.
+func UserSettings(ctx context.Context, c *api.Client) (AccountSettings, error) {
 	var out struct {
-		CalendarUserSettings struct{ DefaultCalendarID string }
+		CalendarUserSettings struct {
+			DefaultCalendarID string
+			AutoImportInvite  *int
+		}
 	}
 	if err := c.Get(ctx, "/settings/calendar", nil, &out); err != nil {
-		return "", fmt.Errorf("fetching the calendar settings: %w", err)
+		return AccountSettings{}, fmt.Errorf("fetching the calendar settings: %w", err)
 	}
-	return out.CalendarUserSettings.DefaultCalendarID, nil
+	s := AccountSettings{DefaultCalendarID: out.CalendarUserSettings.DefaultCalendarID}
+	if v := out.CalendarUserSettings.AutoImportInvite; v != nil {
+		b := *v != 0
+		s.AutoImportInvite = &b
+	}
+	return s, nil
+}
+
+// DefaultID returns the account's default calendar ID, "" when unset.
+func DefaultID(ctx context.Context, c *api.Client) (string, error) {
+	s, err := UserSettings(ctx, c)
+	return s.DefaultCalendarID, err
 }

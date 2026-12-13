@@ -214,6 +214,7 @@ func (l *Local) serveOn(ctx context.Context, o ServeOptions, interval time.Durat
 		l.unlisted.CompareAndSwap(db, nil)
 		_ = db.Close()
 	}()
+	defer l.startAnswers(pctx)() // its end comes first: it uses the handle
 	if o.Ready != nil && !o.WaitForLogin {
 		o.Ready()
 	}
@@ -236,6 +237,7 @@ func (l *Local) serveOn(ctx context.Context, o ServeOptions, interval time.Durat
 		}
 		res, err := l.syncPassOn(ctx, req, db, acc.ID, v.noteProgress)
 		if err == nil || exitcode.From(err) == exitcode.Partial {
+			l.refreshInvites(ctx, v)
 			l.unlisted.CompareAndSwap(db, nil) // the calendars are listed: an unknown one is missing now
 			if cals, cerr := db.Calendars(ctx); cerr == nil {
 				live := make(map[string]calendar.Type, len(cals))

@@ -247,6 +247,8 @@ func TestTwoAccountsSideBySide(t *testing.T) {
 // m5Router serves one Local on the compatibility URLs, as M5's pcb did.
 type m5Router struct{ l *service.Local }
 
+func (m5Router) AnswersOn(string) bool { return false }
+
 func (r m5Router) Route(ctx context.Context, accountID, password, remote string) (service.API, string, time.Duration, error) {
 	if ok, wait := r.l.CheckClient(ctx, password, remote); !ok {
 		return nil, "", wait, nil

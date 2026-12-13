@@ -94,9 +94,41 @@ type Incoming struct {
 	// Notes says what normalisation changed (accepted and normalised, logged
 	// at debug): fixed strings, each at most once, no content.
 	Notes []string
+	// Unwritable is set by ParseLenient alone: the first refusal of
+	// Proton's recurrence write subset (deferrable) that ParseWrite would
+	// have returned, the lines kept as sent. A plan that writes the body
+	// must refuse with it; one that only compares it (an invitation) may
+	// go on.
+	Unwritable *Refusal
 }
 
 type notes struct{ list []string }
+
+// deferrable are the refusals of Proton's recurrence write subset: what
+// pcb cannot write, not what it cannot read. ParseLenient keeps the lines
+// they refuse and records the first.
+func deferrable(code RefusalCode) bool {
+	return code == UnsupportedRecurrence || code == RDate || code == ExRule
+}
+
+// deferral collects the deferrable refusals of a lenient parse; on is
+// false for ParseWrite, which returns them at once.
+type deferral struct {
+	on    bool
+	first *Refusal
+}
+
+// soft returns r, or nil when the parse is lenient and r is deferrable
+// (recorded if it is the first).
+func (d *deferral) soft(r *Refusal) *Refusal {
+	if r == nil || !d.on || !deferrable(r.Code) {
+		return r
+	}
+	if d.first == nil {
+		d.first = r
+	}
+	return nil
+}
 
 func (n *notes) add(s string) {
 	for _, have := range n.list {
@@ -141,6 +173,40 @@ func uidTextProblem(v string) string {
 // is refused. Each VEVENT is validated and normalised (see WriteEvent).
 // Errors are *Refusal.
 func ParseWrite(body []byte) (Incoming, error) {
+	return parseWrite(body, &deferral{})
+}
+
+// ParseLenient is ParseWrite without the refusals of Proton's recurrence
+// write subset (an RRULE outside it, RDATE, EXRULE, an exception with
+// RRULE or EXDATE): it keeps those lines as sent and records the first
+// such refusal in Incoming.Unwritable. Every other refusal is
+// ParseWrite's. For a body pcb may only compare with what is stored,
+// never write (an invitation's: invitations design §6.1).
+func ParseLenient(body []byte) (Incoming, error) {
+	d := &deferral{on: true}
+	in, err := parseWrite(body, d)
+	if err != nil {
+		return Incoming{}, err
+	}
+	in.Unwritable = d.first
+	return in, nil
+}
+
+// Normalised is a stored VEVENT as ParseLenient would normalise it, so that
+// it compares with a client's body by meaning: DURATION made DTEND,
+// STATUS:TENTATIVE, COLOR, X-PCB-*, X-PM-SESSION-KEY and X-PM-TOKEN
+// dropped, Mozilla TZIDs mapped, an ordinal MONTHLY BYDAY written with
+// BYSETPOS and a DAILY BYDAY as WEEKLY; VALARMs left out. ok is false when
+// the event would be refused even leniently (a floating time, say).
+func Normalised(ev Component) (Component, bool) {
+	we, _, r := normalise(ev.Clone(), &notes{}, &deferral{on: true})
+	if r != nil {
+		return Component{}, false
+	}
+	return we.Comp, true
+}
+
+func parseWrite(body []byte, d *deferral) (Incoming, error) {
 	if !utf8.Valid(body) {
 		return Incoming{}, refuse(BadData, "not valid UTF-8")
 	}
@@ -201,7 +267,7 @@ func ParseWrite(body []byte) (Incoming, error) {
 	}
 	ridDate := map[int64]bool{}
 	for _, ev := range events {
-		we, rid, r := normalise(ev, &n)
+		we, rid, r := normalise(ev, &n, d)
 		if r != nil {
 			return Incoming{}, r
 		}
@@ -260,8 +326,9 @@ func hasControl(s string) bool {
 }
 
 // normalise validates and normalises one VEVENT. rid is its RECURRENCE-ID,
-// nil for a master.
-func normalise(c Component, n *notes) (we WriteEvent, rid *when, r *Refusal) {
+// nil for a master. A deferrable refusal goes through d.soft: lenient, the
+// line it refuses is kept.
+func normalise(c Component, n *notes, d *deferral) (we WriteEvent, rid *when, r *Refusal) {
 	out := Component{Name: "VEVENT"}
 	seen := map[string]bool{}
 	for _, it := range c.Items {
@@ -280,9 +347,13 @@ func normalise(c Component, n *notes) (we WriteEvent, rid *when, r *Refusal) {
 		case hasControl(p.Params) || hasControl(p.Value):
 			return we, nil, refuse(BadData, "a control character in a property")
 		case name == "RDATE":
-			return we, nil, refuse(RDate, "RDATE has no Proton equivalent")
+			if r := d.soft(refuse(RDate, "RDATE has no Proton equivalent")); r != nil {
+				return we, nil, r
+			}
 		case name == "EXRULE":
-			return we, nil, refuse(ExRule, "EXRULE has no Proton equivalent")
+			if r := d.soft(refuse(ExRule, "EXRULE has no Proton equivalent")); r != nil {
+				return we, nil, r
+			}
 		case name == "COLOR":
 			n.add(noteColor)
 			continue
@@ -319,24 +390,29 @@ func normalise(c Component, n *notes) (we WriteEvent, rid *when, r *Refusal) {
 	}
 	isException := rid != nil
 	if i := indexOf(out, "RRULE"); i >= 0 {
-		if isException {
-			return we, nil, refuse(UnsupportedRecurrence, "an exception with RRULE")
-		}
 		rule := &out.Items[i].Prop
-		if v, ok := monthlyOrdinal(rule.Value); ok {
-			rule.Value = v
-			n.add(noteMonthly)
-		}
-		if v, ok := dailyByday(rule.Value); ok {
-			rule.Value = v
-			n.add(noteDaily)
-		}
-		if r := checkRRule(rule.Value, start); r != nil {
-			return we, nil, r
+		if isException {
+			if r := d.soft(refuse(UnsupportedRecurrence, "an exception with RRULE")); r != nil {
+				return we, nil, r
+			}
+		} else {
+			if v, ok := monthlyOrdinal(rule.Value); ok {
+				rule.Value = v
+				n.add(noteMonthly)
+			}
+			if v, ok := dailyByday(rule.Value); ok {
+				rule.Value = v
+				n.add(noteDaily)
+			}
+			if r := d.soft(checkRRule(rule.Value, start)); r != nil {
+				return we, nil, r
+			}
 		}
 	}
 	if _, ok := out.Get("EXDATE"); ok && isException {
-		return we, nil, refuse(UnsupportedRecurrence, "an exception with EXDATE")
+		if r := d.soft(refuse(UnsupportedRecurrence, "an exception with EXDATE")); r != nil {
+			return we, nil, r
+		}
 	}
 	if seq, ok := out.Get("SEQUENCE"); ok && !isCount(seq.Value) {
 		return we, nil, refuse(BadData, "SEQUENCE is not a number")

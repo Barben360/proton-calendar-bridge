@@ -33,6 +33,8 @@ type fakeActions struct {
 	pw    string
 	err   error
 	block chan struct{}
+	done  bool                 // SetAnswers sets the switch although it returns err
+	out   service.LogoutResult // what SignOut returns
 }
 
 func (f *fakeActions) rec(s string) error {
@@ -51,13 +53,19 @@ func (f *fakeActions) got() []string {
 	return slices.Clone(f.calls)
 }
 
-func (f *fakeActions) SignOut(_ context.Context, id string) error { return f.rec("signout " + id) }
-func (f *fakeActions) Remove(_ context.Context, id string) error  { return f.rec("remove " + id) }
+func (f *fakeActions) SignOut(_ context.Context, id string) (service.LogoutResult, error) {
+	return f.out, f.rec("signout " + id)
+}
+func (f *fakeActions) Remove(_ context.Context, id string) error { return f.rec("remove " + id) }
 func (f *fakeActions) SetCalDAV(_ context.Context, id string, on bool) error {
 	if on {
 		return f.rec("caldav " + id + " on")
 	}
 	return f.rec("caldav " + id + " off")
+}
+func (f *fakeActions) SetAnswers(_ context.Context, id string, on bool) (bool, error) {
+	err := f.rec("answers " + id + map[bool]string{true: " on", false: " off"}[on])
+	return on == (err == nil || f.done), err
 }
 func (f *fakeActions) SetMCP(_ context.Context, id string, mode service.MCPMode) error {
 	return f.rec("mcp " + id + " " + string(mode))
@@ -847,6 +855,28 @@ func TestSignedOutShowsSignIn(t *testing.T) {
 	f.tap("Sign out")
 	if got := f.act.got(); !slices.Equal(got, []string{"signout a1"}) {
 		t.Fatalf("calls = %v", got)
+	}
+}
+
+// A sign-out that dropped unfinished answers says which, in pcb logout's
+// words; one that dropped none opens nothing.
+func TestSignOutNamesTheAnswersItDropped(t *testing.T) {
+	f := newFixture(t)
+	f.w.Update(twoAccounts())
+	f.w.Show("a1")
+	f.tap("Sign out")
+	if top := f.w.win.Canvas().Overlays().Top(); top != nil {
+		t.Fatalf("a sign-out that dropped nothing opened a dialog: %v", f.texts())
+	}
+	f.act.out = service.LogoutResult{WasLoggedIn: true, Revoked: true, AnswersDropped: &service.DroppedAnswers{OutcomeUnknown: 1}}
+	f.tap("Sign out")
+	want := f.act.out.AnswersDropped.Text()
+	if !strings.HasPrefix(want, "Dropped 1 answer to an invitation that may or may not have been emailed") || !f.has(want) {
+		t.Fatalf("the dropped answers are not named (%q): %v", want, f.texts())
+	}
+	f.tap("OK")
+	if f.w.win.Canvas().Overlays().Top() != nil {
+		t.Error("the dialog stays open after OK")
 	}
 }
 

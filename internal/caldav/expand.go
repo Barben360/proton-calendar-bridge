@@ -44,7 +44,7 @@ func (s *server) expandProperty(w http.ResponseWriter, r *http.Request, t target
 		withData = withData || e.name == caldav("calendar-data")
 	}
 	ms := newMultistatus()
-	if !s.each(w, r, t, members, withData, func(res *resource) { s.expanded(ms, res, tree) }) {
+	if !s.each(w, r, t, members, withData, false, func(res *resource) { s.expanded(ms, res, tree) }) {
 		return
 	}
 	ms.send(w)

@@ -2,6 +2,8 @@ package ical
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -526,6 +528,14 @@ func AttendeeChanges(current map[PartKind][]byte, incoming Component) (added, re
 // not count.
 func IsSharedSignedChange(stored, incoming Component) bool {
 	return !slices.Equal(signedKeys(stored), signedKeys(incoming))
+}
+
+// SharedSignedDigest is a digest of what IsSharedSignedChange compares: two
+// events have the same one when it reports no change between them. It tells
+// later whether an event is still the one seen, without keeping the event.
+func SharedSignedDigest(c Component) string {
+	sum := sha256.Sum256([]byte(strings.Join(signedKeys(c), "\n")))
+	return hex.EncodeToString(sum[:])
 }
 
 func signedKeys(c Component) []string {

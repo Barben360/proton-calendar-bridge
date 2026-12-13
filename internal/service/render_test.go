@@ -13,6 +13,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
@@ -455,4 +456,96 @@ func (g *bootstrapGate) RoundTrip(r *http.Request) (*http.Response, error) {
 		})
 	}
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+// answersRig is a synced account holding an event it organises, an
+// invitation and a personal event, the answers switch off.
+func answersRig(t *testing.T) (e *env, cal string) {
+	t.Helper()
+	e = newEnv(t, protontest.Options{})
+	cal = e.f.AddCalendar(e.f.Username, protontest.Calendar{Name: "Work"})
+	e.f.AddEvent(cal, protontest.Event{UID: "org@x", Start: base, End: base + 3600, Notifications: []protontest.Notification{},
+		Card: card("org@x", "Planning", base, "ORGANIZER;CN=Me:mailto:pcbfake@proton.local",
+			"ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokann:mailto:ann@example.org",
+			"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokbob:mailto:bob@example.org")})
+	e.f.AddEvent(cal, protontest.Event{UID: "inv@x", Start: base, End: base + 3600, Author: "boss@example.org", Notifications: []protontest.Notification{},
+		Card: card("inv@x", "Board", base, "ORGANIZER;CN=Boss:mailto:boss@example.org",
+			"ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokme:mailto:pcbfake@proton.local")})
+	e.f.AddEvent(cal, protontest.Event{UID: "own@x", Start: base, End: base + 3600, Notifications: []protontest.Notification{},
+		Card: card("own@x", "Lunch", base)})
+	e.signIn(t)
+	e.sync(t, false)
+	return e, cal
+}
+
+func setAnswers(t *testing.T, e *env, on bool) {
+	t.Helper()
+	if err := store.UpdateState(e.dirs.State, func(s *store.State) error { s.Answers = on; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While the answers switch is on, the attendees of an event the account
+// organises carry SCHEDULE-AGENT=CLIENT, once each; an invitation's and a
+// personal event's do not. Off, none does.
+func TestScheduleAgentClientOnOrganisedEvents(t *testing.T) {
+	t.Parallel()
+	e, cal := answersRig(t)
+	const param = "SCHEDULE-AGENT=CLIENT"
+	count := func(uid string) (n, attendees int) {
+		d := e.objects(t, cal, uid)[uid].Data
+		for _, l := range strings.Split(string(d), "\r\n") {
+			if strings.HasPrefix(l, "ATTENDEE") {
+				attendees++
+				n += strings.Count(l, param)
+			}
+		}
+		return
+	}
+	for _, on := range []bool{false, true, false} {
+		setAnswers(t, e, on)
+		for uid, want := range map[string]struct{ params, attendees int }{
+			"org@x": {map[bool]int{true: 2}[on], 2}, "inv@x": {0, 1}, "own@x": {0, 0},
+		} {
+			if n, a := count(uid); n != want.params || a != want.attendees {
+				t.Errorf("switch %v: %s has %d %s on %d ATTENDEE lines, want %d on %d", on, uid, n, param, a, want.params, want.attendees)
+			}
+		}
+	}
+}
+
+// A flip of the switch changes every object's ETag, the collection's CTag
+// and the sync-token generation at once, so clients fetch everything again.
+func TestAnswersToggleChangesETagAndToken(t *testing.T) {
+	t.Parallel()
+	e, cal := answersRig(t)
+	etags0, tok0 := e.listing(t, cal)
+	ctag0 := e.collection(t, cal).CTag
+	setAnswers(t, e, true)
+	etags1, tok1 := e.listing(t, cal)
+	for uid, old := range etags0 {
+		if etags1[uid] == old || etags1[uid] == "" {
+			t.Errorf("%s: ETag %q after the flip, was %q", uid, etags1[uid], old)
+		}
+	}
+	if tok1 == tok0 {
+		t.Errorf("token %q after the flip, unchanged", tok1)
+	}
+	if ctag := e.collection(t, cal).CTag; ctag == ctag0 {
+		t.Errorf("CTag %q after the flip, unchanged", ctag)
+	}
+	// Ruling M3-R11: a token of another generation lists every object as
+	// changed (not an error), under the new token.
+	cs := e.changes(t, cal, tok0)
+	if got := changedUIDs(cs); !slices.Equal(slices.Sorted(slices.Values(got)), []string{"inv@x", "org@x", "own@x"}) || cs.Token != tok1 {
+		t.Errorf("Changes(token of before the flip) = %+v, want every object changed under %q", cs, tok1)
+	}
+	if cs := e.changes(t, cal, tok1); len(cs.Changed)+len(cs.Deleted) != 0 {
+		t.Errorf("Changes(token of after the flip) = %+v, want nothing", cs)
+	}
+	setAnswers(t, e, false)
+	etags2, _ := e.listing(t, cal)
+	if etags2["org@x"] != etags0["org@x"] {
+		t.Errorf("flipped back: ETag %q, want the original %q", etags2["org@x"], etags0["org@x"])
+	}
 }

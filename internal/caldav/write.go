@@ -16,14 +16,17 @@ package caldav
 //	    rulings M4-R1, M4-R39; an undecided gate is a 503), or the
 //	    bridge refuses the change: <pcb:CODE xmlns:pcb="urn:pcb"/> and a
 //	    short reason of ours, never Proton's text
+//	502, 504, 429, 503 an answer to an invitation that failed (design §6.3
+//	    of the invitations): a pcb precondition too, with the status the
+//	    service gives it and, when it names a wait, Retry-After
 //	404 DELETE of a name that serves no object (Thunderbird: success)
 //	415 a body that is not text/calendar; 413 one over 8 MiB
 //	503 + Retry-After for anything else: the service is not ready, Proton is
 //	    unavailable or rate limiting (its own Retry-After), or the write is
 //	    not confirmed (ruling M3-R22: never a 4xx for a state that passes)
 //
-// Each 412, 409 and 403 above is a refusal, logged once at warning level
-// (refuse, audit write-I1).
+// Each 412, 409 and 403 above, and each failed answer, is a refusal, logged
+// once at warning level (refuse, audit write-I1).
 //
 // A write may run longer than the listener's timeouts allow a read
 // (ruling M4-R42): PUT and DELETE extend their connection's write deadline
@@ -42,7 +45,7 @@ import (
 
 // writeBudget is how long a PUT or DELETE keeps its connection usable: the
 // service's bound on a write (lock wait, refresh and plan, Sync call,
-// read-back) and a margin for sending the answer (ruling M4-R42: at least
+// read-back; an answer to an invitation is the longest) and a margin for sending the answer (ruling M4-R42: at least
 // 150 s).
 const writeBudget = service.MaxWriteDuration + 40*time.Second
 
@@ -176,14 +179,16 @@ func (s *server) writeFail(w http.ResponseWriter, r *http.Request, c service.Col
 	}
 }
 
-// writeRefusal is a write the bridge refuses, answered with a 4xx the docs
-// list (412, 409, 403): its status and XML body ("" for none), and what
-// the log says of it, a code and a reason that are fixed text of ours.
+// writeRefusal is a write the bridge refuses, answered with a status the
+// docs list (412, 409, 403, and an answer's own): its status and XML body
+// ("" for none), and what the log says of it, a code and a reason that are
+// fixed text of ours.
 type writeRefusal struct {
 	status       int
 	body         string
 	code, reason string
-	conflict     string // 409: the href of the object holding the UID or the name
+	conflict     string        // 409: the href of the object holding the UID or the name
+	retryAfter   time.Duration // Retry-After, when positive
 }
 
 // refuse answers a refused write and logs it, the one place that does
@@ -203,6 +208,9 @@ func (s *server) refuse(w http.ResponseWriter, r *http.Request, calID string, e 
 			attrs = append(attrs, "repeated", repeated)
 		}
 		s.log.Warn("refused a CalDAV write", attrs...)
+	}
+	if e.retryAfter > 0 {
+		w.Header().Set("Retry-After", retryAfter(e.retryAfter))
 	}
 	if e.body == "" {
 		empty(w, e.status)
@@ -245,16 +253,20 @@ func privilegesRefusal(r *http.Request) writeRefusal {
 // pcbNamespace holds the bridge's own preconditions.
 const pcbNamespace = "urn:pcb"
 
-// pcbRefusal answers a change the bridge refuses: 403 with its pcb
-// precondition (the code without its "pcb:" prefix, in the urn:pcb
-// namespace) and its reason, which is ours, short and fixed
-// (service.WriteRefusal).
+// pcbRefusal answers a change the bridge refuses: 403, or the refusal's own
+// status and wait, with its pcb precondition (the code without its "pcb:"
+// prefix, in the urn:pcb namespace) and its reason, which is ours, short and
+// fixed (service.WriteRefusal).
 func pcbRefusal(e *service.WriteRefusal) writeRefusal {
 	local, ok := strings.CutPrefix(e.Code, "pcb:")
 	if !ok || !ncName(local) {
 		local = "refused"
 	}
-	return writeRefusal{status: http.StatusForbidden,
+	status := http.StatusForbidden
+	if e.Status != 0 {
+		status = e.Status
+	}
+	return writeRefusal{status: status, retryAfter: e.RetryAfter,
 		body: `<D:error xmlns:D="DAV:"><pcb:` + local + ` xmlns:pcb="` + pcbNamespace + `"/><pcb:reason xmlns:pcb="` + pcbNamespace + `">` +
 			text(e.Reason) + "</pcb:reason></D:error>",
 		code: "pcb:" + local, reason: e.Reason}

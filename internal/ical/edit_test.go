@@ -1001,3 +1001,52 @@ func TestEndOfRule(t *testing.T) {
 		}
 	}
 }
+
+// An edit of the alarms alone sets DTSTAMP but keeps SEQUENCE (alarms are
+// no revision, RFC 5545 §3.8.7.4; an invitation's SEQUENCE is the
+// organizer's), on the series and on an override; any other field bumps it.
+func TestApplyEditAlarmsAloneKeepsSequence(t *testing.T) {
+	seqs := func(t *testing.T, out []byte) []string {
+		t.Helper()
+		var got []string
+		for line := range strings.SplitSeq(string(out), "\r\n") {
+			if strings.HasPrefix(line, "SEQUENCE:") || strings.HasPrefix(line, "DTSTAMP:") {
+				got = append(got, line)
+			}
+		}
+		return got
+	}
+	moved := new(paris(t, "20261130T100000"))
+	for _, c := range []struct {
+		name   string
+		scope  Scope
+		rid    *Time
+		f      Fields
+		master string
+		over   string
+	}{
+		{"alarms, series", ScopeSeries, nil, Fields{Alarms: &[]int{10}}, "SEQUENCE:1", "SEQUENCE:1"},
+		{"alarms, override", ScopeOccurrence, moved, Fields{Alarms: &[]int{10}}, "SEQUENCE:1", "SEQUENCE:1"},
+		{"alarms and title, series", ScopeSeries, nil, Fields{Alarms: &[]int{10}, Summary: new("Sync")}, "SEQUENCE:2", "SEQUENCE:1"},
+		{"busy, override", ScopeOccurrence, moved, Fields{Busy: new(false)}, "SEQUENCE:1", "SEQUENCE:2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := ApplyEdit(editFixture(t, "series.ics"), c.scope, c.rid, c.f, editNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := seqs(t, out)
+			stamp := "DTSTAMP:" + editNow.UTC().Format("20060102T150405") + "Z"
+			// The edited VEVENT's DTSTAMP is now; the other keeps its own.
+			want := []string{"DTSTAMP:20261101T090000Z", c.master, "DTSTAMP:20261101T090000Z", c.over}
+			if c.scope == ScopeSeries {
+				want[0] = stamp
+			} else {
+				want[2] = stamp
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("DTSTAMP and SEQUENCE lines %v, want %v", got, want)
+			}
+		})
+	}
+}

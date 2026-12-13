@@ -33,9 +33,20 @@ func (a *app) newLogout() *cobra.Command {
 	return c
 }
 
-// logoutText is what pcb logout says of res; pcb uninstall --delete-data
-// says the same of its logout step.
+// logoutText is what pcb logout says of res: the outcome, the unfinished
+// answers it dropped, then the advice about a sync running; pcb uninstall
+// --delete-data says the same of its logout step but the advice.
 func logoutText(res service.LogoutResult) string {
+	text := logoutOutcome(res)
+	if res.SyncRunning {
+		text += "\nAnother pcb process is syncing (pcb sync or pcb serve): once it stops, run pcb logout again so it leaves no event cache."
+	}
+	return text
+}
+
+// logoutOutcome is whether res logged out, and whether Proton was told,
+// followed by the unfinished answers it dropped, a line for each kind.
+func logoutOutcome(res service.LogoutResult) string {
 	text := "Logged out."
 	switch {
 	case !res.WasLoggedIn:
@@ -43,8 +54,8 @@ func logoutText(res service.LogoutResult) string {
 	case !res.Revoked:
 		text = "Logged out locally; Proton could not be told: end the session in " + service.SessionsPage + "."
 	}
-	if res.SyncRunning {
-		text += "\nAnother pcb process is syncing (pcb sync or pcb serve): once it stops, run pcb logout again so it leaves no event cache."
+	if d := res.AnswersDropped.Text(); d != "" {
+		text += "\n" + d
 	}
 	return text
 }

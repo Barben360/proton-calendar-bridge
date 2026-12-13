@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	gpa "github.com/ProtonMail/go-proton-api"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -924,5 +926,234 @@ func TestFreeBusyCountsAnUnreadableEventOnce(t *testing.T) {
 	}
 	if skipped != 1 {
 		t.Errorf("skipped %d, want 1 (one unreadable event, %d busy occurrences over several pages)", skipped, len(fb))
+	}
+}
+
+// Addresses lists the enabled addresses by Order: a disabled one is left
+// out, the primary is not first because it was created first.
+func TestEnabledAddressesByOrderWithoutDisabled(t *testing.T) {
+	t.Parallel()
+	got := service.EnabledAddresses([]gpa.Address{
+		{Email: "late@example.org", Order: 3, Status: gpa.AddressStatusEnabled},
+		{Email: "off@example.org", Order: 1, Status: gpa.AddressStatusDisabled},
+		{Email: "gone@example.org", Order: 2, Status: gpa.AddressStatusDeleting},
+		{Email: "first@example.org", Order: 4, Status: gpa.AddressStatusEnabled},
+	})
+	if want := []string{"late@example.org", "first@example.org"}; !slices.Equal(got, want) {
+		t.Errorf("EnabledAddresses = %v, want %v (by Order, enabled only)", got, want)
+	}
+}
+
+// Local.Addresses loads the keys itself: on a fresh Serve, before any
+// calendar read, it answers by Order and not by creation.
+func TestAddressesLoadTheKeysAndFollowOrder(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, "alias@example.org")
+		f.AddAddress(f.Username, "second@example.org")
+		f.SetAddressOrder(f.Username, "second@example.org", "alias@example.org")
+	})
+	r.start(t)
+	if r.svc.HasKeys() {
+		t.Fatal("keys already loaded: the test would not exercise the load")
+	}
+	got, err := r.svc.Addresses(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"second@example.org", "alias@example.org",
+		"pcbfake@proton.local", "second-pcbfake@proton.local"}; !slices.Equal(got, want) {
+		t.Errorf("Addresses = %v, want %v", got, want)
+	}
+}
+
+// With no calendar synced (logged in, never synced: no cache) the addresses
+// still load; logged out they are an error, not an empty list.
+func TestAddressesWithoutAnySyncedCalendar(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	if _, err := e.svc.Addresses(t.Context()); err == nil {
+		t.Error("Addresses logged out = nil error, want one")
+	}
+	e.signIn(t)
+	got, err := e.svc.Addresses(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"pcbfake@proton.local", "second-pcbfake@proton.local"}; !slices.Equal(got, want) {
+		t.Errorf("Addresses = %v, want %v", got, want)
+	}
+}
+
+// Invitations: the filter keeps those organized by someone else with
+// attendees, "unanswered" those the account has not answered; each carries
+// the organizer and the account's own answer. A foreign ORGANIZER without
+// any ATTENDEE (an .ics imported from a ticketing site) is no invitation.
+func TestOccurrencesInvitationFilter(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, "alias@proton.local")
+	})
+	r.signIn(t)
+	me := r.loadState(t).Address
+	if me == "" {
+		t.Fatal("no account address")
+	}
+	org := "ORGANIZER;CN=Them:mailto:Them@Example.org"
+	att := func(partstat, addr string) string { return "ATTENDEE;PARTSTAT=" + partstat + ";CN=X:mailto:" + addr }
+	add := func(uid string, start int64, extra ...string) {
+		r.f.AddEvent(r.cal, protontest.Event{UID: uid, Start: start, End: start + 3600, Card: card(uid, uid, start, extra...)})
+	}
+	add("own@x", base, "ORGANIZER;CN=Me:mailto:"+me, att("ACCEPTED", me))
+	add("pending@x", base+3600, org, att("NEEDS-ACTION", me))
+	add("none@x", base+7200, org, att("ACCEPTED", "other@example.org"))       // no attendee line of ours
+	add("accepted@x", base+10800, org, att("ACCEPTED", "Alias@proton.local")) // by an alias, in any case
+	add("declined@x", base+14400, org, att("DECLINED", me))
+	add("tentative@x", base+18000, org, att("TENTATIVE", me))
+	add("plain@x", base+21600)
+	add("ticket@x", base+25200, "ORGANIZER;CN=Tickets:mailto:noreply@example.org")
+	r.sync(t, false)
+
+	list := func(mode string) map[string]string {
+		got := map[string]string{}
+		req := service.OccurrencesRequest{From: at(base - day), To: at(base + day), Invitations: mode}
+		for _, o := range occurrences(t, r.svc, req).Items {
+			got[o.Summary] = ""
+			if o.Invitation != nil {
+				got[o.Summary] = o.Invitation.Answer + " " + o.Invitation.Organizer
+			}
+		}
+		return got
+	}
+	them := "Them@Example.org"
+	all := map[string]string{"pending@x": "needs-action " + them, "none@x": "needs-action " + them, "accepted@x": "accepted " + them,
+		"declined@x": "declined " + them, "tentative@x": "tentative " + them}
+	if got := list(service.InvitationsAll); fmt.Sprint(got) != fmt.Sprint(all) {
+		t.Errorf("all: %v, want %v", got, all)
+	}
+	if got, want := list(service.InvitationsUnanswered), map[string]string{"pending@x": all["pending@x"], "none@x": all["none@x"]}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("unanswered: %v, want %v", got, want)
+	}
+	every := list("")
+	if len(every) != 8 || every["own@x"] != "" || every["plain@x"] != "" || every["ticket@x"] != "" || every["pending@x"] == "" {
+		t.Errorf("no filter: %v, want all eight, only the invitations carrying one", every)
+	}
+	_, err := r.svc.Occurrences(t.Context(), service.OccurrencesRequest{From: at(base), To: at(base + day), Invitations: "mine"})
+	if err == nil {
+		t.Error("an unknown invitations filter was accepted")
+	}
+	// Event judges as the list does.
+	for _, o := range occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + day)}).Items {
+		d, err := r.svc.Event(t.Context(), o.Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fmt.Sprint(d.Invitation) != fmt.Sprint(o.Invitation) {
+			t.Errorf("%s: Event's invitation %v, list's %v", o.Summary, d.Invitation, o.Invitation)
+		}
+	}
+}
+
+// The account's answer is the PARTSTAT of its first ATTENDEE line that
+// holds one (NEEDS-ACTION holds none), and the decline that frees the time
+// reads that same answer: with two lines of the account's, NEEDS-ACTION then
+// DECLINED is declined and free, ACCEPTED then DECLINED accepted and busy,
+// in the list and in Event.
+func TestAccountAnswerOfTwoOwnLines(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, "alias@proton.local")
+	})
+	r.signIn(t)
+	me := r.loadState(t).Address
+	org := "ORGANIZER;CN=Them:mailto:them@example.org"
+	att := func(partstat, addr string) string { return "ATTENDEE;PARTSTAT=" + partstat + ";CN=X:mailto:" + addr }
+	add := func(uid string, start int64, extra ...string) {
+		r.f.AddEvent(r.cal, protontest.Event{UID: uid, Start: start, End: start + 3600, Card: card(uid, uid, start, extra...)})
+	}
+	add("pending-declined@x", base, org, att("NEEDS-ACTION", me), att("DECLINED", "alias@proton.local"))
+	add("accepted-declined@x", base+3600, org, att("ACCEPTED", me), att("DECLINED", "alias@proton.local"))
+	r.sync(t, false)
+	want := map[string]string{"pending-declined@x": "declined false", "accepted-declined@x": "accepted true"}
+	got := map[string]string{}
+	for _, o := range occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + day)}).Items {
+		if o.Invitation == nil {
+			t.Fatalf("%s is no invitation", o.Summary)
+		}
+		got[o.Summary] = fmt.Sprintf("%s %t", o.Invitation.Answer, o.Busy)
+		d, err := r.svc.Event(t.Context(), o.Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := fmt.Sprintf("%s %t", d.Invitation.Answer, d.Busy(d.Data)); e != want[o.Summary] {
+			t.Errorf("%s: Event answer and busy %q, want %q", o.Summary, e, want[o.Summary])
+		}
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("answer and busy %v, want %v", got, want)
+	}
+	fb, _, err := r.svc.FreeBusy(t.Context(), service.OccurrencesRequest{From: at(base - day), To: at(base + day)})
+	if err != nil || len(fb) != 1 || !fb[0].Start.Equal(at(base+3600)) {
+		t.Errorf("free/busy %v, %v; want the accepted one alone", fb, err)
+	}
+}
+
+// A cancelled invitation and a declined one leave their slot free, in the
+// list, in free/busy and in the event's own components.
+func TestFreeBusyCancelledInvitationFree(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, nil)
+	r.signIn(t)
+	me := r.loadState(t).Address
+	org := "ORGANIZER;CN=Them:mailto:them@example.org"
+	att := func(partstat string) string { return "ATTENDEE;PARTSTAT=" + partstat + ";CN=X:mailto:" + me }
+	add := func(uid string, start int64, extra ...string) {
+		r.f.AddEvent(r.cal, protontest.Event{UID: uid, Start: start, End: start + 3600, Card: card(uid, uid, start, extra...)})
+	}
+	add("cancelled@x", base, org, att("NEEDS-ACTION"), "STATUS:CANCELLED")
+	add("declined@x", base+3600, org, att("DECLINED"))
+	add("pending@x", base+7200, org, att("NEEDS-ACTION"))
+	r.sync(t, false)
+	req := service.OccurrencesRequest{From: at(base - day), To: at(base + day)}
+	fb, _, err := r.svc.FreeBusy(t.Context(), req)
+	if err != nil || len(fb) != 1 || !fb[0].Start.Equal(at(base+7200)) {
+		t.Errorf("free/busy %v, %v; want the pending invitation alone", fb, err)
+	}
+	for _, o := range occurrences(t, r.svc, req).Items {
+		d, err := r.svc.Event(t.Context(), o.Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := o.Summary == "pending@x"; o.Busy != want || d.Busy(d.Data) != want {
+			t.Errorf("%s: list busy %t, event busy %t, want %t", o.Summary, o.Busy, d.Busy(d.Data), want)
+		}
+	}
+}
+
+// An exception that changes the account's answer shows its own in the list;
+// the other occurrences show the series'.
+func TestOccurrencesInvitationAnswerPerException(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, nil)
+	r.signIn(t)
+	me := r.loadState(t).Address
+	org := "ORGANIZER;CN=Them:mailto:them@example.org"
+	att := func(partstat string) string { return "ATTENDEE;PARTSTAT=" + partstat + ";CN=X:mailto:" + me }
+	rid := base + 86400
+	r.f.AddEvent(r.cal, protontest.Event{UID: "s@x", Start: base, End: base + 3600, RRule: "FREQ=DAILY;COUNT=3",
+		Card: card("s@x", "s@x", base, "RRULE:FREQ=DAILY;COUNT=3", org, att("NEEDS-ACTION"))})
+	r.f.AddEvent(r.cal, protontest.Event{UID: "s@x", Start: rid, End: rid + 3600, RecurrenceID: ptr(rid),
+		Card: card("s@x", "s@x", rid, "RECURRENCE-ID:"+stamp(rid), org, att("ACCEPTED"))})
+	r.sync(t, false)
+	var got []string
+	for _, o := range occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + 5*day), Invitations: service.InvitationsAll}).Items {
+		got = append(got, o.Invitation.Answer)
+	}
+	if want := "[needs-action accepted needs-action]"; fmt.Sprint(got) != want {
+		t.Errorf("answers %v, want %v", got, want)
+	}
+	un := occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + 5*day), Invitations: service.InvitationsUnanswered})
+	if len(un.Items) != 2 {
+		t.Errorf("unanswered holds %d occurrences, want the 2 the exception left", len(un.Items))
 	}
 }

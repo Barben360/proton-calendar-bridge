@@ -372,3 +372,26 @@ func TestStateWithUnknownFieldsIsNewer(t *testing.T) {
 		}
 	}
 }
+
+// The answers switch is off by default and off is absent, so an older pcb
+// reads a state.json with the switch off without a key it does not know.
+func TestStateAnswersOmittedWhenOff(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := store.SaveState(dir, store.State{AccountID: "uid1", Phase: store.PhaseReady}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+	if strings.Contains(string(raw), "answers") {
+		t.Errorf("a state with the switch off carries the key: %s", raw)
+	}
+	if err := store.SaveState(dir, store.State{AccountID: "uid1", Phase: store.PhaseReady, Answers: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(filepath.Join(dir, "state.json"))
+	if !strings.Contains(string(raw), `"answers": true`) && !strings.Contains(string(raw), `"answers":true`) {
+		t.Errorf("a state with the switch on lacks the key: %s", raw)
+	}
+	if got, err := store.LoadState(dir); err != nil || !got.Answers {
+		t.Errorf("LoadState = %+v, %v; want Answers true", got, err)
+	}
+}

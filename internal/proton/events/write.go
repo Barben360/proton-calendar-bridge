@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
@@ -312,7 +311,7 @@ func Sync(ctx context.Context, c *api.Client, calID, memberID string, ops []Op) 
 	}
 	var ans syncAnswer
 	if err := c.PutOnce(ctx, "/calendar/v1/"+url.PathEscape(calID)+"/events/sync", req, &ans); err != nil {
-		if ambiguous(err) {
+		if api.MayHaveApplied(err) {
 			return nil, fmt.Errorf("%w: %w", ErrAmbiguous, err)
 		}
 		return nil, fmt.Errorf("writing events: %w", err)
@@ -349,25 +348,4 @@ func Sync(ctx context.Context, c *api.Client, calID, memberID string, ops []Op) 
 		}
 	}
 	return res, nil
-}
-
-// ambiguous reports whether a failed PUT may have been applied. Not when it
-// could not have left (api.ErrNotSent), when the session ended (a 401 is
-// answered before processing), or when Proton answered with a 3xx or 4xx
-// (429 included: rejected before processing). Yes for a 5xx or an unexpected
-// 2xx, and for any transport failure once the request could have left:
-// timeout, reset, read error, caller cancelled, an answer that does not decode.
-// A TLS handshake failure and a Client.Timeout that fires while dialling are
-// classed ambiguous on purpose although nothing was sent: they cannot be told
-// from a failure after the send, and ambiguous is the safe direction (read
-// back, then 503). Do not "fix" them to not-ambiguous.
-func ambiguous(err error) bool {
-	if errors.Is(err, api.ErrNotSent) {
-		return false
-	}
-	var ae *api.Error
-	if errors.As(err, &ae) {
-		return ae.Status >= http.StatusInternalServerError || (ae.Status >= 200 && ae.Status < 300)
-	}
-	return true
 }

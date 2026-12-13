@@ -13,15 +13,20 @@ import (
 // Answer is what Proton answered to one request: the HTTP status and
 // Proton's code (a per-entry code for a sync entry), or a Note when no
 // usable answer came back. Message is Proton's own error text, when any.
+// Skipped says why the request was not made.
 type Answer struct {
 	Status  int    `json:"http_status"`
 	Code    int    `json:"code"`
 	Message string `json:"message,omitempty"`
 	Note    string `json:"note,omitempty"`
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // String is "HTTP 200, code 1000", with Proton's message quoted after it.
 func (a Answer) String() string {
+	if a.Skipped != "" {
+		return "skipped (" + a.Skipped + ")"
+	}
 	if a.Status == 0 {
 		return "no answer (" + a.Note + ")"
 	}

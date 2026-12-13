@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -280,6 +282,7 @@ func TestNotifyCodes(t *testing.T) {
 	for code, want := range map[string]bool{
 		ctl.CodeNeedsLogin: true, ctl.CodeNeedsCaptcha: true, ctl.CodeHumanVerification: true,
 		ctl.CodeKeyringLocked: true, ctl.CodeKeyringUnavailable: true, ctl.CodeKeyUnavailable: true,
+		ctl.CodeAnswerOutcomeUnknown: true, ctl.CodeAnswerNotRecorded: true, ctl.CodeMailScopeMissing: true,
 		ctl.CodeAccountStopped: false, ctl.CodeTLSExpired: false, ctl.CodeClientsUnreadable: false,
 	} {
 		var n ui.Notifier
@@ -288,6 +291,21 @@ func TestNotifyCodes(t *testing.T) {
 		if got := len(n.Next(ui.Build(status(a), now))) == 1; got != want {
 			t.Errorf("%s: notified = %v, want %v", code, got, want)
 		}
+	}
+}
+
+// Two pending answers raise the same alert code twice: the person is told
+// once, and told again only after the alert cleared (the Notifier keys on
+// account and code, documented in docs/desktop.md).
+func TestNotifyAnswerAlertOncePerAccountAndCode(t *testing.T) {
+	var n ui.Notifier
+	a := ready("a", time.Minute, 300)
+	a.Alerts = []ctl.Alert{errAlert("a", ctl.CodeAnswerNotRecorded), errAlert("a", ctl.CodeAnswerNotRecorded)}
+	if got := n.Next(ui.Build(status(a), now)); len(got) != 1 || got[0].Code != ctl.CodeAnswerNotRecorded {
+		t.Fatalf("two alerts of one code: %+v, want one notification", got)
+	}
+	if got := n.Next(ui.Build(status(a), now)); len(got) != 0 {
+		t.Fatalf("same alerts again: %+v, want none", got)
 	}
 }
 
@@ -534,7 +552,7 @@ func TestAccountActionsGoThroughTheHub(t *testing.T) {
 	if got := b.Hub().Accounts()[0]; got.MCP || got.CalDAV {
 		t.Errorf("after SetMCP(off): %+v, want MCP and CalDAV off", got)
 	}
-	if err := act.SignOut(t.Context(), id); err != nil {
+	if _, err := act.SignOut(t.Context(), id); err != nil {
 		t.Fatalf("SignOut: %v", err)
 	}
 	if got := b.Hub().Accounts()[0].Phase; got == "ready" {
@@ -545,6 +563,31 @@ func TestAccountActionsGoThroughTheHub(t *testing.T) {
 	}
 	if n := len(b.Hub().Accounts()); n != 0 {
 		t.Errorf("%d accounts after Remove", n)
+	}
+}
+
+// The answers switch is told as it stands: on, off, and off too when the
+// call fails for the unfinished answers it could not end.
+func TestSetAnswersTellsTheSwitchAsItStands(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	act := ui.NewActions(b)
+	if on, err := act.SetAnswers(t.Context(), id, true); err != nil || !on {
+		t.Fatalf("SetAnswers(on) = %t, %v", on, err)
+	}
+	if on, err := act.SetAnswers(t.Context(), "no-such-account", false); err == nil || !on {
+		t.Errorf("SetAnswers(off) of no account = %t, %v; want the switch unchanged and an error", on, err)
+	}
+	sealed := filepath.Join(l.dirs.State, "accounts", id, "answers.sealed")
+	if err := os.WriteFile(sealed, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := act.SetAnswers(t.Context(), id, false); err == nil || on {
+		t.Errorf("SetAnswers(off) with answers it cannot end = %t, %v; want off and an error", on, err)
+	}
+	if b.Hub().Accounts()[0].Answers {
+		t.Error("precondition: the switch is still on")
 	}
 }
 
@@ -596,10 +639,11 @@ func TestActionsRefuseAfterTheDaemonEnded(t *testing.T) {
 func refused(t *testing.T, act ui.Actions) {
 	t.Helper()
 	for name, err := range map[string]error{
-		"SignOut":     act.SignOut(context.Background(), "a"),
+		"SignOut":     func() error { _, err := act.SignOut(context.Background(), "a"); return err }(),
 		"Remove":      act.Remove(context.Background(), "a"),
 		"SetCalDAV":   act.SetCalDAV(context.Background(), "a", true),
 		"SetMCP":      act.SetMCP(context.Background(), "a", service.MCPReadWrite),
+		"SetAnswers":  func() error { _, err := act.SetAnswers(context.Background(), "a", true); return err }(),
 		"Password":    func() error { _, err := act.Password(context.Background(), "a"); return err }(),
 		"NewPassword": func() error { _, err := act.NewPassword(context.Background(), "a"); return err }(),
 	} {
@@ -616,4 +660,37 @@ func refused(t *testing.T, act ui.Actions) {
 func hasHint(err error) bool {
 	var ee *exitcode.Error
 	return errors.As(err, &ee) && ee.Hint != ""
+}
+
+func TestBuildCarriesProtonInvitationSetting(t *testing.T) {
+	a := ready("a", time.Minute, 300)
+	if got := ui.Build(status(a), now).Accounts[0].ProtonAddsInvitations; got != nil {
+		t.Errorf("unknown setting = %v, want nil", *got)
+	}
+	for _, want := range []bool{true, false} {
+		b := ready("a", time.Minute, 300)
+		b.Health.ProtonAddsInvitations = &want
+		got := ui.Build(status(b), now).Accounts[0].ProtonAddsInvitations
+		if got == nil || *got != want {
+			t.Errorf("setting %v read as %v", want, got)
+		}
+	}
+}
+
+func TestBuildCarriesAnswersAndMail(t *testing.T) {
+	a := ready("a", time.Minute, 300)
+	v := ui.Build(status(a), now).Accounts[0]
+	if v.AnswersFrom != "a@proton.test" {
+		t.Errorf("AnswersFrom = %q, want the account's address", v.AnswersFrom)
+	}
+	if v.Answers || v.MailAvailable != nil {
+		t.Errorf("defaults = answers %v, mail %v; want off and unknown", v.Answers, v.MailAvailable)
+	}
+	no := false
+	b := ready("a", time.Minute, 300)
+	b.Answers, b.Health.MailAvailable = true, &no
+	v = ui.Build(status(b), now).Accounts[0]
+	if !v.Answers || v.MailAvailable == nil || *v.MailAvailable {
+		t.Errorf("answers %v, mail %v; want on and false", v.Answers, v.MailAvailable)
+	}
 }

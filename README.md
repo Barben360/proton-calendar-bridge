@@ -26,6 +26,7 @@ Your [Proton Calendar](https://proton.me/calendar) in your calendar apps and you
 
 - **Your calendars in your calendar app**, read and write, over CalDAV: create, edit, move and delete events, single occurrences included. Each change goes to Proton and is read back before the app gets its answer. Thunderbird is the app it is tested with; any app that speaks CalDAV connects the same way.
 - **Your calendars for AI agents**, through MCP: Claude Code or any MCP client lists, searches and, when you allow it, edits events. You decide per agent what it may do, and a delete asks you first, and is refused when the agent's client cannot ask, unless you allow it.
+- **Answers invitations** when you switch it on: accept, maybe or decline in your calendar app or through an agent, and pcb emails the organizer once, from the address you were invited on (Proton, Google Calendar or any other organizer), and records your answer in Proton. Organising meetings with attendees is not supported yet.
 - **Signs in the way Proton asks**: password, 2FA code, CAPTCHA, and the mailbox password of an account in Proton's two-password mode.
 - **Several Proton accounts in one bridge**, each with its own CalDAV address, passwords, cache and sync, so one account's problem never stops another.
 - **Keeps your secrets yours.** The cache is encrypted, the Proton session is sealed with a key held in your desktop keyring or a key file, and passwords never go through command-line arguments. Calendar apps sign in with app passwords you can revoke one by one.
@@ -102,7 +103,22 @@ Add a CalDAV calendar (some apps call it a network or online account) with the U
 
 In Thunderbird, the tested app: New Calendar, On the Network, format CalDAV, and keep "Offline support" checked. Its details: [docs/thunderbird.md](docs/thunderbird.md).
 
-Proton cannot store everything a calendar app can: pcb refuses what it cannot keep faithfully (invitations and attendees, some recurrence rules) and never notifies attendees. The list: [docs/thunderbird.md](docs/thunderbird.md#writes-from-thunderbird).
+Proton cannot store everything a calendar app can: pcb refuses what it cannot keep faithfully (attendees, changes to an invitation other than your answer and reminders, some recurrence rules) and never notifies the attendees of your own meetings. The list: [docs/thunderbird.md](docs/thunderbird.md#writes-from-thunderbird).
+
+## Answer invitations
+
+Proton adds the invitations you receive to your calendar (its own setting, "add invitations to the calendar", which `pcb-ui` shows), and pcb serves them to your calendar apps and agents as invitations: who organizes, your answer, cancelled ones. Turn answering on for an account to answer them without opening the email:
+
+```sh
+pcb account answers on       # or the "Answer invitations from my calendar apps" switch in pcb-ui
+```
+
+- **From your calendar app**: accept, maybe or decline as usual, on the account's own URL (`/dav/<local-id>/`, the one `pcb client show` prints). pcb emails your answer to the organizer and records it in Proton, so your other devices and Proton's apps show it.
+- **From an agent**: `invitations_list` and `invitation_respond`, with a confirmation asked first when the agent's client can ask you ([agents](docs/agents.md#invitations)).
+- **One email per answer**, from the address you were invited on; saving the same answer again sends nothing. Checked live with a Proton and a Google Calendar organizer ([status](docs/status.md#invitations)).
+- **What it does not do**: answer one occurrence of a series alone, answer an invitation its organizer cancelled, or change an invitation beyond your answer and your reminders. Proton drops your reminders when the organizer updates the event.
+
+Off (the default), invitations are read-only besides their reminders: answer in Proton's apps. Every detail, and what each error means: [calendar apps](docs/thunderbird.md#answering-invitations-from-thunderbird).
 
 ## Give an AI agent your calendar
 

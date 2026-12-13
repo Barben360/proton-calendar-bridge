@@ -57,6 +57,28 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("Proton: %s (code %d, HTTP %d)", e.Message, e.Code, e.Status)
 }
 
+// MayHaveApplied reports whether a failed write may have taken effect at
+// Proton, the rule exactly-once rests on. Not when it could not have left
+// (ErrNotSent), when the session ended (a 401 is answered before
+// processing), or when Proton answered with a 3xx or 4xx (429 included:
+// rejected before processing). Yes for a 5xx or an unexpected 2xx, and for
+// any transport failure once the request could have left: timeout, reset,
+// read error, caller cancelled, an answer that does not decode. A TLS
+// handshake failure and a Client.Timeout that fires while dialling are
+// classed as may-have-applied on purpose although nothing was sent: they
+// cannot be told from a failure after the send, and that is the safe
+// direction (read back). Do not "fix" them.
+func MayHaveApplied(err error) bool {
+	if errors.Is(err, ErrNotSent) {
+		return false
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status >= http.StatusInternalServerError || (e.Status >= 200 && e.Status < 300)
+	}
+	return true
+}
+
 // IsCode reports whether err is (or wraps) an *Error with the given Proton code.
 func IsCode(err error, code int) bool {
 	var e *Error
