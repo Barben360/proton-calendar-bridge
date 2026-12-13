@@ -72,16 +72,16 @@ bit; the other members' events are read, not edited, and not verified);
 read-only for subscribed and holidays calendars and for view-only shares; login with password, password + TOTP, or two-password mode (a mailbox
 password after the 2FA code, never stored) [decided 0010, 0021]; a CLI for everything about the bridge itself (install, service,
 login, status, doctor, CalDAV client credentials, uninstall); several Proton
-accounts in one process (M6, decision 0014); a desktop app for Linux, `pcb-ui` (M7, decision 0015: tray, account window, add-account wizard, notifications); an MCP adapter for agents (M8, decision 0016: stdio and remote, grants per agent, login finished by the person, §12); a container image; Linux amd64 and arm64, and Windows amd64: both binaries, `pcb-ui` started at login and `pcb` through it or on the files (decision 0018, live check `spec/HUMAN-CHECKS.md` step 12), from a zip or a per-user MSI (decision 0020). Those are the supported platforms; macOS gets `pcb` only
+accounts in one process (M6, decision 0014); a desktop app for Linux, `pcb-ui` (M7, decision 0015: tray, account window, add-account wizard, notifications); an MCP adapter for agents (M8, decision 0016: stdio and remote, grants per agent, login finished by the person, §12); a container image; Linux amd64 and arm64, and Windows amd64: both binaries, `pcb-ui` started at login and `pcb` through it or on the files (decision 0018, live check `spec/HUMAN-CHECKS.md` step 12), from a zip or a per-user MSI (decision 0020); invitations served as invitations and answered from a calendar app or an agent, one REPLY email per answer, behind a per-account switch off by default (decision 0025). Those are the supported platforms; macOS gets `pcb` only
 (release archives, untested).
 
 Not planned (not designed here): REST API, `.ics` feeds, event
-commands in the CLI (Thunderbird is the client), auto-update (pcb only tells that a newer stable release exists, decision 0019), managing shares (inviting, accepting, the member list), invitations,
+commands in the CLI (Thunderbird is the client), auto-update (pcb only tells that a newer stable release exists, decision 0019), managing shares (inviting, accepting, the member list), organising meetings with attendees (sending invitations, updates and cancellations, CalDAV scheduling: phase 3 of decision 0025), answering one occurrence,
 FIDO2, CardDAV, macOS/Windows service management, a GUI on macOS (`pcb-ui` runs on Linux and, since decision 0018, Windows). The desktop app
 `pcb-ui` is built (M7; "GUIs not planned" before M6, "planned" before M7), designed in
 `spec/designs/2026-11-12-multi-account-and-ui-design.md`. MCP is built (M8; "not planned"
 before it), designed in `spec/designs/2026-11-13-mcp-design.md`; out of it stay OAuth (claude.ai and
-mobile connectors), any login over remote MCP, invitations and RSVP, calendar management, and MCP
+mobile connectors), any login over remote MCP, organising meetings, calendar management, and MCP
 resources, prompts and sampling (tools only).
 
 Anti-goals (failure even if it works):

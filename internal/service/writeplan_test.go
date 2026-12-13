@@ -2040,14 +2040,15 @@ func TestInvitationAlarmOnlyPlansPersonal(t *testing.T) {
 }
 
 // Thunderbird's own lines change on every save of an invitation (design
-// §6.1): DTSTAMP, LAST-MODIFIED, X-MOZ-*; and the attendees' parameters.
-// None counts: nothing is planned, nothing sent.
+// §6.1): DTSTAMP, LAST-MODIFIED, X-MOZ-*, a CREATED it adds (seen live on a
+// decline, E21 16.5); and the attendees' parameters. None counts: nothing
+// is planned, nothing sent.
 func TestInvitationNoiseIsNoop(t *testing.T) {
 	g := group(t, upgradedInvitation())
 	body := with(t, invitationBody(), map[string]string{
 		stamp: "DTSTAMP:20261112T083000Z", "X-MOZ-GENERATION:3": "X-MOZ-GENERATION:4",
 		"ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:" + meEmail: "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:" + meEmail,
-	}, "LAST-MODIFIED:20261112T083000Z", "X-MOZ-LASTACK:20261112T083000Z", "X-MOZ-RECEIVED-SEQUENCE:2")
+	}, "LAST-MODIFIED:20261112T083000Z", "X-MOZ-LASTACK:20261112T083000Z", "X-MOZ-RECEIVED-SEQUENCE:2", "CREATED:20261112T083000Z")
 	for name, b := range map[string][]string{"as served": invitationBody(), "with Thunderbird's lines changed": body} {
 		t.Run(name, func(t *testing.T) {
 			wantPersonal(t, plan(t, g, cal(b)))

@@ -1147,7 +1147,7 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 	}
 	switch {
 	case ref.RecurrenceID != nil:
-		return nil, AnswerWrite{}, "", refusal(refused(RefuseInvitationOccurrence, reasonOccurrence))
+		return nil, AnswerWrite{}, "", answerRefused(refused(RefuseInvitationOccurrence, reasonOccurrence))
 	case answer.PartStat() == "":
 		return nil, AnswerWrite{}, "", usage("an invitation is answered accepted, tentative or declined", "give one of the three")
 	case l.closed.Load():
@@ -1183,6 +1183,10 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 		if err == nil {
 			a, err = answerWriteFor(g, answer, from, own)
 		}
+		var r *WriteRefusal
+		if errors.As(err, &r) {
+			return answerRefused(r)
+		}
 		if err != nil {
 			return planError(err)
 		}
@@ -1193,6 +1197,17 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 		return nil, AnswerWrite{}, "", err
 	}
 	return w, a, etag, nil
+}
+
+// AnswerRefusedHint is the hint of an agent's answer pcb refuses: nothing
+// left. Not refusal's "make it in the Proton web app": the web app does not
+// answer the account's own event, one occurrence or a cancelled invitation
+// either (live, E21 16.2.4).
+const AnswerRefusedHint = "nothing was sent"
+
+// answerRefused is r, an agent's answer pcb refuses, as a Usage error.
+func answerRefused(r *WriteRefusal) error {
+	return writeFail(exitcode.Usage, r, AnswerRefusedHint)
 }
 
 // answerAlarms is Proton's rule for the alarms of an answered invitation's

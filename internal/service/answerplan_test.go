@@ -145,6 +145,14 @@ func TestAnswerPlansAnswer(t *testing.T) {
 			}
 		})
 	}
+	// Thunderbird adds a CREATED line pcb never served to the decline it
+	// PUTs (live, E21 16.5): still the answer, not a refused change.
+	t.Run("with Thunderbird's CREATED line", func(t *testing.T) {
+		a := wantAnswer(t, planAnswer(t, g, cal(append(externalBody("DECLINED"), "CREATED:20261213T174008Z"))))
+		if a.Answer != mail.AnswerDeclined {
+			t.Errorf("Answer = %q, want declined", a.Answer)
+		}
+	})
 	t.Run("answerWriteFor builds the same answer", func(t *testing.T) {
 		planned := wantAnswer(t, planAnswer(t, g, cal(externalBody("DECLINED"))))
 		built, err := answerWriteFor(g, mail.AnswerDeclined, meEmail, ownTest)
@@ -173,6 +181,38 @@ func TestAnswerPlansAnswer(t *testing.T) {
 		a := wantAnswer(t, planAnswer(t, g, cal(append(externalBody("ACCEPTED"), "RRULE:FREQ=WEEKLY"))))
 		if !a.Ends.IsZero() {
 			t.Errorf("Ends = %v, want zero", a.Ends)
+		}
+	})
+}
+
+// An invitation its organizer cancelled is not answered (live, E21 16.4: a
+// decline of one sent a REPLY): the PUT from a calendar app and the MCP
+// tool are refused alike, nothing sent. Proton's web app offers no answer
+// on a cancelled event either.
+func TestAnswerCancelledInvitationRefused(t *testing.T) {
+	const reason = "the organizer cancelled this event: it cannot be answered"
+	parts := externalParts()
+	parts[ical.CalendarSigned] = strings.Replace(parts[ical.CalendarSigned], "STATUS:CONFIRMED", "STATUS:CANCELLED", 1)
+	g := group(t, seed{id: "row-m", parts: parts, attendees: externalStatus, foreign: allKinds})
+	for _, partstat := range []string{"ACCEPTED", "TENTATIVE", "DECLINED"} {
+		t.Run("a calendar app's "+partstat, func(t *testing.T) {
+			body := with(t, externalBody(partstat), map[string]string{"STATUS:CONFIRMED": "STATUS:CANCELLED"})
+			p, err := Plan(g, parse(t, cal(body)), answersDefaults(t))
+			refusedFor(t, err, RefuseInvitation, reason)
+			if p.Answer != nil {
+				t.Errorf("Answer = %+v, want none", p.Answer)
+			}
+		})
+	}
+	t.Run("the agent's", func(t *testing.T) {
+		_, err := answerWriteFor(g, mail.AnswerDeclined, meEmail, ownTest)
+		refusedFor(t, err, RefuseInvitation, reason)
+	})
+	t.Run("its alarms alone still change", func(t *testing.T) {
+		body := with(t, externalBody("NEEDS-ACTION"), map[string]string{"STATUS:CONFIRMED": "STATUS:CANCELLED"})
+		p, err := Plan(g, parse(t, cal(body)), answersDefaults(t))
+		if err != nil || p.Answer != nil {
+			t.Errorf("Plan = %+v, %v; want no answer, no error", p.Answer, err)
 		}
 	})
 }

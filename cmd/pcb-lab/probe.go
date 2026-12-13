@@ -22,7 +22,7 @@ import (
 func probeCmd() *cobra.Command {
 	c := cli.Group("probe", "Live measurements on the saved session (never log in again)",
 		calendarAccessCmd(), refreshCmd(), aliveCmd(), feedCmd(), sessionsCmd(), writeMatrixCmd(),
-		mailAccessCmd(), invitationRowsCmd(), invitationAlarmCmd(), invitationRSVPCmd())
+		mailAccessCmd(), invitationRowsCmd(), invitationAlarmCmd(), invitationRSVPCmd(), mailFoldersCmd())
 	c.PersistentFlags().String("record-dir", "", "write redacted answers here (default: none)")
 	return c
 }
