@@ -390,8 +390,8 @@ func (c *Client) refresh(ctx context.Context, stale Tokens) error {
 	return nil
 }
 
-// send makes one HTTP round trip. Transport errors are reduced to their
-// cause: *url.Error would echo the full URL, query included.
+// send makes one HTTP round trip. Its transport errors are TransportError's:
+// without the URL, and a net.Error whatever their cause.
 func (c *Client) send(ctx context.Context, method, target string, payload []byte, ctype string, t Tokens) (int, http.Header, []byte, error) {
 	var rd io.Reader
 	if payload != nil {
@@ -411,10 +411,7 @@ func (c *Client) send(ctx context.Context, method, target string, payload []byte
 	}
 	resp, err := c.o.HTTP.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
+		err = TransportError(err)
 		var oe *net.OpError
 		if errors.As(err, &oe) && oe.Op == "dial" {
 			err = notSent(err) // no connection: the request never left

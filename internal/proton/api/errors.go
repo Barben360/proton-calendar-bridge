@@ -44,6 +44,41 @@ func (e notSentError) Is(target error) bool { return target == ErrNotSent }
 
 func notSent(err error) error { return notSentError{err} }
 
+// TransportError marks err as a failure of the HTTP round trip itself: the
+// connection was refused, reset or closed (io.EOF, a lost HTTP/2
+// connection), TLS failed or the wait timed out; Proton may or may not have
+// got the request. A *url.Error is reduced to its cause, since it would echo
+// the full URL, query included. The result is a net.Error, so every "cannot
+// reach Proton" test sees it: a bare io.EOF is not one. A cancellation is
+// only reduced, never marked.
+func TransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	if _, ok := errors.AsType[transportError](err); ok || errors.Is(err, context.Canceled) {
+		return err // a cancellation is the caller's, not the network's
+	}
+	return transportError{err}
+}
+
+type transportError struct{ err error }
+
+func (e transportError) Error() string { return e.err.Error() }
+func (e transportError) Unwrap() error { return e.err }
+
+// Timeout reports whether the cause was a timeout.
+func (e transportError) Timeout() bool {
+	ne, ok := errors.AsType[net.Error](e.err)
+	return ok && ne.Timeout()
+}
+
+// Temporary implements the deprecated half of net.Error; nothing reads it.
+func (e transportError) Temporary() bool { return false }
+
 // Error is a Proton API failure. It holds nothing from the request.
 type Error struct {
 	Method, Path string // for diagnostics; never the query or the body
