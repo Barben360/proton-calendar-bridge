@@ -197,6 +197,9 @@ type RowFacts struct {
 		Status int `json:"status"`
 	} `json:"attendee_statuses"`
 	Parts map[string]int `json:"parts"`
+	// Notifications is the row's Notifications as read back: nil when
+	// Proton answers null (the calendar's defaults), else their count.
+	Notifications *int `json:"notifications"`
 }
 
 func present(raw json.RawMessage) bool {
@@ -223,6 +226,7 @@ func factsOf(raw json.RawMessage) (RowFacts, int64, error) {
 		SharedEvents,
 		CalendarEvents []struct{ Type int }
 		PersonalEvents []json.RawMessage
+		Notifications  *[]json.RawMessage
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return RowFacts{}, 0, fmt.Errorf("decoding an event row: %w", err)
@@ -234,6 +238,10 @@ func factsOf(raw json.RawMessage) (RowFacts, int64, error) {
 		HasAddressKeyPacket: present(w.AddressKeyPacket), HasCalendarKeyPacket: present(w.CalendarKeyPacket),
 		HasAddressID: present(w.AddressID), HasSharedEventID: present(w.SharedEventID), RecurrenceID: w.RecurrenceID,
 		Parts: map[string]int{"personal": len(w.PersonalEvents)},
+	}
+	if w.Notifications != nil {
+		n := len(*w.Notifications)
+		f.Notifications = &n
 	}
 	for _, a := range w.Attendees {
 		f.Attendees = append(f.Attendees, struct {

@@ -252,3 +252,41 @@ func orNA(s string) string {
 	}
 	return s
 }
+
+func mailFoldersCmd() *cobra.Command {
+	var limit int
+	c := &cobra.Command{
+		Use:   "mail-folders",
+		Short: "The newest messages of the inbox, spam, trash and all-mail folders, as metadata (time, unread, labels, the pcb-e20/e21 test title of the subject): opens nothing, marks nothing read",
+		Args:  cli.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := stateDirGiven(cmd); err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			o, err := options(cmd)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			s, err := session.Resume(cmd.Context(), o)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			defer s.Close()
+			res, err := probe.MailFolders(cmd.Context(), s, limit)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			var lines []string
+			for _, f := range res {
+				lines = append(lines, fmt.Sprintf("%s: HTTP %d, Proton code %d, total %d", f.Label, f.Access.Status, f.Access.Code, f.Total))
+				for _, m := range f.Messages {
+					lines = append(lines, fmt.Sprintf("  %s unread %d attachments %d proton-sender %d labels %v %s",
+						m.Time.Format(time.RFC3339), m.Unread, m.NumAttachments, m.SenderIsProton, m.LabelIDs, m.TestTitle))
+				}
+			}
+			return cli.Finish(cmd, res, strings.Join(lines, "\n"), nil)
+		},
+	}
+	c.Flags().IntVar(&limit, "limit", 10, "messages per folder")
+	return c
+}
