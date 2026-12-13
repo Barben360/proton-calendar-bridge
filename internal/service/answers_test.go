@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/caldav"
+	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
@@ -1619,6 +1620,13 @@ func respondRefused(t *testing.T, err error, code, reason string) {
 	var wr *service.WriteRefusal
 	if !errors.As(err, &wr) || wr.Code != code || (reason != "" && wr.Reason != reason) {
 		t.Fatalf("error %v (%+v), want %s %q", err, wr, code, reason)
+	}
+	// The hint is the agent's next step: an answer pcb refuses was not
+	// sent, and the Proton web app would refuse it too (live, E21 16.2.4:
+	// "make it in the Proton web app" misled on the account's own event).
+	var ee *exitcode.Error
+	if !errors.As(err, &ee) || ee.Hint != service.AnswerRefusedHint {
+		t.Errorf("hint of %v = %+v, want %q", err, ee, service.AnswerRefusedHint)
 	}
 }
 
