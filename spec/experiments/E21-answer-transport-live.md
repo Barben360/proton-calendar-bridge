@@ -19,7 +19,8 @@ When pcb answers an invitation for the account, in the design's order (the upgra
 - `send/direct` in the shape the probe builds was refused 400/2060 "Invalid PGP packets"; as the design's order requires, the attendee status was then not written (`skipped`). pcb's sends use drafts (Task 4), so `send/direct` is not pursued.
 - A Proton organizer's invitation, measured 2026-12-11 (run 3): the upgrade with pcb's rewrapped session key answered 200/1000, the REPLY went out by draft in the internal scheme (end-to-end encrypted) and the draft read `sent`, the attendee status PUT answered 200/1000. The row read back with a `SharedKeyPacket` instead of its `AddressKeyPacket` and `AddressID`, and the account's status 3. The organizer's calendar showed the account as accepted, and exactly one email arrived (read by the author). How Proton renders that email beyond its subject was not recorded (End to end below: the subjects read `Accepted: <title>`, `Tentatively accepted: <title>`, `Declined: <title>`).
 - **End to end, pcb as built** (2026-12-12 and 2026-12-13, HUMAN-CHECKS step 16, section "End to end" below): answering through MCP and through Thunderbird works with the Proton organizer. Each answer sent exactly one email, Proton added none of its own, and a repeat, a refusal or a declined confirmation sent nothing. Four findings: Thunderbird's "Do not send a response" still sends the reply, which pcb cannot tell apart (F1, a Thunderbird limit, documented); a cancelled invitation was answered (F2, fixed); the plan's check of an organised meeting needs phase 3 (F3); Thunderbird's decline carries a `CREATED` line pcb refused (F4, fixed).
-- Not measured: a PGP/MIME recipient (an external organizer with a published key); an external organizer end to end (since E20's spam test, Proton adds the test account's new Google invitations only rarely; End to end, 16.1).
+- **End to end with an external organizer** (2026-12-13, Google Calendar, section "Google organizer" below): an answer through MCP, a change through a CalDAV save shaped like Thunderbird's (with its `CREATED` line) and a decline through MCP each reached Google, whose guest list showed accepted, maybe, then declined within 6 to 7 seconds of pcb's reply; a repeated answer sent nothing.
+- Not measured: a PGP/MIME recipient (an external organizer with a published key); Thunderbird itself answering a Google invitation (the CalDAV save stood in for it).
 
 ## Method
 
@@ -125,6 +126,20 @@ Alarms: Thunderbird sent no VALARM with its tentative (16.4.2), so the row read 
 - 20:41:59: the agent declined `pcb-e21 pro serie` through `invitation_respond`. `reply` `sent`; master status `2`; `notifications` `[]` (the default alarm removed: the MCP rule, design §6.5); the 22 December exception stayed `0`. One email, `Declined: pcb-e21 pro serie` (the author, at 16.6).
 
 16.5 as written (an MCP accept on a new Proton invitation, one email or two) was not run again: 16.1.4 had answered it with the Proton organizer, one email per answer.
+
+### Google organizer (2026-12-13, the agent alone)
+
+Asked by the author after the run above: the external organizer end to end, with pcb and the Google connectors only. All times UTC.
+
+- 21:25:07: the external organizer invites the test account to `pcb-e21 g1` (Google Calendar connector, notifications on). 21:25:11: the email is in the test account's inbox, unread, not in spam (`pcb-lab probe mail-folders`). Proton had not added it to the calendar 15 minutes later (`probe invitation-rows`, every minute).
+- 21:40:16: the organizer moves the event one hour later. 21:40:38: Proton adds the row (`43921fe49290`, no `AddressKeyPacket`: an external organizer's shape, as E20). So an organizer's update can make Proton add an invitation it had not added; on 2026-12-12 a move did not (16.1), so this is not a rule.
+- One `pcb` login (16.g, a CAPTCHA the author solved; 16.g-resume at 21:45:00, ready), the author's `--extra-login`. `pcb serve`, the answers switch on.
+- 21:46:16: `invitation_respond` accepted (confirmation asked and accepted): reply `sent`. Google's guest list: accepted at 21:46:23.
+- 21:47:09: a CalDAV PUT on the per-account URL changing the account's `PARTSTAT` to `TENTATIVE`, with a `CREATED` and an `X-MOZ-GENERATION` line as Thunderbird adds: 204, reply sent at 21:47:17. Google: tentative at 21:47:23.
+- 21:47:42: `invitation_respond` declined: reply `sent`; Google: declined at 21:47:51. The same answer again: reply `none`, nothing sent.
+- The row afterwards: the account's status 2, `Notifications` `[]` (the agent's decline removes the alarms, design §6.5). The REPLY messages are not listed by a Gmail search (Google applies them), as in run 1.
+- 21:48: the organizer deletes the event with notifications. The cancellation email reached the test account's inbox at 21:48:31; Proton had not applied it to the row 9 minutes later (still `STATUS:CONFIRMED`), so the refusal of an answer to a cancelled invitation (F2's fix) could not be checked live with Google; it is checked against the fake Proton.
+- Clean-up: the switch off, `pcb serve` stopped, the CalDAV client removed, `pcb logout` (revoked). The test account's row is left for the author to delete in its Proton Calendar (pcb refuses deleting an invitation).
 
 ### Findings and fixes
 
