@@ -137,6 +137,11 @@ func (u userAgent) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("User-Agent", "pcb/"+buildinfo.Version)
 	resp, err := u.next.RoundTrip(r)
+	if err != nil {
+		// go-proton-api returns it bare (an io.EOF, not a *url.Error):
+		// marked here, it stays a network failure for every caller.
+		err = api.TransportError(err)
+	}
 	if ra, ok := r.Context().Value(retryKey{}).(*atomic.Int64); ok && resp != nil {
 		ra.Store(int64(api.ParseRetryAfter(resp.Header, time.Now())))
 	}

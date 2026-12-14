@@ -1,11 +1,17 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/report"
@@ -68,5 +74,30 @@ func TestMapErrorClassifiedRecordsNothing(t *testing.T) {
 		if len(pend) != 0 {
 			t.Fatalf("%s: %d pending reports, want none", name, len(pend))
 		}
+	}
+}
+
+// Not parallel: the recorder is the process's.
+func TestMapErrorDroppedConnectionIsNetwork(t *testing.T) {
+	st := installRecorder(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := api.New(api.Tokens{UID: "u", AccessToken: "a", RefreshToken: "r"}, api.Options{BaseURL: srv.URL,
+		Limiter: rate.NewLimiter(rate.Inf, 1), Sleep: func(context.Context, time.Duration) error { return nil }})
+	// As calendar.List wraps it at the start of a sync pass.
+	err := fmt.Errorf("listing calendars: %w", c.Get(t.Context(), "/calendar/v1", nil, nil))
+	if class := errorClass(mapError(err, "/k/secrets.key")); class != classNetwork {
+		t.Errorf("a dropped connection is of class %q, want %q", class, classNetwork)
+	}
+	pend, perr := st.Pending()
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if len(pend) != 0 {
+		t.Errorf("a dropped connection left %d pending reports, want none", len(pend))
 	}
 }

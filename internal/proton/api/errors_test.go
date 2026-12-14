@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
@@ -88,5 +89,19 @@ func TestMayHaveApplied(t *testing.T) {
 		if got := api.MayHaveApplied(tc.err); got != tc.want {
 			t.Errorf("%s: MayHaveApplied = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestTransportErrorLeavesACancellationAlone(t *testing.T) {
+	t.Parallel()
+	err := api.TransportError(&url.Error{Op: "Get", URL: "https://x/p?q=MARKER", Err: context.Canceled})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("TransportError(cancelled) = %v, want context.Canceled kept", err)
+	}
+	if _, ok := errors.AsType[net.Error](err); ok {
+		t.Errorf("a cancellation is marked a network failure: %T %v", err, err)
+	}
+	if strings.Contains(err.Error(), "MARKER") {
+		t.Errorf("the error echoes the URL: %v", err)
 	}
 }

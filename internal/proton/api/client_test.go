@@ -1048,3 +1048,30 @@ func TestPostMultipartOnceFields(t *testing.T) {
 		t.Errorf("503: err=%v requests=%d, want one request and the error", err, n.Load())
 	}
 }
+
+// dropConnection is a server that closes every connection without an
+// answer: what a reset or a dead HTTP/2 connection looks like to the client.
+func dropConnection(w http.ResponseWriter, _ *http.Request) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err == nil {
+		_ = conn.Close()
+	}
+}
+
+func TestDroppedConnectionIsANetworkError(t *testing.T) {
+	c, _ := newClient(t, dropConnection, api.Options{})
+	err := c.Get(t.Context(), "/calendar/v1", url.Values{"Q": {"MARKER-q7f3a"}}, nil)
+	var ne net.Error
+	if !errors.As(err, &ne) {
+		t.Fatalf("a dropped connection = %T %v, want a net.Error", err, err)
+	}
+	if !api.SessionWide(t.Context(), err) {
+		t.Errorf("a dropped connection is not session-wide: %v", err)
+	}
+	if errors.Is(err, api.ErrNotSent) {
+		t.Errorf("a dropped connection is marked not sent; the request may have reached Proton: %v", err)
+	}
+	if strings.Contains(err.Error(), "MARKER-q7f3a") {
+		t.Errorf("the error echoes the request's query: %v", err)
+	}
+}

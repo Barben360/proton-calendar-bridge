@@ -153,6 +153,14 @@ func protonSays(req *http.Request, status, code int) *http.Response {
 		Body:   io.NopCloser(strings.NewReader(`{"Code":` + strconv.Itoa(code) + `,"Error":"no"}`))}
 }
 
+// unreadable is a 200 answer of Proton's whose body pcb cannot decode: a
+// failure pcb has no words for, unlike a network or a Proton error.
+func unreadable(req *http.Request) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Status: "OK", Request: req, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header: http.Header{"Content-Type": {"application/json"}},
+		Body:   io.NopCloser(strings.NewReader(`{"Code":1000,"Keys":"not a list"}`))}
+}
+
 // url is the invitation's, on the account's own URLs.
 func (a *answerRig) url() string { return caldavURL("", answerID, a.cal, invUID+".ics") }
 

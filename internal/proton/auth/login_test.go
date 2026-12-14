@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -539,5 +541,26 @@ func TestSubmitTOTPRejectedOnlyOn422(t *testing.T) {
 		if err == nil || errors.Is(err, auth.ErrTOTPRejected) || errors.Is(err, api.ErrSessionEnded) {
 			t.Errorf("2FA answered %d: err = %v, want a plain error", status, err)
 		}
+	}
+}
+
+func TestRefreshDroppedConnectionIsANetworkError(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // read in full: the client then sees EOF, not a reset
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := auth.NewManager(srv.URL, "Other")
+	t.Cleanup(m.Close)
+	_, err := auth.Refresh(t.Context(), m, api.Tokens{UID: "u", AccessToken: "a", RefreshToken: "r"})
+	var ne net.Error
+	if !errors.As(err, &ne) {
+		t.Fatalf("Refresh on a dropped connection = %T %v, want a net.Error", err, err)
+	}
+	if strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("the error echoes the request URL: %v", err)
 	}
 }

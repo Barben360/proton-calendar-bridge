@@ -449,13 +449,29 @@ func TestAnswersViewCausesAreTrue(t *testing.T) {
 	a := newAnswerRig(t, seedInvitation(nil))
 	a.hook(nil, func(req *http.Request) (*http.Response, error) {
 		if isLookup(req) {
-			return nil, errReset // the lookup of the organizer's keys never gets an answer
+			return unreadable(req), nil // the organizer's keys come back in a shape pcb cannot read
 		}
 		return nil, nil
 	})
 	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusBadGateway, "reply-not-sent")
 	v := a.view(t)
 	wantTexts(t, v, `Board review: "accepted" not sent to `+answerBoss+` (pcb could not complete it: see its log)`)
+}
+
+// A connection that breaks is the network's failure, whatever error the
+// transport gives (here a bare one, as an io.EOF is): Proton gave no usable
+// answer.
+func TestAnswersViewBrokenConnectionIsNoUsableAnswer(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if isLookup(req) {
+			return nil, errReset // the lookup of the organizer's keys never gets an answer
+		}
+		return nil, nil
+	})
+	wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusBadGateway, "reply-not-sent")
+	wantTexts(t, a.view(t), `Board review: "accepted" not sent to `+answerBoss+` (Proton gave no usable answer)`)
 }
 
 // An answer going normally raises no alert while its first try runs: the
@@ -614,7 +630,7 @@ func TestAnswersViewUnnamedCauseIsLogged(t *testing.T) {
 	a := newAnswerRig(t, seedInvitation(nil))
 	a.hook(nil, func(req *http.Request) (*http.Response, error) {
 		if isLookup(req) {
-			return nil, errReset
+			return unreadable(req), nil
 		}
 		return nil, nil
 	})
