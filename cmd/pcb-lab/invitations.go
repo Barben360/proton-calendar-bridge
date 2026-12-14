@@ -290,3 +290,43 @@ func mailFoldersCmd() *cobra.Command {
 	c.Flags().IntVar(&limit, "limit", 10, "messages per folder")
 	return c
 }
+
+func deleteEventCmd() *cobra.Command {
+	var calendar, event, hash string
+	var yes bool
+	c := &cobra.Command{
+		Use:   "delete-event",
+		Short: "Delete one event row, such as an invitation pcb refuses to delete, after checking its UID hash (writes; needs --yes)",
+		Args:  cli.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := stateDirGiven(cmd); err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			if calendar == "" || event == "" || hash == "" {
+				return cli.Finish(cmd, nil, "", cli.UsageError(errors.New("--calendar, --event and --uid-hash are required (invitation-rows gives the row's id and uid_hash)")))
+			}
+			if !yes {
+				return cli.Finish(cmd, nil, "", cli.UsageError(errors.New("--yes is required: this deletes the event from the test account")))
+			}
+			o, err := options(cmd)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			s, err := session.Resume(cmd.Context(), o)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			defer s.Close()
+			a, err := probe.DeleteEvent(cmd.Context(), s, calendar, event, hash)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			return cli.Finish(cmd, a, "delete: "+a.String(), nil)
+		},
+	}
+	c.Flags().StringVar(&calendar, "calendar", "", "calendar ID (required)")
+	c.Flags().StringVar(&event, "event", "", "event row ID (required)")
+	c.Flags().StringVar(&hash, "uid-hash", "", "the row's uid_hash, as invitation-rows prints it (required)")
+	c.Flags().BoolVar(&yes, "yes", false, "confirm the delete")
+	return c
+}

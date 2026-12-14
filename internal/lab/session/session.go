@@ -111,6 +111,20 @@ func (s *Session) Close() {
 	}
 }
 
+// Logout revokes the session on Proton (DELETE /auth/v4, as go-proton-api's
+// AuthDelete) and removes session.json; the state dir's other files stay.
+// When Proton refuses the revoke, session.json stays, so the session can
+// still be listed and revoked.
+func (s *Session) Logout(ctx context.Context) error {
+	if err := s.Client.AuthDelete(ctx); err != nil {
+		return fmt.Errorf("revoking the session: %w", err)
+	}
+	if err := os.Remove(filepath.Join(s.opts.StateDir, sessionFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("the session is revoked, but %s stays: %w", sessionFile, err)
+	}
+	return nil
+}
+
 // stored is the content of session.json (test account only, mode 0600).
 type stored struct {
 	UID          string   `json:"uid"`

@@ -2,8 +2,6 @@ package probe
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -231,9 +229,8 @@ func factsOf(raw json.RawMessage) (RowFacts, int64, error) {
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return RowFacts{}, 0, fmt.Errorf("decoding an event row: %w", err)
 	}
-	sum := sha256.Sum256([]byte(w.UID))
 	f := RowFacts{
-		ID: w.ID, UID: hex.EncodeToString(sum[:])[:12], CreateTime: w.CreateTime, ModifyTime: w.ModifyTime,
+		ID: w.ID, UID: uidHash(w.UID), CreateTime: w.CreateTime, ModifyTime: w.ModifyTime,
 		IsOrganizer: w.IsOrganizer, HasSharedKeyPacket: present(w.SharedKeyPacket),
 		HasAddressKeyPacket: present(w.AddressKeyPacket), HasCalendarKeyPacket: present(w.CalendarKeyPacket),
 		HasAddressID: present(w.AddressID), HasSharedEventID: present(w.SharedEventID), RecurrenceID: w.RecurrenceID,
