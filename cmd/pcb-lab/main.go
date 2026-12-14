@@ -23,7 +23,7 @@ func main() {
 
 func newRoot() *cobra.Command {
 	root := cli.Root("pcb-lab", "Experiment harness for the Proton test account (never shipped)",
-		loginCmd(), whoamiCmd(), probeCmd(), seedCmd())
+		loginCmd(), logoutCmd(), whoamiCmd(), probeCmd(), seedCmd())
 	root.PersistentFlags().String("state-dir", "", "lab state directory (default $XDG_STATE_HOME/pcb-lab)")
 	return root
 }
@@ -109,6 +109,37 @@ func whoamiCmd() *cobra.Command {
 			defer s.Close()
 			return cli.Finish(cmd, loginData{session.RedactID(s.UID), s.Scopes},
 				fmt.Sprintf("session %s; %d scopes: %v", session.RedactID(s.UID), len(s.Scopes), s.Scopes), nil)
+		},
+	}
+}
+
+type logoutData struct {
+	UID     string `json:"uid"`
+	Revoked bool   `json:"revoked"`
+}
+
+// logoutCmd revokes the saved session and deletes it: the end of a lab run,
+// with no login (the account's other sessions stay).
+func logoutCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout",
+		Short: "Revoke the saved session on Proton and delete it (no login; the account's other sessions stay)",
+		Args:  cli.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			o, err := options(cmd)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			s, err := session.Resume(cmd.Context(), o)
+			if err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			defer s.Close()
+			id := session.RedactID(s.UID)
+			if err := s.Logout(cmd.Context()); err != nil {
+				return cli.Finish(cmd, nil, "", err)
+			}
+			return cli.Finish(cmd, logoutData{id, true}, "session "+id+" revoked and deleted", nil)
 		},
 	}
 }
