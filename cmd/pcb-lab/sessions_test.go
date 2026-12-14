@@ -219,3 +219,49 @@ func TestProbeSessionsRevokeNeedsExactlyOneSelf(t *testing.T) {
 		})
 	}
 }
+
+// --revoke revokes only the session it names, and refuses, revoking
+// nothing, without --yes, with an ID that matches no session, with its own
+// session's ID, and together with --revoke-others.
+func TestProbeSessionsRevokesOnlyTheNamedSession(t *testing.T) {
+	f := labtest.NewFront(t, &labtest.Front{})
+	dir := labEnv(t, f, "")
+	target, keep := otherSession(t, f), otherSession(t, f)
+	id := savedUID(t, target.StateDir)[:6]
+	alive := func(o session.Options) bool {
+		s, err := session.Resume(t.Context(), o)
+		if err != nil {
+			return false
+		}
+		s.Close()
+		return true
+	}
+
+	for _, args := range [][]string{
+		{"--revoke", id},
+		{"--revoke", "zzzz-no-such-session", "--yes"},
+		{"--revoke", savedUID(t, dir)[:6], "--yes"},
+		{"--revoke", id, "--revoke-others", "--yes"},
+	} {
+		if code, env := run(t, append([]string{"probe", "sessions", "--state-dir", dir}, args...)...); code != exitcode.Usage {
+			t.Errorf("%v: code %d, %v; want a usage error", args, code, env)
+		}
+	}
+	if !alive(target) || !alive(keep) {
+		t.Fatal("a refused --revoke revoked a session")
+	}
+
+	code, env := run(t, "probe", "sessions", "--state-dir", dir, "--revoke", id, "--yes")
+	if code != exitcode.OK {
+		t.Fatalf("revoke: code %d, %v", code, env)
+	}
+	if alive(target) {
+		t.Error("the named session survived --revoke")
+	}
+	if !alive(keep) {
+		t.Error("--revoke revoked a session it did not name")
+	}
+	if code, env := run(t, "whoami", "--state-dir", dir); code != exitcode.OK {
+		t.Errorf("the probe's own session is gone: code %d, %v", code, env)
+	}
+}

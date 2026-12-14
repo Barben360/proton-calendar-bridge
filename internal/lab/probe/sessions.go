@@ -57,24 +57,34 @@ func (s SessionInfo) Line() string {
 type SessionsResult struct {
 	Sessions []SessionInfo `json:"sessions"`
 	Revoked  bool          `json:"revoke_others"`
-	After    *int          `json:"after,omitempty"` // sessions listed after the revokes
-	Failed   int           `json:"failed"`          // revokes Proton did not confirm
+	Selected []string      `json:"revoke,omitempty"` // the --revoke IDs, as given
+	After    *int          `json:"after,omitempty"`  // sessions listed after the revokes
+	Failed   int           `json:"failed"`           // revokes Proton did not confirm
 }
 
-// Sessions lists the account's sessions and, with revokeOthers, revokes
-// every revocable one but s's own (ruling L4), then lists them again. A
-// refused revoke is reported in its session's Revoke, not as an error.
-func Sessions(ctx context.Context, s *session.Session, revokeOthers bool) (SessionsResult, error) {
+// Revoke says which sessions Sessions revokes: none (the zero value), every
+// revocable one but its own (Others), or those whose UID starts with one of
+// IDs (the 4 characters the listing prints).
+type Revoke struct {
+	Others bool
+	IDs    []string
+}
+
+// Sessions lists the account's sessions and revokes those r selects (ruling
+// L4: never its own), then lists them again. Each of r.IDs must name exactly
+// one revocable session other than s's own, or nothing is revoked. A refused
+// revoke is reported in its session's Revoke, not as an error.
+func Sessions(ctx context.Context, s *session.Session, r Revoke) (SessionsResult, error) {
 	hc, rec := newRecorder()
 	c, err := s.API(hc, nil)
 	if err != nil {
 		return SessionsResult{}, err
 	}
-	res := SessionsResult{Revoked: revokeOthers}
+	res := SessionsResult{Revoked: r.Others, Selected: r.IDs}
 	if res.Sessions, err = listSessions(ctx, c, s.UID); err != nil {
 		return res, err
 	}
-	if !revokeOthers {
+	if !r.Others && len(r.IDs) == 0 {
 		return res, nil
 	}
 	// Fail closed on our own session (ruling L4): it must be listed exactly
@@ -89,11 +99,18 @@ func Sessions(ctx context.Context, s *session.Session, revokeOthers bool) (Sessi
 		return res, &exitcode.Error{Code: exitcode.Blocked,
 			Err: fmt.Errorf("the listing holds this session %d time(s), not once: nothing revoked", self)}
 	}
+	chosen, err := selected(res.Sessions, r)
+	if err != nil {
+		return res, err
+	}
 	for i := range res.Sessions {
 		si := &res.Sessions[i]
 		switch {
 		case si.Self:
 			si.Left = "this session"
+			continue
+		case !chosen[i]:
+			si.Left = "not selected"
 			continue
 		case si.uid == "":
 			si.Left = "no UID"
@@ -121,6 +138,41 @@ func Sessions(ctx context.Context, s *session.Session, revokeOthers bool) (Sessi
 	n := len(after)
 	res.After = &n
 	return res, nil
+}
+
+// selected marks the sessions r selects. Each of r.IDs must match the start
+// of exactly one session's UID, a revocable one that is not ours: else it
+// is a usage error and nothing is revoked.
+func selected(list []SessionInfo, r Revoke) (map[int]bool, error) {
+	chosen := map[int]bool{}
+	if r.Others {
+		for i := range list {
+			chosen[i] = true
+		}
+		return chosen, nil
+	}
+	for _, id := range r.IDs {
+		id = strings.TrimSuffix(strings.TrimSpace(id), "…")
+		var hits []int
+		for i, si := range list {
+			if id != "" && strings.HasPrefix(si.uid, id) {
+				hits = append(hits, i)
+			}
+		}
+		switch {
+		case len(hits) != 1:
+			return nil, &exitcode.Error{Code: exitcode.Usage,
+				Err: fmt.Errorf("--revoke %q matches %d session(s), not one: nothing revoked", id, len(hits))}
+		case list[hits[0]].Self:
+			return nil, &exitcode.Error{Code: exitcode.Usage,
+				Err: fmt.Errorf("--revoke %q is this session (use pcb-lab logout): nothing revoked", id)}
+		case !list[hits[0]].Revocable:
+			return nil, &exitcode.Error{Code: exitcode.Usage,
+				Err: fmt.Errorf("--revoke %q is not revocable: nothing revoked", id)}
+		}
+		chosen[hits[0]] = true
+	}
+	return chosen, nil
 }
 
 // revokeAnswer is answerOf for a failed revoke of si: the error names the
