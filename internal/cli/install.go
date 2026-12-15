@@ -13,6 +13,7 @@ import (
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/install"
+	"github.com/Barben360/proton-calendar-bridge/internal/launchagent"
 	"github.com/Barben360/proton-calendar-bridge/internal/paths"
 	"github.com/Barben360/proton-calendar-bridge/internal/runkey"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -78,10 +79,14 @@ func errNoSystemd() error {
 		Hint: "in a container, run pcb serve as the entrypoint (README)"}
 }
 
-// errNoService is the refusal of install and service on Windows, where
-// pcb-ui's "Start at login" is the only way to run at login.
-func errNoService() error {
-	return &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("no service on Windows"),
+// noService is the refusal of install and service on Windows and macOS, where
+// pcb-ui's "Start at login" is the only way to run at login; nil elsewhere.
+func (a *app) noService() error {
+	name := map[string]string{"windows": "Windows", "darwin": "macOS"}[a.GOOS]
+	if name == "" {
+		return nil
+	}
+	return &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("no service on " + name),
 		Hint: `use pcb-ui; "Start at login" runs it at each login`}
 }
 
@@ -93,8 +98,8 @@ func (a *app) newInstall() *cobra.Command {
 		Short: "Install pcb as a systemd service (--user by default)",
 		Args:  NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if a.GOOS == "windows" {
-				return Finish(cmd, nil, "", errNoService())
+			if err := a.noService(); err != nil {
+				return Finish(cmd, nil, "", err)
 			}
 			s, ok, err := scope.chosen()
 			if err != nil {
@@ -206,10 +211,13 @@ func (a *app) newUninstall() *cobra.Command {
 			if a.GOOS == "windows" {
 				return a.uninstallWindows(cmd, deleteData, yes, plan)
 			}
+			if a.GOOS == "darwin" {
+				return a.uninstallDesktop(cmd, deleteData, yes, plan)
+			}
 			s, err := scope.detectScope(a.Host, "nothing to uninstall; pass --user or --system to remove what is left")
 			if deleteData && errors.Is(err, install.ErrNotInstalled) {
 				// No service: the data of this session's pcb (pcb-ui).
-				return a.uninstallDesktop(cmd, yes, plan)
+				return a.uninstallDesktop(cmd, true, yes, plan)
 			}
 			if plan && errors.Is(err, install.ErrNotInstalled) {
 				// A plan is not a failure: there is nothing in it (M5-R16).
@@ -279,18 +287,23 @@ func (a *app) uninstall(cmd *cobra.Command, s install.Scope, deleteData, yes, pl
 // installed (pcb-ui; live 2026-11-13, F10): the directories this invocation
 // resolves, the state's keyring item and pcb-ui's autostart entry, with the
 // plan and the confirmation of a service's. A daemon serving the state is
-// refused (exit 20, named); serve.lock is held meanwhile so none starts.
-func (a *app) uninstallDesktop(cmd *cobra.Command, yes, plan bool) error {
+// refused (exit 20, named); serve.lock is held meanwhile so none starts. On
+// macOS, where there is no service, it is every pcb uninstall: without
+// --delete-data only the autostart entry goes.
+func (a *app) uninstallDesktop(cmd *cobra.Command, deleteData, yes, plan bool) error {
 	h := a.Host
 	dirs, err := resolveDirs(a.Env)
 	if err != nil {
 		return Finish(cmd, nil, "", err)
 	}
-	steps, err := install.PlanDeleteDesktop(h, dirs, autostartEntry(a.Env), defaultState(a.Env) == dirs.State)
-	if err != nil {
+	entry, ours := autostartEntry(a.GOOS, a.Env), defaultState(a.Env) == dirs.State
+	note := "pcb is not installed as a service: this deletes the directories of this session's pcb (pcb-ui)"
+	steps := []install.Step{install.AutostartFileStep(h, entry, ours)}
+	if !deleteData {
+		note = "this only stops pcb-ui from starting at login: --delete-data also logs out and deletes the config and state directories"
+	} else if steps, err = install.PlanDeleteDesktop(h, dirs, entry, ours); err != nil {
 		return Finish(cmd, nil, "", err)
 	}
-	const note = "pcb is not installed as a service: this deletes the directories of this session's pcb (pcb-ui)"
 	data := installData{Plan: plan, Steps: steps, Next: []string{}}
 	// serve.lock is probed or taken only in a state the plan removes: a
 	// kept directory gets no file of pcb's.
@@ -314,7 +327,7 @@ func (a *app) uninstallDesktop(cmd *cobra.Command, yes, plan bool) error {
 		defer release()
 		hooks.HeldDir, hooks.HeldFile, hooks.ReleaseServe = state, "serve.lock", release
 	}
-	if d := deletionOf(steps); d.any() && !yes {
+	if d := deletionOf(steps); deleteData && d.any() && !yes {
 		if err := a.confirmDelete(cmd, d); err != nil {
 			return Finish(cmd, nil, "", err)
 		}
@@ -449,10 +462,13 @@ func servingNote(err error) string {
 	return err.Error()
 }
 
-// autostartEntry is pcb-ui's autostart entry for env:
-// $XDG_CONFIG_HOME/autostart/pcb-ui.desktop, ~/.config by default (as
-// pcb-ui writes it); "" when neither resolves.
-func autostartEntry(env func(string) string) string {
+// autostartEntry is pcb-ui's autostart entry for env, as pcb-ui writes it: on
+// macOS its LaunchAgent, elsewhere $XDG_CONFIG_HOME/autostart/pcb-ui.desktop,
+// ~/.config by default; "" when neither resolves.
+func autostartEntry(goos string, env func(string) string) string {
+	if goos == "darwin" {
+		return launchagent.Path(env("HOME"))
+	}
 	dir := env("XDG_CONFIG_HOME")
 	if !filepath.IsAbs(dir) {
 		home := env("HOME")

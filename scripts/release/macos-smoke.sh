@@ -7,7 +7,7 @@
 # (file://), installs under a temp prefix with a temp HOME, and checks that
 # `pcb version --json` reports TAG and `pcb doctor --json` a platform result
 # (ok or warn) whose message starts with <os>/<arch> (darwin/arm64: runs,
-# unsupported on a Mac); doctor's own exit code is tolerated. Uses jq when found, grep otherwise. Prints PASS last.
+# tested in CI only, on a Mac); doctor's own exit code is tolerated. Uses jq when found, grep otherwise. Prints PASS last.
 # Usage: scripts/release/macos-smoke.sh DIR TAG
 set -euo pipefail
 
@@ -63,7 +63,7 @@ fi
 
 [[ $got == "$tag" ]] || die "pcb version reports '$got', want '$tag'"
 [[ $cmd == doctor ]] || die "pcb doctor --json (exit $doctor_rc) has command '$cmd', want doctor"
-# The message is GOOS/GOARCH, plus ": runs, unsupported" off Linux.
+# The message is GOOS/GOARCH, plus ": runs, …" off Linux.
 [[ $plat == "$os/$arch" || $plat == "$os/$arch:"* ]] || die "doctor platform is '$plat', want '$os/$arch'"
 [[ $pstatus == ok || $pstatus == warn ]] || die "doctor platform status is '$pstatus', want ok or warn"
 echo PASS

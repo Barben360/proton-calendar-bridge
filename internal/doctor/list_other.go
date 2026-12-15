@@ -5,8 +5,10 @@ package doctor
 import (
 	"errors"
 	"path/filepath"
+	"runtime"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/install"
+	"github.com/Barben360/proton-calendar-bridge/internal/launchagent"
 )
 
 // The bases the user directories resolve from (paths.Resolve), named in
@@ -22,8 +24,12 @@ func dirFix(override, base string) string {
 }
 
 // tailChecks are the checks of this OS that close the list: pcb-ui
-// installed beside the pcb service ([mcp] timezone is Windows').
+// installed beside the pcb service, or on macOS, which has no service, Start
+// at login ([mcp] timezone is Windows').
 func tailChecks(env func(string) string, host install.Host, _ string) []Check {
+	if runtime.GOOS == "darwin" {
+		return []Check{LaunchAgentCheck{Path: launchagent.Path(env("HOME")), Exists: exists}}
+	}
 	return []Check{DesktopCheck{AppDirs: desktopDirs(env, host), ServiceInstalled: func() bool { return serviceInstalled(host) }}}
 }
 

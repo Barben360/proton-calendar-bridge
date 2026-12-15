@@ -13,14 +13,18 @@ import (
 
 // PlatformCheck reports whether pcb is supported on GOOS/GOARCH
 // (runtime.GOOS and runtime.GOARCH in production): Linux amd64 and arm64
-// are, and so is windows/amd64 since its live check (windowsTested);
-// anything else runs, unsupported.
+// are, and so is windows/amd64 since its live check (windowsTested); macOS
+// runs, untested until its own (macTested); anything else runs, unsupported.
 type PlatformCheck struct{ GOOS, GOARCH string }
 
 // windowsTested is whether windows/amd64 passed the live checks
 // (spec/HUMAN-CHECKS.md step 12, spec/experiments/W1-windows-live.md):
 // without them pcb doctor would warn that it is untested.
 const windowsTested = true
+
+// macTested is whether macOS passed its live check (spec/HUMAN-CHECKS.md
+// step 17): CI builds and tests pcb and pcb-ui there, nobody has used them.
+const macTested = false
 
 // Name implements Check.
 func (PlatformCheck) Name() string { return "platform" }
@@ -34,6 +38,11 @@ func (c PlatformCheck) Run(context.Context) Result {
 		if !windowsTested {
 			r.Status = StatusWarn
 			r.Message += ": runs, untested"
+		}
+	case c.GOOS == "darwin" && (c.GOARCH == "amd64" || c.GOARCH == "arm64"):
+		if !macTested {
+			r.Status = StatusWarn
+			r.Message += ": runs, tested in CI only"
 		}
 	default:
 		r.Status = StatusWarn

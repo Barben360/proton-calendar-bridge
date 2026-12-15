@@ -36,13 +36,15 @@ PREFIX  ?= $(HOME)/.local
 JOBS    ?= $(shell n=$$(nproc 2>/dev/null || echo 4); [ "$$n" -lt 4 ] && echo "$$n" || echo 4)
 export GOMAXPROCS := $(JOBS)
 
-.PHONY: build install ui winres msi install-ui test lint image container-smoke systemd-smoke live-preflight live-preflight-test release-test install-test vmtest-test shellcheck bugsink-check actionlint vulncheck pcb-fake rehearse screenshots
+.PHONY: build install ui macapp winres msi install-ui test lint image container-smoke systemd-smoke live-preflight live-preflight-test release-test install-test vmtest-test shellcheck bugsink-check actionlint vulncheck pcb-fake rehearse screenshots
 
 build:
 	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(OUT) ./cmd/pcb
 
+# (install -d then install: macOS's install has no -D.)
 install: build
-	install -D -m 0755 $(OUT) $(DESTDIR)$(PREFIX)/bin/pcb$(EXE)
+	install -d $(DESTDIR)$(PREFIX)/bin
+	install -m 0755 $(OUT) $(DESTDIR)$(PREFIX)/bin/pcb$(EXE)
 
 # pcb-ui, the desktop app (M7): cgo and the GL/X development headers
 # (libgl1-mesa-dev libwayland-dev libxkbcommon-dev xorg-dev on Debian), so it is not part of make build.
@@ -50,8 +52,26 @@ install: build
 # window) with its icon and version resource (make winres).
 UI_OUT ?= bin/pcb-ui$(EXE)
 
+# On macOS (Xcode's command line tools), MACOS_MIN is the oldest version the
+# binary starts on: Go 1.27's own floor.
+MACOS_MIN := 13.0
+
 ui: winres
-	CGO_ENABLED=1 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)$(if $(filter windows,$(GOOS)), -H=windowsgui)" -o $(UI_OUT) ./cmd/pcb-ui
+	$(if $(filter darwin,$(GOOS)),MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) )CGO_ENABLED=1 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)$(if $(filter windows,$(GOOS)), -H=windowsgui)" -o $(UI_OUT) ./cmd/pcb-ui
+
+# The macOS app, bin/pcb-ui.app, from pcb-ui: the bundle (cmd/pcb-ui/macapp),
+# then an ad-hoc signature (no Apple account), which seals the bundle: macOS
+# runs no unsigned arm64 code and calls a broken seal "damaged".
+APP_OUT ?= bin/pcb-ui.app
+
+macapp: ui
+ifeq ($(GOOS),darwin)
+	go run ./cmd/pcb-ui/macapp -bin $(UI_OUT) -version '$(VERSION)' -min $(MACOS_MIN) -o $(APP_OUT)
+	codesign --force --sign - $(APP_OUT)
+	codesign --verify --strict --verbose=2 $(APP_OUT)
+else
+	@echo "make macapp: macOS only (codesign, cgo)" >&2; exit 2
+endif
 
 # The Windows resource of pcb-ui.exe: the icon (internal/ui/desktop/icons/app.svg
 # rendered at 256 px by cmd/pcb-ui/winres) and the version, written by the

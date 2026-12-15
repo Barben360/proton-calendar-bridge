@@ -422,14 +422,24 @@ func PlanDeleteDesktop(h Host, dirs paths.Dirs, autostart string, ours bool) ([]
 	if err != nil {
 		return nil, err
 	}
-	if autostart != "" && exists(h, autostart) {
-		st := Step{Action: ActionRemove, Kind: KindFile, Path: autostart, Note: AutostartNote}
-		if !ours {
-			st.Action, st.Note = ActionKeep, AutostartNote+" starts pcb-ui on the default directories, not these: kept"
-		}
+	if st := AutostartFileStep(h, autostart, ours); st.Action != ActionSkip {
 		steps = append(steps, st)
 	}
 	return steps, nil
+}
+
+// AutostartFileStep is the step removing pcb-ui's autostart entry where it is
+// a file (Linux, macOS), skipped when absent and kept when it is not ours, as
+// PlanDeleteDesktop says.
+func AutostartFileStep(h Host, autostart string, ours bool) Step {
+	st := Step{Action: ActionRemove, Kind: KindFile, Path: autostart, Note: AutostartNote}
+	switch {
+	case autostart == "" || !exists(h, autostart):
+		st.Action, st.Note = ActionSkip, "absent"
+	case !ours:
+		st.Action, st.Note = ActionKeep, AutostartNote+" starts pcb-ui on the default directories, not these: kept"
+	}
+	return st
 }
 
 // StateRemoved reports whether steps remove the state directory state.

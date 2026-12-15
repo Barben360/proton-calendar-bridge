@@ -41,9 +41,20 @@ check "rebuild after touching inputs is identical" "$(sha256sum "$tmp/out2/pcb_l
 SOURCE_DATE_EPOCH=86400 "$pkg" linux amd64 "$bin" "$tmp/out2" >/dev/null 2>&1
 check "SOURCE_DATE_EPOCH sets the mtime" "$(tar -tvzf "$tmp/out2/pcb_linux_amd64.tar.gz" | awk '$NF=="pcb"{print $4}')" "1970-01-02"
 
+mkapp() { # DIR: a stub pcb-ui.app, as make macapp lays it out
+  mkdir -p "$1/pcb-ui.app/Contents/MacOS" "$1/pcb-ui.app/Contents/Resources" "$1/pcb-ui.app/Contents/_CodeSignature"
+  printf '#!/bin/sh\necho pcb-ui\n' > "$1/pcb-ui.app/Contents/MacOS/pcb-ui"
+  echo plist > "$1/pcb-ui.app/Contents/Info.plist"
+  echo icns > "$1/pcb-ui.app/Contents/Resources/pcb-ui.icns"
+  echo seal > "$1/pcb-ui.app/Contents/_CodeSignature/CodeResources"
+  chmod 0600 "$1/pcb-ui.app/Contents/MacOS/pcb-ui"
+}
+mkapp "$bin"
 "$pkg" darwin arm64 "$bin" "$out" >/dev/null 2>&1; rc=$?
 check "darwin packages" "$rc" 0
-check "darwin contents" "$(tar -tzf "$out/pcb_darwin_arm64.tar.gz" | LC_ALL=C sort | tr '\n' ' ')" "LICENSE README.md pcb "
+check "darwin contents" "$(tar -tzf "$out/pcb_darwin_arm64.tar.gz" | LC_ALL=C sort | tr '\n' ' ')" \
+  "LICENSE README.md pcb pcb-ui.app/ pcb-ui.app/Contents/ pcb-ui.app/Contents/Info.plist pcb-ui.app/Contents/MacOS/ pcb-ui.app/Contents/MacOS/pcb-ui pcb-ui.app/Contents/Resources/ pcb-ui.app/Contents/Resources/pcb-ui.icns pcb-ui.app/Contents/_CodeSignature/ pcb-ui.app/Contents/_CodeSignature/CodeResources "
+check "darwin app modes" "$(tar -tvzf "$out/pcb_darwin_arm64.tar.gz" | awk '$NF ~ /(MacOS\/pcb-ui|Info.plist|MacOS\/)$/{print $1}' | tr '\n' ' ')" "-rw-r--r-- drwxr-xr-x -rwxr-xr-x "
 
 msg=$("$pkg" freebsd amd64 "$bin" "$out" 2>&1); rc=$?
 check "unknown OS refused" "$rc $(grep -c freebsd <<<"$msg")" "2 1"
@@ -90,9 +101,13 @@ check "relative BINDIR and OUTDIR" "$rc $(find "$tmp/rel/out" -type f -printf %f
 nb=$tmp/nobin; mkdir -p "$nb"; cp "$bin/pcb" "$nb/pcb"
 msg=$("$pkg" linux amd64 "$nb" "$tmp/out3" 2>&1); rc=$?
 check "linux without pcb-ui refused" "$rc $(grep -c pcb-ui <<<"$msg")" "2 1"
-"$pkg" darwin amd64 "$nb" "$tmp/out3" >/dev/null 2>&1; rc=$?
-check "darwin needs only pcb" "$rc" 0
-rm "$nb/pcb"
+msg=$("$pkg" darwin amd64 "$nb" "$tmp/out3" 2>&1); rc=$?
+check "darwin without pcb-ui.app refused" "$rc $(grep -c pcb-ui.app <<<"$msg")" "2 1"
+mkapp "$nb"; rm -r "$nb/pcb-ui.app/Contents/_CodeSignature"
+msg=$("$pkg" darwin amd64 "$nb" "$tmp/out3" 2>&1); rc=$?
+check "darwin with an unsigned app refused" "$rc $(grep -c CodeResources <<<"$msg")" "2 1"
+check "no darwin archive after a refusal" "$(find "$tmp/out3" -name '*darwin*' 2>/dev/null | wc -l)" 0
+mkapp "$nb"; rm "$nb/pcb"
 msg=$("$pkg" darwin amd64 "$nb" "$tmp/out3" 2>&1); rc=$?
 check "missing pcb refused" "$rc $(grep -c pcb <<<"$msg")" "2 1"
 msg=$("$pkg" linux amd64 "$bin" 2>&1); rc=$?

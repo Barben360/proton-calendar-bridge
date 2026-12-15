@@ -33,8 +33,8 @@ func (a *app) newService() *cobra.Command {
 		subs = append(subs, &cobra.Command{
 			Use: v.verb, Short: v.short, Args: NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				if a.GOOS == "windows" {
-					return Finish(cmd, nil, "", errNoService())
+				if err := a.noService(); err != nil {
+					return Finish(cmd, nil, "", err)
 				}
 				return a.serviceVerb(cmd, scope, v.verb, v.done)
 			},
@@ -43,8 +43,8 @@ func (a *app) newService() *cobra.Command {
 	status := &cobra.Command{
 		Use: "status", Short: "Show the state of the pcb service", Args: NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if a.GOOS == "windows" {
-				return Finish(cmd, nil, "", errNoService())
+			if err := a.noService(); err != nil {
+				return Finish(cmd, nil, "", err)
 			}
 			return a.serviceStatus(cmd, scope)
 		},
@@ -53,8 +53,8 @@ func (a *app) newService() *cobra.Command {
 	logs := &cobra.Command{
 		Use: "logs", Short: "Print the last 200 lines of the pcb service's journal", Args: NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if a.GOOS == "windows" {
-				return Finish(cmd, nil, "", errNoService())
+			if err := a.noService(); err != nil {
+				return Finish(cmd, nil, "", err)
 			}
 			return a.serviceLogs(cmd, scope, follow)
 		},
@@ -179,8 +179,8 @@ func (j *journalWriter) Write(p []byte) (int, error) {
 // or why there is none.
 func (a *app) serviceResult(ctx context.Context) doctor.Result {
 	const name = "service"
-	if a.GOOS == "windows" { // the name stays, so the JSON lists the same results
-		return doctor.Result{Name: name, Status: doctor.StatusSkip, Message: "no service on Windows: pcb-ui's Start at login runs it"}
+	if err := a.noService(); err != nil { // the name stays, so the JSON lists the same results
+		return doctor.Result{Name: name, Status: doctor.StatusSkip, Message: err.Error() + ": pcb-ui's Start at login runs it"}
 	}
 	h := a.Host
 	if !install.SystemdRunning(h) {
