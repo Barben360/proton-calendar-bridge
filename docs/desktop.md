@@ -148,7 +148,7 @@ Something wrong, or everything right? Say so in an issue: https://github.com/Bar
 
 | | On macOS |
 |---|---|
-| Menu bar | The tray icon is in the menu bar. Its menu has Quit. Closing the window leaves the bridge running; opening the app again shows the window. |
+| Menu bar | The tray icon is in the menu bar. Its menu has Quit. Closing the window leaves the bridge running, with its icon in the menu bar and in the Dock; opening the app again, or a click on the Dock icon, shows the window. |
 | Start at login | Settings, "Start at login" writes `~/Library/LaunchAgents/io.github.barben360.pcb-ui.plist`, which opens the app in the menu bar at each login. macOS may announce a new background item. Switching it off deletes the file. Moving the app breaks it: switch it off and on again from the new place. |
 | Files | The configuration is in `~/.config/pcb` and the state in `~/.local/state/pcb`, as on Linux. |
 | Sealing key | In the login keychain ([security](security.md#on-macos-the-keychain)). |

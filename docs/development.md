@@ -35,7 +35,7 @@ make macapp    # bin/pcb-ui.app: the bundle, its icon, an ad-hoc signature
 
 `make ui` builds the bare binary, which has no icon and no notifications of its own. Only files that call Apple's APIs are darwin-only; the LaunchAgent, the keychain's command lines and the installer's macOS part are tested on Linux too.
 
-CI's `macos` job builds and packages both, runs the installer, and `scripts/release/macapp-smoke.sh` opens the app in the runner's session, drawn by macOS's software renderer since the runner has no 3D acceleration (its screenshots are the run's `macapp-screenshots` artifact); `macos-test` runs the Go tests. A Unix socket's path has 103 bytes at most on macOS and the default `TMPDIR` is long: run the tests with a short one (`TMPDIR=/private/tmp/t make test`). The tests never touch your login keychain (`PCB_KEYCHAIN` names another); the two that use your session, the default keychain and launchd, run only with `PCB_TEST_SESSION=1`, as in CI.
+CI's `macos` job builds and packages both, runs the installer, and `scripts/release/macapp-smoke.sh` opens the app in the runner's session, drawn by macOS's software renderer since the runner has no 3D acceleration (its screenshots are the run's `macapp-screenshots` artifact), and it ends with `make rehearse`; `macos-test` runs the Go tests. A Unix socket's path has 103 bytes at most on macOS and the default `TMPDIR` is long: run the tests with a short one (`TMPDIR=/private/tmp/t make test`). The tests never touch your login keychain (`PCB_KEYCHAIN` names another); the two that use your session, the default keychain and launchd, run only with `PCB_TEST_SESSION=1`, as in CI.
 
 On a pull request the `macos` job runs on Apple silicon; on main it runs on Intel too.
 

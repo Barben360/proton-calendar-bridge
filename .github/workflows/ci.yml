@@ -225,7 +225,7 @@ jobs:
       matrix:
         runner: ${{ fromJSON(github.event_name == 'push' && '["macos-latest","macos-26-intel"]' || '["macos-latest"]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -277,6 +277,12 @@ jobs:
       - name: pcb-ui.app in a real session
         # The runner has no 3D acceleration: SOFTGL draws in software.
         run: SOFTGL=1 SHOTS=$RUNNER_TEMP/shots scripts/release/macapp-smoke.sh bin/pcb-ui.app bin/pcb v0.0.0-ci
+      - name: The bridge end to end, against the fake Proton
+        # A login with its 2FA code, the sync, CalDAV and MCP, on this Mac.
+        run: |
+          brew install coreutils # base32
+          mkdir -p /private/tmp/t
+          PATH=$(brew --prefix coreutils)/libexec/gnubin:$PATH TMPDIR=/private/tmp/t make rehearse
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

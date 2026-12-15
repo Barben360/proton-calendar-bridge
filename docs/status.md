@@ -103,7 +103,7 @@ What is built, how each part was tested, and which checks against a real Proton 
 | | |
 |---|---|
 | Built | `pcb-ui.app` (menu bar icon, window, notifications, "Start at login") and `pcb`, for Apple silicon and Intel, macOS 13 or later; the sealing key in the login keychain; both in each release's macOS archives, installed by `install.sh` ([desktop](desktop.md#on-macos)) |
-| Tested | on GitHub's Mac runners: the whole test suite, the keychain, the installer, and the app itself opened, reopened, quit and started by launchd in a real session |
+| Tested | on GitHub's Mac runners: the whole test suite, the keychain, the installer, the app itself opened, reopened, quit and started by launchd in a real session, and the whole bridge (login with a 2FA code, sync, CalDAV, agents) against the fake Proton |
 | Live | not yet: no Proton account, no Thunderbird and no real login and logout on a Mac. Testers are welcome |
 | Not there | an Apple signature (a browser download needs a command to open, [install](install.md#macos-and-windows)); Apple Calendar (https://github.com/Barben360/proton-calendar-bridge/issues/127) |
 | Design | [the decision](../spec/decisions/0026-macos-port.md) |

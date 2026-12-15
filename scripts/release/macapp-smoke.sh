@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs pcb-ui.app on a Mac as a person would: its bundle and signature, then
-# in the logged-in session a start, the window, a close to the menu bar, a
-# reopen, a quit, and a start by launchd from the LaunchAgent. The pcb beside
+# in the logged-in session a start, the window, a second open, a quit, and a
+# start by launchd with its window hidden, then shown. The pcb beside
 # it asks the running app for its status. Bash 3.2, no GNU-only tool. Its own
 # directories, under a temp directory; no account, no login. SHOTS, when set,
 # gets screenshots. Prints PASS last.
