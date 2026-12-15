@@ -1,4 +1,4 @@
-//go:build (linux || windows) && cgo
+//go:build (linux || windows || darwin) && cgo
 
 // Command pcb-ui is the desktop app of pcb: the bridge runs inside it, with a
 // window and a tray icon.
@@ -191,6 +191,7 @@ func runApp(opts options, reports *ui.Reports) int {
 	} else {
 		defer stopWatch()
 	}
+	watchApp(func() { show("") }, quit)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
@@ -334,14 +335,14 @@ const updateEvery = time.Hour
 
 // newUpdates is pcb-ui's update check: GitHub against this build's version,
 // update.json in the state directory, Later and the notified version in
-// Fyne's preferences, the install line on Linux only (the release page is
-// the hint on Windows).
+// Fyne's preferences, the install line on Linux and macOS only (the release
+// page is the hint on Windows).
 func newUpdates(a fyne.App, state string) *ui.Updates {
 	u := &ui.Updates{
 		Checker: update.Checker{Installed: buildinfo.Version},
 		Path:    update.StorePath(state), Env: os.Getenv, Prefs: a.Preferences(), Now: time.Now,
 	}
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS != "windows" {
 		if exe, err := executable(); err == nil {
 			home, _ := os.UserHomeDir()
 			u.Hint = update.Hint(update.Install{GOOS: runtime.GOOS, Exe: exe, Home: home, Env: os.Getenv})

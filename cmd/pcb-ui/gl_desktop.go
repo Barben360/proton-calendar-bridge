@@ -1,4 +1,4 @@
-//go:build windows && cgo
+//go:build (windows || darwin) && cgo
 
 package main
 
@@ -11,8 +11,10 @@ import (
 // openGL creates and destroys a hidden 1×1 window asking for the OpenGL 2.0
 // context Fyne draws with: glfw.Init alone succeeds on Windows' own OpenGL
 // 1.1, where Fyne would then fail. It must run on the main thread, before
-// Fyne starts.
+// Fyne starts. Started from an app bundle on macOS, GLFW would move the
+// process to the bundle's Resources directory: the hint keeps it where it is.
 func openGL() error {
+	glfw.InitHint(glfw.CocoaChdirResources, glfw.False)
 	if err := glfw.Init(); err != nil {
 		return err
 	}

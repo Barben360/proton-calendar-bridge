@@ -1,4 +1,4 @@
-//go:build (linux || windows) && cgo
+//go:build (linux || windows || darwin) && cgo
 
 package main
 
@@ -220,21 +220,19 @@ func TestExecutableIsAbsoluteAndResolved(t *testing.T) {
 
 // Without OpenGL 2.0 (a VM without 3D acceleration, a remote desktop
 // session: Windows' own OpenGL is 1.1) Fyne cannot draw: exit 10, a message
-// naming OpenGL 2.0 with the driver's own words, and the workaround.
+// naming OpenGL 2.0 with the driver's own words, and this system's way out.
 func TestCheckGL(t *testing.T) {
-	err := checkGL(func() error { return errors.New("WGL: The driver does not appear to support OpenGL") })
+	err := checkGL(func() error { return errors.New("WGL: The driver does not appear to support OpenGL") }, "the way out")
 	if exitcode.From(err) != exitcode.MustAct {
 		t.Errorf("exit %d, want %d", exitcode.From(err), exitcode.MustAct)
 	}
 	if err == nil || !strings.Contains(err.Error(), "OpenGL 2.0") || !strings.Contains(err.Error(), "WGL: The driver") {
 		t.Errorf("err = %v, want OpenGL 2.0 and the driver's message", err)
 	}
-	for _, want := range []string{"opengl32.dll", "docs/troubleshooting.md", `"pcb-ui needs OpenGL 2.0"`} {
-		if h := exitcode.HintOf(err); !strings.Contains(h, want) {
-			t.Errorf("hint %q lacks %q", h, want)
-		}
+	if h := exitcode.HintOf(err); h != "the way out" {
+		t.Errorf("hint %q, want this system's", h)
 	}
-	if err := checkGL(func() error { return nil }); err != nil {
+	if err := checkGL(func() error { return nil }, "the way out"); err != nil {
 		t.Errorf("a usable OpenGL: %v", err)
 	}
 }

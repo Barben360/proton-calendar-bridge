@@ -1,7 +1,7 @@
-//go:build (!linux && !windows) || !cgo
+//go:build (!linux && !windows && !darwin) || !cgo
 
-// Command pcb-ui is the desktop app of pcb. Only the Linux and Windows
-// builds with cgo exist for now.
+// Command pcb-ui is the desktop app of pcb. Only the Linux, Windows
+// and macOS builds with cgo exist.
 package main
 
 import (

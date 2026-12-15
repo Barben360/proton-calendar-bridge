@@ -22,3 +22,7 @@ func Autostart(exe string) bool {
 	data, ok, err := runKey().Get()
 	return ok && err == nil && runkey.PointsTo(data, exe)
 }
+
+// notificationText is toastText: Fyne's Windows toast would show a line
+// break as \n and run what ends its PowerShell string.
+func notificationText(s string) string { return toastText(s) }

@@ -28,3 +28,7 @@ func openPath(openURL func(*url.URL) error) func(string) error {
 }
 
 func fileURL(path string) *url.URL { return &url.URL{Scheme: "file", Path: path} }
+
+// watchApp does nothing: a desktop starts a second pcb-ui, which asks the
+// first to show its window, and ends a session with SIGTERM.
+func watchApp(_, _ func()) {}

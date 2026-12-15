@@ -4,6 +4,7 @@ package main
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -44,6 +45,16 @@ func TestOpenPathHandsShellExecuteThePath(t *testing.T) {
 	for i := range paths {
 		if got[i] != paths[i] {
 			t.Errorf("ShellExecute got %q, want %q", got[i], paths[i])
+		}
+	}
+}
+
+// The way out of a Windows without OpenGL 2.0: Mesa's DLL, and the page that
+// says how.
+func TestGLHintNamesTheWorkaround(t *testing.T) {
+	for _, want := range []string{"opengl32.dll", "docs/troubleshooting.md", `"pcb-ui needs OpenGL 2.0"`} {
+		if !strings.Contains(glHint, want) {
+			t.Errorf("glHint %q lacks %q", glHint, want)
 		}
 	}
 }

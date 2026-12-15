@@ -1,4 +1,4 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
 package desktop
 
@@ -11,3 +11,5 @@ func SetAutostart(bool, string) error {
 
 // Autostart is always false here.
 func Autostart(string) bool { return false }
+
+func notificationText(s string) string { return s }
