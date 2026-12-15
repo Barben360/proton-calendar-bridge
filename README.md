@@ -15,13 +15,6 @@
 
 Your [Proton Calendar](https://proton.me/calendar) in your calendar apps and your AI agents. The calendar counterpart of Proton Mail Bridge.
 
-- **What**: `pcb`, one Go binary that logs into Proton, decrypts your calendars on your machine and serves them over **CalDAV** (read and write) and **MCP** (for AI agents). `pcb-ui` is the same bridge as a desktop app for Linux, Windows and macOS.
-- **Why**: Proton Calendar is end-to-end encrypted with no public API, so standard calendar apps and agents cannot reach it. pcb does the decryption locally and speaks the standard protocols.
-- **Where it runs**:
-  - **Desktop**, Linux, Windows 10 and 11, or macOS 13 and later: `pcb-ui`, with a tray icon (in the menu bar on a Mac).
-  - **Headless**, Linux only: a systemd service or a container.
-  - **macOS is new and needs testers**: built and tested on Apple's system in CI, not yet used by a person on a real Mac ([try it](docs/desktop.md#on-macos)).
-
 ## Install
 
 **Linux and macOS** (no sudo):
@@ -35,6 +28,15 @@ curl -fsSL https://github.com/Barben360/proton-calendar-bridge/releases/latest/d
 Then open `pcb-ui`, press "Add account", and copy the connection it shows into [your calendar app](#connect-a-calendar-app). On a server, run `pcb install` and `pcb login` instead, or use the container ([how to run it](#choose-how-to-run-it)).
 
 The install line puts `pcb` and `pcb-ui` in `~/.local/bin` with a desktop entry; on macOS the app goes in `~/Applications`. Flags, checks, the Windows zip and upgrades: [docs/install.md](docs/install.md).
+
+## What it is
+
+- **What**: `pcb`, one Go binary that logs into Proton, decrypts your calendars on your machine and serves them over **CalDAV** (read and write) and **MCP** (for AI agents). `pcb-ui` is the same bridge as a desktop app for Linux, Windows and macOS.
+- **Why**: Proton Calendar is end-to-end encrypted with no public API, so standard calendar apps and agents cannot reach it. pcb does the decryption locally and speaks the standard protocols.
+- **Where it runs**:
+  - **Desktop**, Linux, Windows 10 and 11, or macOS 13 and later: `pcb-ui`, with a tray icon (in the menu bar on a Mac).
+  - **Headless**, Linux only: a systemd service or a container.
+  - **macOS is new and needs testers**: built and tested on Apple's system in CI, not yet used by a person on a real Mac ([try it](docs/desktop.md#on-macos)).
 
 ## What it does for you
 
