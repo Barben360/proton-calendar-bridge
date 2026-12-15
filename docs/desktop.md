@@ -34,7 +34,7 @@ The window follows your desktop's light or dark theme.
 
 `pcb-ui` is the desktop face of the same bridge, in the spirit of Proton Mail Bridge. It is a separate binary that runs the daemon itself: no `pcb serve` is needed, and `pcb status`, `pcb client show` and Thunderbird work the same while it runs.
 
-It runs on Linux (X11 and Wayland with a StatusNotifierItem tray) and on Windows 10 and 11 ([On Windows](#on-windows)). `pcb` itself stays one static binary with no GUI dependency. Building it: [install](install.md#build-from-a-clone).
+It runs on Linux (X11 and Wayland with a StatusNotifierItem tray) on Windows 10 and 11 ([On Windows](#on-windows)) and on macOS 13 and later ([On macOS](#on-macos)). `pcb` itself stays one static binary with no GUI dependency. Building it: [install](install.md#build-from-a-clone).
 
 ## Start it
 
@@ -43,7 +43,7 @@ pcb-ui                       # the window and the tray icon
 pcb-ui --background          # tray only (waits up to 15 s for the tray, then opens the window if none answers)
 ```
 
-After `make install-ui` it is also in your applications menu. On Windows the installer puts a `pcb-ui` shortcut in the Start menu.
+After `make install-ui` it is also in your applications menu. On Windows the installer puts a `pcb-ui` shortcut in the Start menu. On macOS it is an app: open `pcb-ui` from `~/Applications` or Spotlight.
 
 ## What it shows
 
@@ -113,7 +113,7 @@ With `--background` (the autostart), `pcb-ui` first waits up to 15 seconds for t
 
 ## Start at login
 
-Settings, "Start at login" writes `~/.config/autostart/pcb-ui.desktop` (`$XDG_CONFIG_HOME/autostart`) with the absolute path and `--background`. Switching it off deletes that file. On Windows it writes a registry value instead, the one the installer's "Start at login" box writes too ([below](#on-windows)). The switch shows "on" only when the entry starts this executable: after the program moved (or a switch from the zip to the MSI) a stale entry shows "off", and switching it on rewrites it.
+Settings, "Start at login" writes `~/.config/autostart/pcb-ui.desktop` (`$XDG_CONFIG_HOME/autostart`) with the absolute path and `--background`. Switching it off deletes that file. On Windows it writes a registry value instead, the one the installer's "Start at login" box writes too ([below](#on-windows)), and on macOS a LaunchAgent ([below](#on-macos)). The switch shows "on" only when the entry starts this executable: after the program moved (or a switch from the zip to the MSI) a stale entry shows "off", and switching it on rewrites it.
 
 ## On Windows
 
@@ -130,6 +130,32 @@ Settings, "Start at login" writes `~/.config/autostart/pcb-ui.desktop` (`$XDG_CO
 | Open config.toml, logs | Open in the program Windows associates with them. `.toml` often has none: Windows then asks which app to open it with (Notepad will do). |
 | Display | `pcb-ui` needs OpenGL 2.0. A virtual machine without 3D acceleration or a remote desktop session may lack it: `pcb-ui` then says so and exits ([troubleshooting](troubleshooting.md#pcb-ui-needs-opengl-20)). |
 
+## On macOS
+
+`pcb-ui.app` runs the same bridge on macOS 13 or later. It is new: it is built and tested on Macs in CI, and nobody has used it day to day yet. Only Thunderbird is the calendar app to try with it for now.
+
+### Try it
+
+1. Install: `curl -fsSL https://github.com/Barben360/proton-calendar-bridge/releases/latest/download/install.sh | sh`. It puts the app in `~/Applications` and `pcb` in `~/.local/bin`.
+2. Open `pcb-ui` from `~/Applications` (or Spotlight). Its icon appears in the menu bar, and the window opens.
+3. Add your Proton account in the window.
+4. Connect Thunderbird with the URL and password the window shows ([Thunderbird](thunderbird.md)).
+5. Settings, "Start at login", then log out and in: the icon should be back in the menu bar.
+
+Something wrong, or everything right? Say so in an issue: https://github.com/Barben360/proton-calendar-bridge/issues. Give your macOS version, Apple silicon or Intel, what you did and what you saw, and the output of `pcb version` and `pcb doctor` (neither prints a password; read them before posting). The log is `~/.local/state/pcb/logs/pcb-ui.log`.
+
+### What differs
+
+| | On macOS |
+|---|---|
+| Menu bar | The tray icon is in the menu bar. Its menu has Quit. Closing the window leaves the bridge running; opening the app again shows the window. |
+| Start at login | Settings, "Start at login" writes `~/Library/LaunchAgents/io.github.barben360.pcb-ui.plist`, which opens the app in the menu bar at each login. macOS may announce a new background item. Switching it off deletes the file. Moving the app breaks it: switch it off and on again from the new place. |
+| Files | The configuration is in `~/.config/pcb` and the state in `~/.local/state/pcb`, as on Linux. |
+| Sealing key | In the login keychain ([security](security.md#on-macos-the-keychain)). |
+| Update available | "Copy update command" gives the install line, which replaces the app. Quit `pcb-ui` first, and open it again after. |
+| Notifications | macOS asks once whether `pcb-ui` may send them. |
+| Service | None: `pcb install` and `pcb service` refuse. `pcb serve` runs in a terminal. |
+
 ## Edit the configuration
 
 Settings, "Open config.toml" opens the file, made empty first when there is none (every setting then keeps its default); press "Restart bridge" afterwards. An error in the file stops the bridge:
@@ -142,11 +168,11 @@ Fix the file and press "Restart bridge" again.
 
 ## The keyring
 
-On a desktop session whose keyring (GNOME Keyring, KWallet) is unlocked, a new state keeps its sealing key in the keyring rather than in a key file. Check that the login keyring is unlocked (Seahorse, Passwords, Login) before the first start. A locked keyring makes the account wait with the alert `keyring-locked` until you unlock it. Details: [security](security.md#the-desktop-keyring-secret-service).
+On a desktop session whose keyring (GNOME Keyring, KWallet, or the login keychain on macOS) is unlocked, a new state keeps its sealing key in the keyring rather than in a key file. Check that the login keyring is unlocked (Seahorse, Passwords, Login) before the first start. A locked keyring makes the account wait with the alert `keyring-locked` until you unlock it. Details: [security](security.md#the-desktop-keyring-secret-service).
 
 ## Logs
 
-`<state>/logs/pcb-ui.log` (on Windows `%LOCALAPPDATA%\pcb\logs\pcb-ui.log`), rotated at 10 MiB to `pcb-ui.log.1` (one rotation).
+`<state>/logs/pcb-ui.log` (on Windows `%LOCALAPPDATA%\pcb\logs\pcb-ui.log`, on macOS `~/.local/state/pcb/logs/pcb-ui.log`), rotated at 10 MiB to `pcb-ui.log.1` (one rotation).
 
 The log level in Settings lasts until the bridge restarts; set `[log] level` in `config.toml` to keep it.
 
@@ -163,7 +189,7 @@ With no service installed, it logs out and deletes:
 
 - the config and state directories this shell resolves (only directories named `pcb`);
 - the state's `pcb sealing key` keyring item;
-- `~/.config/autostart/pcb-ui.desktop`.
+- `~/.config/autostart/pcb-ui.desktop` (on macOS the LaunchAgent).
 
 It refuses (exit 20, naming it) while `pcb-ui`, `pcb serve` or an agent session serves that state. The binary and desktop entry under `$(PREFIX)` stay; remove them by hand. On Windows (the installer's Settings, Apps entry, or the zip's folder): [install](install.md#remove-it-from-windows).
 

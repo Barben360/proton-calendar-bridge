@@ -15,12 +15,12 @@
 
 Your [Proton Calendar](https://proton.me/calendar) in your calendar apps and your AI agents. The calendar counterpart of Proton Mail Bridge.
 
-- **What**: `pcb`, one Go binary that logs into Proton, decrypts your calendars on your machine and serves them over **CalDAV** (read and write) and **MCP** (for AI agents). `pcb-ui` is the same bridge as a desktop app for Linux and Windows.
+- **What**: `pcb`, one Go binary that logs into Proton, decrypts your calendars on your machine and serves them over **CalDAV** (read and write) and **MCP** (for AI agents). `pcb-ui` is the same bridge as a desktop app for Linux, Windows and macOS.
 - **Why**: Proton Calendar is end-to-end encrypted with no public API, so standard calendar apps and agents cannot reach it. pcb does the decryption locally and speaks the standard protocols.
 - **Where it runs**:
-  - **Desktop**, Linux or Windows 10 and 11: `pcb-ui`, with a tray icon.
+  - **Desktop**, Linux, Windows 10 and 11, or macOS 13 and later: `pcb-ui`, with a tray icon (in the menu bar on a Mac).
   - **Headless**, Linux only: a systemd service or a container.
-  - **macOS**: the `pcb` command line only, untested.
+  - **macOS is new and needs testers**: built and tested on Apple's system in CI, not yet used by a person on a real Mac ([try it](docs/desktop.md#on-macos)).
 
 ## What it does for you
 
@@ -59,7 +59,7 @@ One process serves every account: the desktop app, the `pcb serve` daemon (syste
 
 | You want | Run | Guide |
 |---|---|---|
-| The bridge on your desktop (Linux, Windows 10 or 11), with a tray icon | `pcb-ui` | [desktop](docs/desktop.md) |
+| The bridge on your desktop (Linux, Windows 10 or 11, macOS), with a tray icon | `pcb-ui` | [desktop](docs/desktop.md) |
 | An always-on bridge on a server or a home lab | `pcb install` (systemd) | [service](docs/service.md) |
 | The same, in Docker | the container image | [container](docs/container.md) |
 | Only an AI agent on this machine, no daemon | `pcb mcp`, started by the agent | [agents](docs/agents.md) |
@@ -70,7 +70,7 @@ Install a release (Linux and macOS, amd64 and arm64; no sudo):
 curl -fsSL https://github.com/Barben360/proton-calendar-bridge/releases/latest/download/install.sh | sh
 ```
 
-It puts `pcb` and `pcb-ui` in `~/.local/bin`, plus the desktop entry on Linux. Flags, checks and macOS: [docs/install.md](docs/install.md). Or build from a clone with Go (version in [go.mod](go.mod)); the "On a Linux desktop" and "Headless" steps below do.
+It puts `pcb` and `pcb-ui` in `~/.local/bin`, plus the desktop entry on Linux; on macOS `pcb` goes there and the app in `~/Applications`. Flags, checks and macOS: [docs/install.md](docs/install.md). Or build from a clone with Go (version in [go.mod](go.mod)); the "On a Linux desktop" and "Headless" steps below do.
 
 On Windows, run the installer `pcb_windows_amd64.msi` (from v0.2.0) or unzip `pcb_windows_amd64.zip` from the [releases page](https://github.com/Barben360/proton-calendar-bridge/releases) and start `pcb-ui.exe`: no administrator rights either way ([Windows](docs/install.md#windows)).
 

@@ -5,8 +5,9 @@
 # it asks the running app for its status. Bash 3.2, no GNU-only tool. Its own
 # directories, under a temp directory; no account, no login. SHOTS, when set,
 # gets screenshots. Prints PASS last.
-# Usage: [SHOTS=DIR] scripts/release/macapp-smoke.sh APP PCB VERSION
-#   Needs a graphical session with OpenGL. It loads and unloads the agent
+# Usage: [SHOTS=DIR] [SOFTGL=1] scripts/release/macapp-smoke.sh APP PCB VERSION
+#   Needs a graphical session with OpenGL; SOFTGL=1 draws with macOS's software
+#   renderer, on a Mac without 3D acceleration (softgl.m). It loads and unloads the agent
 #   io.github.barben360.pcb-ui: not on a Mac where pcb-ui is in use.
 set -euo pipefail
 
@@ -14,6 +15,7 @@ die() { echo "macapp-smoke.sh: $*" >&2; exit 1; }
 ok() { echo "ok   $*"; }
 
 (($# == 3)) || die "usage: macapp-smoke.sh APP PCB VERSION"
+here=$(cd "$(dirname "$0")" && pwd)
 app=$(cd "$1" && pwd) pcb=$(cd "$(dirname "$2")" && pwd)/$(basename "$2") version=$3
 id=io.github.barben360.pcb-ui
 exe=$app/Contents/MacOS/pcb-ui
@@ -26,6 +28,7 @@ work=$(mktemp -d /tmp/pcbapp.XXXXXX)
 work=$(cd "$work" && pwd -P)
 export PCB_CONFIG_DIR=$work/config/pcb PCB_STATE_DIR=$work/state/pcb PCB_UPDATE_CHECK=off PCB_CRASH_REPORTS=never
 envs=(--env "PCB_CONFIG_DIR=$PCB_CONFIG_DIR" --env "PCB_STATE_DIR=$PCB_STATE_DIR" --env PCB_UPDATE_CHECK=off --env PCB_CRASH_REPORTS=never)
+preload=
 
 cleanup() {
   rc=$?
@@ -39,6 +42,12 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+
+if [[ -n ${SOFTGL:-} ]]; then
+  preload=$work/softgl.dylib
+  clang -dynamiclib -framework Cocoa -o "$preload" "$here/softgl.m" || die "softgl.m does not compile"
+  envs+=(--env "DYLD_INSERT_LIBRARIES=$preload")
+fi
 
 shot() { [[ -z ${SHOTS:-} ]] || { mkdir -p "$SHOTS"; screencapture -x "$SHOTS/$1.png" || true; }; }
 
@@ -101,7 +110,6 @@ ok "quit: agreed and ended"
 
 # --- started by launchd at login: menu bar only, then reopened
 agent=$work/$id.plist
-"$exe" --version >/dev/null
 cat >"$agent" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -110,7 +118,7 @@ cat >"$agent" <<P
 <key>ProgramArguments</key><array><string>$exe</string><string>--background</string></array>
 <key>EnvironmentVariables</key><dict>
 <key>PCB_CONFIG_DIR</key><string>$PCB_CONFIG_DIR</string><key>PCB_STATE_DIR</key><string>$PCB_STATE_DIR</string>
-<key>PCB_UPDATE_CHECK</key><string>off</string><key>PCB_CRASH_REPORTS</key><string>never</string></dict>
+<key>PCB_UPDATE_CHECK</key><string>off</string><key>PCB_CRASH_REPORTS</key><string>never</string>${preload:+<key>DYLD_INSERT_LIBRARIES</key><string>$preload</string>}</dict>
 <key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Aqua</string><key>ProcessType</key><string>Interactive</string>
 <key>StandardErrorPath</key><string>$work/agent.err</string>
 </dict></plist>

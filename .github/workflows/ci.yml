@@ -263,7 +263,8 @@ jobs:
       - name: install.sh tests on the macOS shell
         run: sh scripts/install_test.sh
       - name: pcb-ui.app in a real session
-        run: SHOTS=$RUNNER_TEMP/shots scripts/release/macapp-smoke.sh bin/pcb-ui.app bin/pcb v0.0.0-ci
+        # The runner has no 3D acceleration: SOFTGL draws in software.
+        run: SOFTGL=1 SHOTS=$RUNNER_TEMP/shots scripts/release/macapp-smoke.sh bin/pcb-ui.app bin/pcb v0.0.0-ci
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

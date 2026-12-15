@@ -63,7 +63,7 @@ Only `pcb login` offers it. `pcb-ui` and the login page an AI agent opens never 
 pcb seals your Proton session (and, with `--unattended-relogin`, your credentials) in `secrets.sealed`, and the CalDAV passwords in `clients.json`, with one key. That key is either:
 
 - a **key file**, by default in the config directory, beside the data; set `[secrets] key_file` to keep it on another mount ([container](container.md#the-key-file));
-- or an item in the **desktop keyring** ([below](#the-desktop-keyring-secret-service));
+- or an item in the **desktop keyring** ([below](#the-desktop-keyring-secret-service)), which on macOS is the login keychain ([below](#on-macos-the-keychain));
 - or, on Windows, a key **protected by DPAPI** for your Windows account ([below](#on-windows-dpapi)).
 
 The key file must be exactly 32 bytes, and readable by pcb's user only: pcb refuses a key file others can read (mode 0444 included; on Windows, an access list that lets another account in).
@@ -117,6 +117,15 @@ A login checks the keyring first and, when it is locked or not available, refuse
 - `pcb uninstall --delete-data` removes the item (a `remove keyring` step after the state directory). When the keyring is locked or not available it deletes the data anyway, and its output says how to delete the item by hand in Seahorse.
 - `pcb account remove` keeps it, since the key belongs to the state.
 
+## On macOS: the keychain
+
+On macOS the desktop keyring is your login keychain: a new state keeps its key there as the item `pcb sealing key`, whose account is the state directory. Everything in the section above holds, with these differences:
+
+- `[secrets] backend = "secret-service"` means the keychain. `auto` takes it when it is unlocked, as it is once you have logged in, else the key file.
+- pcb reads and writes the item through macOS's own `security` command. Any program running as you can do the same without a question from macOS, as with the Linux keyring: the keychain protects the key against other accounts and against a copy of the disk, not against your own programs.
+- pcb never makes macOS ask for the keychain's password: on a locked keychain it waits, with the alert `keyring-locked`.
+- To delete the item by hand, use Keychain Access.
+
 ## On Windows: DPAPI
 
 On Windows a new state keeps its sealing key in `secrets.key.dpapi` in the state directory (`%LOCALAPPDATA%\pcb`), encrypted by Windows for your account (DPAPI): only your Windows account, signed in, can decrypt it, and a copy of the file opens nowhere else.
@@ -143,7 +152,7 @@ On Windows a new state keeps its sealing key in `secrets.key.dpapi` in the state
 
 ### A state moved between systems
 
-A state created on Windows with DPAPI cannot be opened on Linux or macOS, and a state sealed by a Linux desktop keyring cannot be opened on Windows: pcb exits 10 and names the system the state was created on. Use it there, or move the state directory aside and run `pcb login` to start a new one. A key-file state moves with its key file.
+A state sealed by the macOS keychain or a Linux desktop keyring opens only where that keyring is: copied elsewhere, its key is missing. A state created on Windows with DPAPI cannot be opened on Linux or macOS, and a state sealed by a Linux desktop keyring cannot be opened on Windows: pcb exits 10 and names the system the state was created on. Use it there, or move the state directory aside and run `pcb login` to start a new one. A key-file state moves with its key file.
 
 ## CalDAV passwords
 
