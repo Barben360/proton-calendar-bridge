@@ -26,8 +26,8 @@ type Install struct {
 // Hint is how this install is updated, shown after the release page: in the
 // image, pulling it; on Linux and macOS, install.sh's line with the flags
 // that rebuild what is installed (--prefix off ~/.local, --no-ui without a
-// pcb-ui beside pcb, --no-desktop without its desktop entry; macOS gets pcb
-// only whatever the flags). Nothing on Windows, nor for a binary install.sh
+// pcb-ui beside pcb, or on macOS in ~/Applications, --no-desktop without its
+// desktop entry). Nothing on Windows, nor for a binary install.sh
 // did not put in a bin directory: the release page is the hint there.
 func Hint(in Install) string {
 	if in.Env != nil && in.Env("PCB_INSTALL") == "container" {
@@ -35,6 +35,10 @@ func Hint(in Install) string {
 	}
 	if in.GOOS != "linux" && in.GOOS != "darwin" {
 		return ""
+	}
+	app := path.Join(in.Home, "Applications", "pcb-ui.app")
+	if in.GOOS == "darwin" && in.Home != "" && in.Exe == path.Join(app, "Contents", "MacOS", "pcb-ui") {
+		return installLine
 	}
 	bin := path.Dir(in.Exe)
 	if in.Exe == "" || path.Base(bin) != "bin" {
@@ -49,13 +53,15 @@ func Hint(in Install) string {
 	if prefix != path.Join(in.Home, ".local") {
 		flags = append(flags, "--prefix", shellquote.POSIX(prefix))
 	}
-	if in.GOOS == "linux" {
-		switch {
-		case !exists(path.Join(bin, "pcb-ui")):
+	switch {
+	case in.GOOS == "darwin":
+		if !exists(app) {
 			flags = append(flags, "--no-ui")
-		case !exists(path.Join(prefix, "share", "applications", "pcb-ui.desktop")):
-			flags = append(flags, "--no-desktop")
 		}
+	case !exists(path.Join(bin, "pcb-ui")):
+		flags = append(flags, "--no-ui")
+	case !exists(path.Join(prefix, "share", "applications", "pcb-ui.desktop")):
+		flags = append(flags, "--no-desktop")
 	}
 	if len(flags) == 0 {
 		return installLine

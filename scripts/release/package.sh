@@ -9,8 +9,9 @@
 # dependency on an Info-ZIP zip, which a workstation may lack.
 # Usage: scripts/release/package.sh OS ARCH BINDIR OUTDIR
 #   OS linux|darwin|windows, ARCH amd64|arm64 (windows: amd64 only); linux
-#   needs BINDIR/pcb and BINDIR/pcb-ui, darwin BINDIR/pcb, windows
-#   BINDIR/pcb.exe and BINDIR/pcb-ui.exe. Exit 2 on a refusal.
+#   needs BINDIR/pcb and BINDIR/pcb-ui, darwin BINDIR/pcb and the signed
+#   bundle BINDIR/pcb-ui.app (make macapp), windows BINDIR/pcb.exe and
+#   BINDIR/pcb-ui.exe. Exit 2 on a refusal.
 set -euo pipefail
 
 die() { echo "package.sh: $*" >&2; exit 2; }
@@ -29,6 +30,17 @@ for b in "${bins[@]}"; do
   [[ -f $bindir/$b ]] || die "missing binary $bindir/$b"
 done
 
+app=$bindir/pcb-ui.app
+if [[ $os == darwin ]]; then
+  # Without its seal macOS refuses the app ("damaged"): never ship one.
+  for f in Contents/Info.plist Contents/MacOS/pcb-ui Contents/Resources/pcb-ui.icns Contents/_CodeSignature/CodeResources; do
+    [[ -f $app/$f ]] || die "missing $app/$f"
+  done
+  # What macOS's tar makes of extended attributes: they break the seal.
+  extra=$(find "$app" -name '._*' | head -1)
+  [[ -z $extra ]] || die "AppleDouble file $extra in the app: pack it without extended attributes"
+fi
+
 mkdir -p "$outdir"
 outdir=$(cd "$outdir" && pwd)
 bindir=$(cd "$bindir" && pwd)
@@ -40,6 +52,15 @@ install -m 0644 "$root/LICENSE" "$root/README.md" "$stage/"
 if [[ $os == linux ]]; then
   install -m 0644 "$root/packaging/pcb-ui.desktop" "$stage/pcb-ui.desktop"
   install -m 0644 "$root/internal/ui/desktop/icons/app.svg" "$stage/pcb-ui.svg"
+fi
+
+if [[ $os == darwin ]]; then
+  # Modes are set here: artifacts drop them, and the signature does not cover
+  # them.
+  cp -R "$bindir/pcb-ui.app" "$stage/pcb-ui.app"
+  find "$stage/pcb-ui.app" -type d -exec chmod 0755 {} +
+  find "$stage/pcb-ui.app" -type f -exec chmod 0644 {} +
+  chmod 0755 "$stage/pcb-ui.app/Contents/MacOS/pcb-ui"
 fi
 
 epoch=${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null)} || die "no SOURCE_DATE_EPOCH and no git history"

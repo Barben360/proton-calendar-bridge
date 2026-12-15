@@ -36,13 +36,15 @@ PREFIX  ?= $(HOME)/.local
 JOBS    ?= $(shell n=$$(nproc 2>/dev/null || echo 4); [ "$$n" -lt 4 ] && echo "$$n" || echo 4)
 export GOMAXPROCS := $(JOBS)
 
-.PHONY: build install ui winres msi install-ui test lint image container-smoke systemd-smoke live-preflight live-preflight-test release-test install-test vmtest-test shellcheck bugsink-check actionlint vulncheck pcb-fake rehearse screenshots
+.PHONY: build install ui macapp winres msi install-ui test lint image container-smoke systemd-smoke live-preflight live-preflight-test release-test install-test vmtest-test shellcheck bugsink-check actionlint vulncheck pcb-fake rehearse screenshots
 
 build:
 	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(OUT) ./cmd/pcb
 
+# (install -d then install: macOS's install has no -D.)
 install: build
-	install -D -m 0755 $(OUT) $(DESTDIR)$(PREFIX)/bin/pcb$(EXE)
+	install -d $(DESTDIR)$(PREFIX)/bin
+	install -m 0755 $(OUT) $(DESTDIR)$(PREFIX)/bin/pcb$(EXE)
 
 # pcb-ui, the desktop app (M7): cgo and the GL/X development headers
 # (libgl1-mesa-dev libwayland-dev libxkbcommon-dev xorg-dev on Debian), so it is not part of make build.
@@ -50,8 +52,26 @@ install: build
 # window) with its icon and version resource (make winres).
 UI_OUT ?= bin/pcb-ui$(EXE)
 
+# On macOS (Xcode's command line tools), MACOS_MIN is the oldest version the
+# binary starts on: Go 1.27's own floor.
+MACOS_MIN := 13.0
+
 ui: winres
-	CGO_ENABLED=1 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)$(if $(filter windows,$(GOOS)), -H=windowsgui)" -o $(UI_OUT) ./cmd/pcb-ui
+	$(if $(filter darwin,$(GOOS)),MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) )CGO_ENABLED=1 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)$(if $(filter windows,$(GOOS)), -H=windowsgui)" -o $(UI_OUT) ./cmd/pcb-ui
+
+# The macOS app, bin/pcb-ui.app, from pcb-ui: the bundle (cmd/pcb-ui/macapp),
+# then an ad-hoc signature (no Apple account), which seals the bundle: macOS
+# runs no unsigned arm64 code and calls a broken seal "damaged".
+APP_OUT ?= bin/pcb-ui.app
+
+macapp: ui
+ifeq ($(GOOS),darwin)
+	go run ./cmd/pcb-ui/macapp -bin $(UI_OUT) -version '$(VERSION)' -min $(MACOS_MIN) -o $(APP_OUT)
+	codesign --force --sign - $(APP_OUT)
+	codesign --verify --strict --verbose=2 $(APP_OUT)
+else
+	@echo "make macapp: macOS only (codesign, cgo)" >&2; exit 2
+endif
 
 # The Windows resource of pcb-ui.exe: the icon (internal/ui/desktop/icons/app.svg
 # rendered at 256 px by cmd/pcb-ui/winres) and the version, written by the
@@ -111,9 +131,10 @@ TEST_TIMEOUT ?= 20m
 # package's guard cannot reach the developer's desktop keyring, and the bus
 # tests start their own private bus (internal/dbustest), so no
 # dbus-run-session is needed (or wanted: it activates the system's
-# gnome-keyring-daemon on the caller's home).
+# gnome-keyring-daemon on the caller's home). On macOS PCB_KEYCHAIN keeps them
+# off the login keychain (the keychain test makes its own).
 test:
-	env -u DBUS_SESSION_BUS_ADDRESS go test -race -timeout $(TEST_TIMEOUT) $(PKGS)
+	env -u DBUS_SESSION_BUS_ADDRESS PCB_KEYCHAIN=/nonexistent/pcb-test.keychain-db go test -race -timeout $(TEST_TIMEOUT) $(PKGS)
 
 # Formatting, vet, then golangci-lint, as CI runs it. golangci-lint sizes
 # its workers by the machine's cores, not by GOMAXPROCS. The second pass lints
@@ -169,7 +190,7 @@ shellcheck:
 		-x -P SCRIPTDIR common.sh guard.sh run.sh preflight.sh guard_test.sh rehearse.sh
 	docker run --rm --network none -v "$(CURDIR):/m:ro" -w /m $(SHELLCHECK_IMAGE) -x \
 		scripts/install.sh scripts/install_test.sh \
-		scripts/release/check.sh scripts/release/check_test.sh scripts/release/macos-smoke.sh \
+		scripts/release/check.sh scripts/release/check_test.sh scripts/release/macos-smoke.sh scripts/release/macapp-smoke.sh \
 		scripts/release/package.sh scripts/release/package_test.sh scripts/release/licensertf_test.sh \
 		scripts/win/vmtest.sh scripts/win/vmtest_test.sh scripts/bugsink-check.sh
 

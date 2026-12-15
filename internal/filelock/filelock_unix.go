@@ -23,5 +23,10 @@ func TryLock(path string) (unlock func(), ok bool, err error) {
 		}
 		return nil, false, err
 	}
-	return func() { _ = f.Close() }, true, nil // closing releases the lock
+	return func() {
+		// Not the close alone: it releases the lock with the file's last copy,
+		// and a program this process is starting has one until its exec.
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, true, nil
 }

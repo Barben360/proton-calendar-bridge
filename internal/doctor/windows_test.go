@@ -27,7 +27,8 @@ func TestPlatform(t *testing.T) {
 		{"linux", "arm64", doctor.StatusOK, "linux/arm64"},
 		{"windows", "amd64", doctor.StatusOK, "windows/amd64"},
 		{"windows", "arm64", doctor.StatusWarn, "windows/arm64: runs, unsupported"},
-		{"darwin", "arm64", doctor.StatusWarn, "darwin/arm64: runs, unsupported"},
+		{"darwin", "arm64", doctor.StatusWarn, "darwin/arm64: runs, tested in CI only"},
+		{"darwin", "amd64", doctor.StatusWarn, "darwin/amd64: runs, tested in CI only"},
 		{"linux", "riscv64", doctor.StatusWarn, "linux/riscv64: runs, unsupported"},
 	} {
 		got := doctor.PlatformCheck{GOOS: tt.goos, GOARCH: tt.goarch}.Run(t.Context())

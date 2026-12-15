@@ -72,12 +72,12 @@ bit; the other members' events are read, not edited, and not verified);
 read-only for subscribed and holidays calendars and for view-only shares; login with password, password + TOTP, or two-password mode (a mailbox
 password after the 2FA code, never stored) [decided 0010, 0021]; a CLI for everything about the bridge itself (install, service,
 login, status, doctor, CalDAV client credentials, uninstall); several Proton
-accounts in one process (M6, decision 0014); a desktop app for Linux, `pcb-ui` (M7, decision 0015: tray, account window, add-account wizard, notifications); an MCP adapter for agents (M8, decision 0016: stdio and remote, grants per agent, login finished by the person, §12); a container image; Linux amd64 and arm64, and Windows amd64: both binaries, `pcb-ui` started at login and `pcb` through it or on the files (decision 0018, live check `spec/HUMAN-CHECKS.md` step 12), from a zip or a per-user MSI (decision 0020); invitations served as invitations and answered from a calendar app or an agent, one REPLY email per answer, behind a per-account switch off by default (decision 0025). Those are the supported platforms; macOS gets `pcb` only
-(release archives, untested).
+accounts in one process (M6, decision 0014); a desktop app for Linux, `pcb-ui` (M7, decision 0015: tray, account window, add-account wizard, notifications); an MCP adapter for agents (M8, decision 0016: stdio and remote, grants per agent, login finished by the person, §12); a container image; Linux amd64 and arm64, and Windows amd64: both binaries, `pcb-ui` started at login and `pcb` through it or on the files (decision 0018, live check `spec/HUMAN-CHECKS.md` step 12), from a zip or a per-user MSI (decision 0020); invitations served as invitations and answered from a calendar app or an agent, one REPLY email per answer, behind a per-account switch off by default (decision 0025). Those are the supported platforms; macOS 13 or later runs both binaries,
+tested in CI only (decision 0026).
 
 Not planned (not designed here): REST API, `.ics` feeds, event
 commands in the CLI (Thunderbird is the client), auto-update (pcb only tells that a newer stable release exists, decision 0019), managing shares (inviting, accepting, the member list), organising meetings with attendees (sending invitations, updates and cancellations, CalDAV scheduling: phase 3 of decision 0025), answering one occurrence,
-FIDO2, CardDAV, macOS/Windows service management, a GUI on macOS (`pcb-ui` runs on Linux and, since decision 0018, Windows). The desktop app
+FIDO2, CardDAV, macOS/Windows service management (`pcb-ui` runs on Linux, Windows (decision 0018) and macOS (decision 0026)). The desktop app
 `pcb-ui` is built (M7; "GUIs not planned" before M6, "planned" before M7), designed in
 `spec/designs/2026-11-12-multi-account-and-ui-design.md`. MCP is built (M8; "not planned"
 before it), designed in `spec/designs/2026-11-13-mcp-design.md`; out of it stay OAuth (claude.ai and
@@ -950,6 +950,8 @@ under a strong login password (untested), helps against offline theft. [verified
   not in `layout.json`, whose M7 reader refuses an unknown field), and `pcb doctor`'s `sealer:` line says `keyfile (chosen at creation: <reason>)`
   [verified: `TestAutoSealerChoiceIsLoggedAndRecorded`, `TestSealerChoiceRoundTrip`, `TestSealerCheckSaysWhyAutoChoseTheKeyFile`, `TestDoctorReportsAKeyFileStateAsKeyFile`].
   Moving a keyring-sealed state to a host without that keyring leaves `secrets.sealed` unopenable (the messages name the keyring); no command re-seals from one sealer to the other.
+- **On macOS the keyring is the login keychain** (decision 0026; `seal.Keychain`): a generic password, service `pcb sealing key`, account the state directory, the key in hexadecimal, through `/usr/bin/security` (the key on its standard input) after the keychain's state was asked without a prompt.
+  A locked keychain, or a tool that does not answer within 10 s, is `ErrLocked` (waited for), any other failure `ErrNoService`, named as the keychain's. The probe has 10 s there, not 2 [verified: `TestKeychainForReal` on a macOS runner, `TestKeychainLockedNeverRunsSecurity`, `TestKeychainSetHandsTheKeyOverStdin`, `TestChooseSealerOnMacOS`].
 - **`sealer.lock`.** The keyring's `CreateItem` replaces an item with the same attributes, so two processes creating the key at once could overwrite a key the first had already sealed with, losing its data.
   The first seal therefore runs under an exclusive lock on `<state>/sealer.lock` (30 s wait; a no-op on a system with neither the Unix nor the Windows lock, where the first-seal race remains; there is no keyring sealer on Windows), re-reads the stored item after writing and uses what stands
   [verified: `TestSecretServiceFirstSealsAgreeOnOneKey`: without the lock it failed 5 runs in 5].
@@ -1948,8 +1950,8 @@ Initial-version audit behaviour (`spec/audits/2026-11-12-initial-version.md`; `i
   `pcb client rotate NAME` (not shown when the key file cannot be read or is missing beside `secrets.sealed`: the key file and secrets checks report that)
   [verified: `TestDoctorExitCode`, `TestDoctorNeedsLoginWhileTheDaemonWaitsIsAWarning`, `TestDoctorTransientDaemonErrorIsExit20`, `TestDoctorRefusedControlSocketIsExit10`,
   `TestSealedClientsCheckWarnsPerClientTheKeyNoLongerOpens`, `TestDoctorWarnsAboutPasswordsTheKeyNoLongerOpens`].
-- Platforms: **Linux amd64 and arm64 are supported** (§3). macOS (amd64, arm64) gets `pcb` only, in the release archives and untested (decision 0017) [verified: `GOOS=darwin go build ./cmd/pcb`].
-  macOS has the Unix lock and socket code but no service management: `install` and `service` need systemd (exit 20, `systemd is not running here`), and the control socket path limit is 103 bytes there [source: §7.1; not run on macOS].
+- Platforms: **Linux amd64 and arm64 are supported** (§3). **macOS 13 or later (amd64, arm64) runs both binaries, tested in CI only** (decision 0026; not run by a person: `spec/HUMAN-CHECKS.md` step 17): `pcb doctor`'s `platform` line warns `runs, tested in CI only`.
+  It has the Unix lock and socket code, the peer checked through `LOCAL_PEERCRED`, and no service management: `install` and `service` exit 20, `no service on macOS`. "Start at login" is the LaunchAgent `~/Library/LaunchAgents/io.github.barben360.pcb-ui.plist`. The control socket path limit is 103 bytes there.
   **Windows (10 1809 or later, 11; amd64) is supported, both binaries** (decision 0018, `spec/designs/2026-11-14-windows-port-design.md`) [verified: live 2026-11-15, `spec/HUMAN-CHECKS.md` step 12, `spec/experiments/W1-windows-live.md`]: `pcb doctor`'s `platform` line is ok, `windows/amd64` (a warning until that check passed);
   any other system or architecture is `GOOS/GOARCH: runs, unsupported`. What differs from Linux:
   - Directories: config `%APPDATA%\pcb`, state `%LOCALAPPDATA%\pcb` (`PCB_CONFIG_DIR`/`PCB_STATE_DIR` override them; `XDG_*` and `HOME` are not read); neither set: `cannot locate the user directories: set PCB_CONFIG_DIR or APPDATA to an absolute path` (and the state's twin)
@@ -2214,7 +2216,7 @@ Windows behaviour of `pcb-ui` (decision 0018; `cmd/pcb-ui`, `internal/wingui`, `
 
 Releases (decision 0017, `spec/designs/2026-11-14-release-process-design.md`): the repository is public. A protected tag `vX.Y.Z`
 runs `.github/workflows/release.yml`, which refuses a tag off main, a tag whose `ci` run did not succeed and a tag already released,
-builds the archives `pcb_<os>_<arch>.tar.gz` (Linux and macOS, amd64 and arm64; `pcb-ui` on Linux only) and, since decision 0018, `pcb_windows_amd64.zip`
+builds the archives `pcb_<os>_<arch>.tar.gz` (Linux and macOS, amd64 and arm64; with `pcb-ui`, on macOS as `pcb-ui.app`, built on a runner of each architecture) and, since decision 0018, `pcb_windows_amd64.zip`
 (`pcb.exe`, `pcb-ui.exe` built on a Windows runner, `LICENSE`, `README.md`; byte-identical for the same zlib, `scripts/release/mkzip.py`; a Windows job runs both from the zip before publishing), pushes the image and
 publishes the Release with `checksums.txt` and `install.sh`. The files and the image carry GitHub artifact attestations
 (`gh attestation verify`), which replace the minisign [call] this section made earlier. `install.sh` downloads an archive, checks its

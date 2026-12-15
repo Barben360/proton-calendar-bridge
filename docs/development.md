@@ -25,6 +25,20 @@ bin/pcb version
 
 Tests must bite: each fails when the behaviour it guards breaks. Write the failing test first.
 
+### macOS
+
+`pcb` cross-compiles (`GOOS=darwin CGO_ENABLED=0 go vet ./cmd/pcb ./internal/cli`); `pcb-ui` needs cgo and Apple's frameworks, so it builds on a Mac only, with the Xcode command line tools:
+
+```sh
+make macapp    # bin/pcb-ui.app: the bundle, its icon, an ad-hoc signature
+```
+
+`make ui` builds the bare binary, which has no icon and no notifications of its own. Only files that call Apple's APIs are darwin-only; the LaunchAgent, the keychain's command lines and the installer's macOS part are tested on Linux too.
+
+CI's `macos` job builds and packages both, runs the installer, and `scripts/release/macapp-smoke.sh` opens the app in the runner's session, drawn by macOS's software renderer since the runner has no 3D acceleration (its screenshots are the run's `macapp-screenshots` artifact), and it ends with `make rehearse`; `macos-test` runs the Go tests. A Unix socket's path has 103 bytes at most on macOS and the default `TMPDIR` is long: run the tests with a short one (`TMPDIR=/private/tmp/t make test`). The tests never touch your login keychain (`PCB_KEYCHAIN` names another); the two that use your session, the default keychain and launchd, run only with `PCB_TEST_SESSION=1`, as in CI.
+
+These jobs run on Apple silicon. On main only, `macos-intel` also builds the app and opens it on Intel.
+
 ### Windows
 
 The Windows code compiles on Linux: `GOOS=windows go vet ./...` type-checks it and `make lint` lints it in a second `GOOS=windows` pass (CI's `check` job runs both); only `cmd/pcb-ui`'s cgo Windows files (`gl_windows.go`, `platform_windows.go`, `platform_windows_test.go`) are linted by neither pass, and `make build GOOS=windows` cross-compiles `bin/pcb.exe`. Only the files that call Windows carry the `windows` build tag; the logic around them stays untagged, so the Linux tests cover it too. `pcb-ui.exe` needs cgo, so it is built on Windows itself, in an MSYS2 UCRT64 shell with `make`, `gcc` (mingw-w64) and Go:

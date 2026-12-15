@@ -8,8 +8,8 @@ What is built, how each part was tested, and which checks against a real Proton 
 
 - **Core** (Go): accounts and login (as unattended as Proton allows), a sync engine on Proton's change feed, an encrypted local cache, an access policy, and an iCalendar-native event model (JSCalendar is deferred; [why](../spec/decisions/0012-icalendar-native-model.md)).
 - **Adapters:** CalDAV (Thunderbird first; read and write), MCP for AI agents (`pcb mcp` over stdio, or `/mcp` with a bearer token; [the decision](../spec/decisions/0016-mcp-adapter.md)) and a CLI. A REST adapter is out of scope ([why](../spec/decisions/0007-scope-caldav-only.md)).
-- **Runs** headless (systemd, Docker), one process for any number of Proton accounts. On a Linux or Windows desktop the same daemon runs inside `pcb-ui`, a tray icon and a window.
-- **Platforms:** Linux amd64 and arm64 are supported; macOS gets `pcb` only and is untested; Windows 10 and 11 (amd64) are supported, `pcb-ui` and `pcb`: built and tested in CI on Windows and checked live on a Windows 11 desktop from the zip; an installer, also checked live there, ships in each release since v0.2.0 ([install](install.md#macos-and-windows)).
+- **Runs** headless (systemd, Docker), one process for any number of Proton accounts. On a Linux, Windows or macOS desktop the same daemon runs inside `pcb-ui`, a tray icon and a window.
+- **Platforms:** Linux amd64 and arm64 are supported; macOS 13 and later (Apple silicon and Intel) runs `pcb-ui` and `pcb`, tested in CI only, not yet by a person on a Mac; Windows 10 and 11 (amd64) are supported, `pcb-ui` and `pcb`: built and tested in CI on Windows and checked live on a Windows 11 desktop from the zip; an installer, also checked live there, ships in each release since v0.2.0 ([install](install.md#macos-and-windows)).
 
 ## How things are checked
 
@@ -97,6 +97,16 @@ What is built, how each part was tested, and which checks against a real Proton 
 | Tested | on a Windows runner in CI and on a Windows 11 virtual machine as a standard user, against the fake Proton; a release runs both binaries from the zip before publishing |
 | Live | the whole bridge on a Windows 11 virtual machine as a standard user, against the test account, on 2026-11-15: the zip, `pcb-ui` with its tray and notifications, an account added through it, CalDAV, `pcb status` through it, "Start at login" across a real restart, a second Windows user kept out of the files and of the bridge, `pcb uninstall --delete-data`. Thunderbird for Windows itself was not checked (skipped by the author; CalDAV was checked with `curl`); the author confirmed the uninstall ended the Proton session. |
 | Design | [the decision](../spec/decisions/0018-windows-port.md) |
+
+### macOS
+
+| | |
+|---|---|
+| Built | `pcb-ui.app` (menu bar icon, window, notifications, "Start at login") and `pcb`, for Apple silicon and Intel, macOS 13 or later; the sealing key in the login keychain; both in each release's macOS archives, installed by `install.sh` ([desktop](desktop.md#on-macos)) |
+| Tested | on GitHub's Mac runners: the whole test suite, the keychain, the installer, the app itself opened, reopened, quit and started by launchd in a real session, and the whole bridge (login with a 2FA code, sync, CalDAV, agents) against the fake Proton |
+| Live | not yet: no Proton account, no Thunderbird and no real login and logout on a Mac. Testers are welcome |
+| Not there | an Apple signature (a browser download needs a command to open, [install](install.md#macos-and-windows)); Apple Calendar (https://github.com/Barben360/proton-calendar-bridge/issues/127) |
+| Design | [the decision](../spec/decisions/0026-macos-port.md) |
 
 ### The Windows installer
 

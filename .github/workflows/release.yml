@@ -293,6 +293,57 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # pcb-ui.app for macOS needs cgo, Cocoa and codesign: built natively per
+  # architecture, signed ad hoc (make macapp). A tar keeps the bundle whole.
+  ui-macos:
+    needs: checks
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: amd64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Xcode moves with the runner image: what built the release is logged.
+      - name: Record the compiler
+        run: clang --version | head -1; xcrun --show-sdk-version
+      - name: Build pcb-ui.app
+        env:
+          REPORT_DSN: ${{ secrets.PCB_REPORT_DSN }}
+        run: make macapp VERSION="$GITHUB_REF_NAME"
+      - name: The app is this architecture's and prints the tag
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          exe=bin/pcb-ui.app/Contents/MacOS/pcb-ui
+          got=$(lipo -archs "$exe") want=${ARCH/amd64/x86_64}
+          [ "$got" = "$want" ] || { echo "::error::pcb-ui is $got, want $want"; exit 1; }
+          got=$("$exe" --version)
+          echo "$got"
+          [[ $got == "pcb-ui $GITHUB_REF_NAME "* ]] || { echo "::error::pcb-ui --version does not print $GITHUB_REF_NAME"; exit 1; }
+          # No ._ files for the extended attributes: they would be in the
+          # bundle where GNU tar unpacks it, and break its signature.
+          COPYFILE_DISABLE=1 tar --no-xattrs -C bin -cf pcb-ui.app.tar pcb-ui.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pcb-ui-darwin-${{ matrix.arch }}
+          path: pcb-ui.app.tar
+          if-no-files-found: error
+          overwrite: true
+
   # pcb-ui for Windows needs cgo: built natively with MinGW-w64 (UCRT64,
   # the toolchain the Windows tests use), make ui adds -H=windowsgui and the
   # go-winres resources (icon, manifest, version).
@@ -399,7 +450,7 @@ jobs:
           retention-days: 1
 
   package:
-    needs: [pcb, pcb-arm64, ui, ui-windows, msi]
+    needs: [pcb, pcb-arm64, ui, ui-macos, ui-windows, msi]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -448,6 +499,10 @@ jobs:
               install -m 0755 "$RUNNER_TEMP/artifacts/pcb-ui-$t/pcb-ui" "$stage/pcb-ui"
               bins+=(pcb-ui)
               file -b "$stage/pcb" | grep -q 'statically linked' || { echo "::error::pcb for $t is not static"; exit 1; }
+            fi
+            if [ "$os" = darwin ]; then
+              tar -xf "$RUNNER_TEMP/artifacts/pcb-ui-$t/pcb-ui.app.tar" -C "$stage"
+              bins+=(pcb-ui.app/Contents/MacOS/pcb-ui)
             fi
             for b in "${bins[@]}"; do
               kind=$(file -b "$stage/$b")

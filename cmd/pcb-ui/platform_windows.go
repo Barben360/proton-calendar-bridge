@@ -14,7 +14,10 @@ import (
 )
 
 // preflight checks for OpenGL 2.0 before any state is opened.
-func preflight() error { return checkGL(openGL) }
+func preflight() error { return checkGL(openGL, glHint) }
+
+// glHint is the way out of a Windows without OpenGL 2.0.
+const glHint = `see docs/troubleshooting.md, "pcb-ui needs OpenGL 2.0": Mesa's software opengl32.dll beside pcb-ui.exe works around it`
 
 // showPreflightError prints a failed preflight in the terminal that started
 // pcb-ui, or, started from Explorer or at login with no terminal, shows it
@@ -65,3 +68,7 @@ func openPath(func(*url.URL) error) func(string) error {
 // setWindowClass is X11's WM_CLASS: Windows has no such thing, the window's
 // icon and name come from the executable's resources.
 func setWindowClass() {}
+
+// watchApp does nothing: Windows starts a second pcb-ui, which asks the first
+// to show its window, and ends a session through watchSessionEnd.
+func watchApp(_, _ func()) {}

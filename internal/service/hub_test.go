@@ -1397,6 +1397,33 @@ func TestChooseSealerOnWindows(t *testing.T) {
 	}
 }
 
+// On macOS the keyring is the keychain: auto and secret-service seal with it,
+// and when it cannot be used the reason and the fix name it, not a Secret
+// Service no Mac has.
+func TestChooseSealerOnMacOS(t *testing.T) {
+	for _, backend := range []string{"auto", "secret-service"} {
+		if name, reason, err := service.ChooseSealerOn("darwin", backend, &fakeKeyring{}); name != service.SealerSecretService || reason != "" || err != nil {
+			t.Errorf("%s, unlocked: %q, %q, %v; want the keychain", backend, name, reason, err)
+		}
+	}
+	broken := brokenKeychain{&fakeKeyring{}}
+	name, reason, err := service.ChooseSealerOn("darwin", "auto", broken)
+	if name != service.SealerKeyFile || err != nil || reason != "the macOS keychain cannot be used: OSStatus -25307" {
+		t.Errorf("auto, no keychain: %q, %q, %v; want the key file and why", name, reason, err)
+	}
+	_, _, err = service.ChooseSealerOn("darwin", "secret-service", broken)
+	if exitcode.From(err) != exitcode.MustAct || !strings.Contains(exitcode.HintOf(err), "Keychain Access") {
+		t.Errorf("secret-service, no keychain: %v (hint %q); want a MustAct naming Keychain Access", err, exitcode.HintOf(err))
+	}
+}
+
+// brokenKeychain is a macOS keychain that does not answer.
+type brokenKeychain struct{ *fakeKeyring }
+
+func (brokenKeychain) Locked(context.Context) (bool, error) {
+	return false, &seal.KeychainError{Cause: "OSStatus -25307"}
+}
+
 // A state whose layout.json names another system's sealer (a dpapi state
 // copied off Windows, a secret-service one onto it) is a MustAct naming that
 // system, with the way out.

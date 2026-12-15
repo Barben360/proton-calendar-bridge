@@ -57,6 +57,14 @@ esac
 EOF
   printf '#!/bin/sh\n# %s\necho "pcb-ui %s"\n' "$3" "$2" >"$1/pcb-ui"
   chmod 0755 "$1/pcb" "$1/pcb-ui"
+  case $3 in darwin_*)
+    ac=$1/pcb-ui.app/Contents
+    mkdir -p "$ac/MacOS" "$ac/Resources" "$ac/_CodeSignature"
+    mv "$1/pcb-ui" "$ac/MacOS/pcb-ui"
+    for f in Info.plist Resources/pcb-ui.icns _CodeSignature/CodeResources; do echo "$2" >"$ac/$f"; done
+    echo "$2" >"$ac/Resources/only-$2"
+    ;;
+  esac
 }
 
 # mkarchive OS ARCH BINDIR OUTDIR: package.sh with GNU tar, else the same flat
@@ -67,6 +75,7 @@ mkarchive() {
   else
     s=$tmp/flat; rm -rf "$s"; mkdir -p "$s"
     cp "$3/pcb" "$root/LICENSE" "$root/README.md" "$s/"
+    if [ "$1" = darwin ]; then cp -R "$3/pcb-ui.app" "$s/"; fi
     if [ "$1" = linux ]; then
       cp "$3/pcb-ui" "$s/"; cp "$root/packaging/pcb-ui.desktop" "$s/"
       cp "$root/internal/ui/desktop/icons/app.svg" "$s/pcb-ui.svg"
@@ -206,9 +215,77 @@ test_darwin() {
   os=Darwin arch=arm64
   run --prefix "$p"
   want_rc 0
+  a=$c/home/Applications/pcb-ui.app
   same "$p/bin/pcb" "$tmp/bins/v0.2.0/darwin_arm64/pcb"
+  same "$a/Contents/MacOS/pcb-ui" "$tmp/bins/v0.2.0/darwin_arm64/pcb-ui.app/Contents/MacOS/pcb-ui"
+  mode "$a/Contents/MacOS/pcb-ui" -rwxr-xr-x
   absent "$p/bin/pcb-ui" "$p/share"
-  has "$c/out" "pcb-ui is Linux only for now"
+  has "$c/out" "Next: open pcb-ui from $a"
+  end_case
+}
+
+# An upgrade replaces the bundle whole and leaves nothing beside it.
+test_darwin_upgrade() {
+  new_case darwin_upgrade
+  os=Darwin arch=x86_64
+  run --prefix "$p" --version v0.1.0
+  want_rc 0
+  a=$c/home/Applications/pcb-ui.app
+  exists "$a/Contents/Resources/only-v0.1.0"
+  run --prefix "$p"
+  want_rc 0
+  exists "$a/Contents/Resources/only-v0.2.0"
+  absent "$a/Contents/Resources/only-v0.1.0"
+  [ "$(ls "$c/home/Applications")" = pcb-ui.app ] || fail "left beside the app: $(ls "$c/home/Applications")"
+  end_case
+}
+
+# Stopped between the two moves of an update: the old app is still there.
+test_darwin_interrupted() {
+  new_case darwin_interrupted
+  os=Darwin arch=x86_64
+  run --prefix "$p" --version v0.1.0
+  want_rc 0
+  a=$c/home/Applications/pcb-ui.app
+  mv=$(command -v mv)
+  tools "$c/tools" mv; run_path=$c/tools
+  cat >"$c/tools/mv" <<EOF
+#!/bin/sh
+case "\$*" in *pcb-ui.app.new.*) kill -TERM \$PPID; exit 1 ;; esac
+exec $mv "\$@"
+EOF
+  chmod +x "$c/tools/mv"
+  run --prefix "$p"
+  want_rc 1
+  exists "$a/Contents/Resources/only-v0.1.0"
+  [ "$(ls "$c/home/Applications")" = pcb-ui.app ] || fail "left beside the app: $(ls "$c/home/Applications")"
+  end_case
+}
+
+test_darwin_no_ui() {
+  new_case darwin_no_ui
+  os=Darwin arch=arm64
+  run --prefix "$p" --no-ui
+  want_rc 0
+  exists "$p/bin/pcb"
+  absent "$c/home/Applications"
+  line "$c/out" "Next: run pcb login, then pcb serve."
+  end_case
+}
+
+# A release from before the macOS pcb-ui still installs its pcb, and says so.
+test_darwin_old_release() {
+  new_case darwin_old_release
+  os=Darwin arch=arm64
+  d=$c/rel/download/v0.1.0
+  mkdir "$c/old" && cp "$tmp/bins/v0.1.0/darwin_arm64/pcb" "$root/LICENSE" "$root/README.md" "$c/old/"
+  (cd "$c/old" && tar -czf "$d/pcb_darwin_arm64.tar.gz" -- *)
+  (cd "$d" && for f in *.tar.gz; do printf '%s  %s\n' "$(sum256 "$f")" "$f"; done >checksums.txt)
+  run --prefix "$p" --version v0.1.0
+  want_rc 0
+  exists "$p/bin/pcb"
+  absent "$c/home/Applications"
+  has "$c/out" "this release has no pcb-ui for macOS"
   end_case
 }
 
@@ -575,6 +652,10 @@ test_default_prefix
 test_no_desktop
 test_no_ui
 test_darwin
+test_darwin_upgrade
+test_darwin_interrupted
+test_darwin_no_ui
+test_darwin_old_release
 test_arch_names
 test_bad_checksum_keeps_previous
 test_upgrade_replaces

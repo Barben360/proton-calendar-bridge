@@ -6,7 +6,7 @@ This is still an early version. On Linux its author uses it with their own Proto
 
 ## Requirements
 
-- **Linux (amd64, arm64)** is supported. macOS (amd64, arm64) gets `pcb` only and is untested; Windows 10 (1809 or later) and 11 (amd64) are supported too, both binaries ([below](#macos-and-windows)).
+- **Linux (amd64, arm64)** is supported. Windows 10 (1809 or later) and 11 (amd64) are supported too. macOS 13 or later (Apple silicon and Intel) runs both binaries, tested in CI only so far ([below](#macos-and-windows)).
 - **`curl` or `wget`**, to install a release.
 - **Go** (the version in `go.mod`) and `make`, only to [build from a clone](#build-from-a-clone).
 - **systemd 252 or later** (Debian 12 or 13) to run pcb as a service ([service](service.md)).
@@ -15,7 +15,9 @@ This is still an early version. On Linux its author uses it with their own Proto
 
 ### macOS and Windows
 
-**macOS** gets `pcb` only (amd64 and arm64), from the same install line: no `pcb-ui` (Linux and Windows only), no desktop entry, no service management. It is untested by the author: CI runs the installer, `pcb version` and `pcb doctor` on macOS for every pull request, and a release runs the installer and `pcb version` (which must print the tag) on the real macOS archive before it is published, but nobody has tried logging in or syncing. A binary you download with a browser is quarantined by Gatekeeper; clear it with `xattr -d com.apple.quarantine pcb` (the install line, which uses `curl`, needs no such step).
+**macOS** 13 or later, on Apple silicon and Intel, runs both `pcb-ui` and `pcb`, from the install line below ([the desktop app on macOS](desktop.md#on-macos)). It is **tested in CI only**: every pull request builds both on an Apple silicon Mac, runs the tests there, and opens the app in a real session (on Intel too, after the merge); a release installs and runs its own archives on both kinds of Mac before it is published. Nobody has used it day to day on a Mac yet, so reports are welcome: [try it and tell us](desktop.md#on-macos). There is no service: `pcb-ui`, started at login, runs the bridge.
+
+The app is not signed with an Apple developer identity. The install line downloads with `curl`, so macOS opens the app without a question. An archive you download with a browser is quarantined, and macOS refuses to open the app: clear it with `xattr -dr com.apple.quarantine pcb-ui.app pcb`.
 
 **Windows** 10 (1809 or later) and 11, amd64, run both `pcb-ui` and `pcb`, from an installer (`pcb_windows_amd64.msi`, from v0.2.0) or a zip, both on the releases page ([Windows](#windows)). This is supported: CI builds and tests both binaries on Windows, and the installer; a release runs them from the zip, and installs, checks and uninstalls its installer, before it is published; the bridge was checked live on a Windows 11 desktop as a standard user (CalDAV with `curl`: Thunderbird for Windows' own window was not checked), and so was the installer. There is no service: `pcb-ui`, started at login, runs the bridge.
 
@@ -47,9 +49,9 @@ It installs:
 | File | Where |
 |---|---|
 | `pcb` | `PREFIX/bin/pcb` |
-| `pcb-ui` | `PREFIX/bin/pcb-ui` |
-| the desktop entry | `PREFIX/share/applications/pcb-ui.desktop`, with `Exec=` set to the absolute path |
-| the icon | `PREFIX/share/icons/hicolor/scalable/apps/pcb-ui.svg` |
+| `pcb-ui` | `PREFIX/bin/pcb-ui`; on macOS the app, always `~/Applications/pcb-ui.app` |
+| the desktop entry (Linux) | `PREFIX/share/applications/pcb-ui.desktop`, with `Exec=` set to the absolute path |
+| the icon (Linux) | `PREFIX/share/icons/hicolor/scalable/apps/pcb-ui.svg` |
 
 What it checks: the archive's SHA-256 against the release's `checksums.txt`, and its attestation when `gh` 2.49 or later is installed and logged in (always with `--verify`). Downloads use https only (a redirect to http is refused). The checksums come from the same release as the archive, so alone they guard against a corrupted download, not a tampered release; the attestation check is what proves the archive came from this repository's workflow, and it needs `gh`: without it (or logged out) the install goes ahead with a note, unless you pass `--verify`. A failed check stops the install and leaves the previous files as they were. If `PREFIX/bin` is not on your `PATH`, or `pcb-ui` lacks a system library, it says so and names the fix.
 
@@ -72,7 +74,7 @@ The archives are `pcb_<os>_<arch>.tar.gz` with `os` `linux` or `darwin` and `arc
 
 ### Remove
 
-There is no uninstall command. Stop whatever runs pcb first (`pcb uninstall` for a service, then quit `pcb-ui`), then delete the files in the table above, from the prefix you used. On Windows: [Remove it](#remove-it-from-windows).
+There is no uninstall command. Stop whatever runs pcb first (`pcb uninstall` for a service, then quit `pcb-ui`), then delete the files in the table above, from the prefix you used (on macOS also `~/Applications/pcb-ui.app`). On Windows: [Remove it](#remove-it-from-windows).
 
 ## Windows
 

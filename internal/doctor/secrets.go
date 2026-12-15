@@ -156,7 +156,7 @@ func (c SecretsCheck) sameVolume() bool {
 }
 
 func exists(path string) bool {
-	_, err := os.Stat(path)
+	_, err := os.Stat(path) //nolint:gosec // G703: tells only whether the path exists
 	return !errors.Is(err, fs.ErrNotExist)
 }
 

@@ -176,7 +176,7 @@ func TestDoctorReportsAKeyFileStateAsKeyFile(t *testing.T) {
 	res := doctorResults(t, r)
 	// The rig has no session bus: auto fell back to the key file, and the
 	// line says why (live 2026-11-13, F1).
-	if got := res["sealer"]; got.Message != "keyfile (chosen at creation: no Secret Service answered on the session bus)" || got.Status != "ok" {
+	if got := res["sealer"]; got.Message != "keyfile (chosen at creation: "+noKeyring()+")" || got.Status != "ok" {
 		t.Errorf("sealer = %+v", got)
 	}
 	if _, ok := res["key file"]; !ok {
@@ -191,8 +191,8 @@ func TestDoctorReportsAKeyFileStateAsKeyFile(t *testing.T) {
 // set and a pcb user unit installed when unit is.
 func desktopRig(t *testing.T, ui, unit bool) *rig {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("fakes XDG desktop entries and a systemd unit under a host root joined with drive paths; Windows has neither")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("fakes XDG desktop entries and a systemd unit; Windows and macOS have neither, and no such check")
 	}
 	r := stubRig(t, &stubAPI{})
 	r.hostRoot = t.TempDir()

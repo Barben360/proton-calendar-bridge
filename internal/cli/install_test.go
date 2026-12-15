@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,6 +80,7 @@ type sysRig struct {
 	// linked or renamed in place counts for its final path.
 	chowns []chownCall
 
+	goos         string // "" is linux
 	stdout, errb bytes.Buffer
 }
 
@@ -214,7 +216,7 @@ func (s *sysRig) run(args ...string) exitcode.Code {
 	s.t.Helper()
 	s.stdout.Reset()
 	s.errb.Reset()
-	io := cli.IO{GOOS: "linux", Stdout: &s.stdout, Stderr: &s.errb, Term: s.term, Env: func(k string) string { return s.env[k] }, Host: s.host(),
+	io := cli.IO{GOOS: cmp.Or(s.goos, "linux"), Stdout: &s.stdout, Stderr: &s.errb, Term: s.term, Env: func(k string) string { return s.env[k] }, Host: s.host(),
 		OpenHub: func(_ context.Context, env func(string) string) (cli.Hub, error) {
 			s.logoutEnv = [2]string{env("PCB_CONFIG_DIR"), env("PCB_STATE_DIR")}
 			if s.openHub != nil {
@@ -1233,8 +1235,12 @@ func TestUninstallDeleteDataWithoutTheKeyringSaysHowToRemoveTheItem(t *testing.T
 					line = st.String()
 				}
 			}
-			if !strings.Contains(line, tc.cause) || !strings.Contains(line, "Seahorse") || !strings.Contains(line, attrs["state"]) {
-				t.Errorf("keyring step = %q, want the cause %q, Seahorse and the state %s", line, tc.cause, attrs["state"])
+			app := "Seahorse"
+			if runtime.GOOS == "darwin" {
+				app = "Keychain Access"
+			}
+			if !strings.Contains(line, tc.cause) || !strings.Contains(line, app) || !strings.Contains(line, attrs["state"]) {
+				t.Errorf("keyring step = %q, want the cause %q, %s and the state %s", line, tc.cause, app, attrs["state"])
 			}
 			if s.exists(userStateDir) || s.exists(userConfigDir) {
 				t.Error("the data was not deleted")

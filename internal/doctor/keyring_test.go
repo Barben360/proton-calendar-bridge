@@ -308,3 +308,18 @@ func TestSealerCheckSaysWhyAutoChoseTheKeyFile(t *testing.T) {
 		t.Errorf("got %+v, want ok %q", got, want)
 	}
 }
+
+// deadKeychain is a macOS keychain that does not answer.
+type deadKeychain struct{ *memKeyring }
+
+func (deadKeychain) Locked(context.Context) (bool, error) {
+	return false, &seal.KeychainError{Cause: "OSStatus -25307"}
+}
+
+// A Mac has no Secret Service to start: the check names the keychain.
+func TestKeyringCheckNamesTheKeychain(t *testing.T) {
+	r := doctor.KeyringCheck{Keyring: deadKeychain{&memKeyring{}}}.Run(t.Context())
+	if r.Status != doctor.StatusError || !strings.Contains(r.Message, "the macOS keychain cannot be used: OSStatus -25307") || strings.Contains(r.Message+r.Fix, "Secret Service") {
+		t.Errorf("got %+v", r)
+	}
+}

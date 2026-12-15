@@ -213,11 +213,13 @@ jobs:
         run: go mod download
       - run: make rehearse
   # The installer on a Mac: the darwin archive built and packaged as the
-  # release does, installed by install.sh from a file:// release, then run.
+  # release does, installed by install.sh from a file:// release, then run;
+  # then pcb-ui.app opened, reopened, quit and started by launchd in the
+  # runner's session.
   # No actions/cache: the build is short, and the runner's cache paths differ.
   macos:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -242,12 +244,18 @@ jobs:
             x86_64) arch=amd64 ;;
             *) arch=arm64 ;;
           esac
-          make build VERSION=v0.0.0-ci
+          make build macapp VERSION=v0.0.0-ci
+          # The app's way to package.sh in a release: packed by macOS's tar,
+          # unpacked by GNU tar.
+          COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs -C bin -cf app.tar pcb-ui.app
+          rm -rf bin/pcb-ui.app
+          tar -C bin -xf app.tar
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) scripts/release/package.sh darwin "$arch" bin dist
           cp scripts/install.sh dist/install.sh
           (cd dist && shasum -a 256 "pcb_darwin_${arch}.tar.gz" install.sh > checksums.txt)
       - name: Install smoke
-        run: scripts/release/macos-smoke.sh dist v0.0.0-ci
+        # Without GNU tar on PATH: install.sh unpacks with macOS's own there.
+        run: PATH=${PATH#*/libexec/gnubin:} scripts/release/macos-smoke.sh dist v0.0.0-ci
       - name: The smoke fails on a wrong version
         # The archive's pcb reports v0.0.0-ci: asking for another tag must fail.
         run: |
@@ -260,6 +268,83 @@ jobs:
           echo "$out" | grep -qF "pcb version reports 'v0.0.0-ci', want 'v0.0.0-wrong'"
       - name: install.sh tests on the macOS shell
         run: sh scripts/install_test.sh
+      - name: pcb-ui.app in a real session
+        # The runner has no 3D acceleration: SOFTGL draws in software.
+        run: SOFTGL=1 SHOTS=$RUNNER_TEMP/shots scripts/release/macapp-smoke.sh bin/pcb-ui.app bin/pcb v0.0.0-ci
+      - name: The bridge end to end, against the fake Proton
+        # A login with its 2FA code, the sync, CalDAV and MCP, on this Mac.
+        run: |
+          brew install coreutils # base32
+          mkdir -p /private/tmp/t
+          PATH=$(brew --prefix coreutils)/libexec/gnubin:$PATH TMPDIR=/private/tmp/t make rehearse
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: macapp-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
+  # pcb-ui.app on Intel, as the release builds it. On main only: these runners
+  # are few, and a release needs a green main, so what breaks there shows
+  # before a tag. No Homebrew: it is slow there.
+  macos-intel:
+    if: github.event_name == 'push'
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build pcb and pcb-ui.app
+        run: |
+          make build macapp VERSION=v0.0.0-ci
+          [ "$(lipo -archs bin/pcb-ui.app/Contents/MacOS/pcb-ui)" = x86_64 ]
+      - name: pcb-ui.app in a real session
+        run: SOFTGL=1 scripts/release/macapp-smoke.sh bin/pcb-ui.app bin/pcb v0.0.0-ci
+  macos-test:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      - name: Tests
+        # Without the race detector: the test job runs the same code with it,
+        # and here it makes the tests' 5 s requests time out.
+        # PCB_TEST_SESSION: this session may be written to (login keychain,
+        # launchd).
+        env:
+          PCB_TEST_SESSION: "1"
+        run: |
+          # The runner's TMPDIR is long and behind a link (/var): a Unix
+          # socket's path has 103 bytes at most. A new file takes its
+          # directory's group, /tmp's is wheel.
+          mkdir -p /private/tmp/t
+          chgrp "$(id -g)" /private/tmp/t
+          export TMPDIR=/private/tmp/t PCB_KEYCHAIN=/nonexistent/pcb-test.keychain-db
+          # One job, the two heavy packages alone and one after the other:
+          # GitHub often has no second Mac to give.
+          rc=0
+          go test -timeout 20m ./internal/service || rc=1
+          go test -timeout 20m ./internal/cli || rc=1
+          go list ./... | grep -vE '/internal/(service|cli)$' | xargs go test -timeout 20m || rc=1
+          exit $rc
   # Both binaries on Windows (the Windows port): pcb and pcb-ui are built and
   # run, packed into the MSI, which the smoke script installs, repairs,
   # upgrades and uninstalls (decision 0020), and the tests run natively. MinGW-w64 (UCRT64, the toolchain of the

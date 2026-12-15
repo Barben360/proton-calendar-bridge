@@ -10,8 +10,8 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
 )
 
-// SystemKeyring is the keyring of the session bus.
-func SystemKeyring() service.Keyring { return seal.DBusKeyring("") }
+// SystemKeyring is the desktop keyring of this system (seal.SystemKeyring).
+func SystemKeyring() service.Keyring { return seal.SystemKeyring() }
 
 // SealerCheck reports the sealer layout.json records. On a fresh state
 // (no layout.json) none is recorded: the first login picks it by [secrets]
@@ -53,11 +53,15 @@ func (c KeyringCheck) Run(ctx context.Context) Result {
 	ctx, cancel := context.WithTimeout(ctx, service.ProbeTimeout)
 	defer cancel()
 	err := seal.Probe(ctx, c.Keyring)
+	var kc *seal.KeychainError
 	switch {
 	case err == nil:
 		r.Status, r.Message = StatusOK, "the desktop keyring is unlocked"
 	case errors.Is(err, seal.ErrLocked):
 		r.Status, r.Message, r.Fix = StatusWarn, "the desktop keyring is locked", service.KeyringFix
+	case errors.As(err, &kc):
+		r.Status, r.Message = StatusError, "this state is sealed by the desktop keyring but "+kc.Error()
+		r.Fix = service.KeyringUnavailableFix
 	case errors.Is(err, seal.ErrNoService):
 		r.Status, r.Message = StatusError, "this state is sealed by the desktop keyring but no Secret Service answers on the session bus"
 		r.Fix = "start a Secret Service (GNOME Keyring, KWallet) in the desktop session"

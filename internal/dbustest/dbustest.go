@@ -32,12 +32,12 @@ const config = `<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Config
 
 // Start runs dbus-daemon on a private session bus and returns its address.
 // The daemon stops at cleanup. A missing dbus-daemon skips the test, or
-// fails it when CI is set; on Windows, which has no session bus (pcb seals
-// with DPAPI there), the test is always skipped.
+// fails it when CI is set; on Windows and macOS, which have no session bus
+// (pcb seals with DPAPI or the keychain there), the test is always skipped.
 func Start(t testing.TB) (addr string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no D-Bus session bus: pcb seals with DPAPI there")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("no D-Bus session bus here: pcb seals with DPAPI on Windows, the keychain on macOS")
 	}
 	bin, err := exec.LookPath("dbus-daemon")
 	if err != nil {
