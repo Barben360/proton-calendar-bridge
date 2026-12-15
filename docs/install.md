@@ -15,7 +15,7 @@ This is still an early version. On Linux its author uses it with their own Proto
 
 ### macOS and Windows
 
-**macOS** 13 or later, on Apple silicon and Intel, runs both `pcb-ui` and `pcb`, from the install line below ([the desktop app on macOS](desktop.md#on-macos)). It is **tested in CI only**: every pull request builds both on an Apple silicon Mac, runs the tests there, and opens the app in a real session (on Intel too, after the merge); a release installs and runs its own archives on both kinds of Mac before it is published. Nobody has used it day to day on a Mac yet, so reports are welcome: [try it and tell us](desktop.md#on-macos). There is no service: `pcb-ui`, started at login, runs the bridge.
+**macOS** 13 or later, on Apple silicon and Intel, runs both `pcb-ui` (from v0.10.0) and `pcb`, from the install line below ([the desktop app on macOS](desktop.md#on-macos)). It is **tested in CI only**: every pull request builds both on an Apple silicon Mac, runs the tests there, and opens the app in a real session (on Intel too, after the merge); a release installs and runs its own archives on both kinds of Mac before it is published. Nobody has used it day to day on a Mac yet, so reports are welcome: [try it and tell us](desktop.md#on-macos). There is no service: `pcb-ui`, started at login, runs the bridge.
 
 The app is not signed with an Apple developer identity. The install line downloads with `curl`, so macOS opens the app without a question. An archive you download with a browser is quarantined, and macOS refuses to open the app: clear it with `xattr -dr com.apple.quarantine pcb-ui.app pcb`.
 
