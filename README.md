@@ -7,7 +7,7 @@
 [![CI](https://github.com/Barben360/proton-calendar-bridge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Barben360/proton-calendar-bridge/actions/workflows/ci.yml?query=branch%3Amain)
 [![License: MIT](https://img.shields.io/github/license/Barben360/proton-calendar-bridge)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/Barben360/proton-calendar-bridge)](go.mod)
-[![Platform: Linux, Windows](https://img.shields.io/badge/platform-Linux%20amd64%20%7C%20arm64%20%7C%20Windows%20amd64-blue)](docs/install.md#requirements)
+[![Platform: Linux, Windows, macOS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-blue)](docs/install.md#requirements)
 [![Status: early](https://img.shields.io/badge/status-early-yellow)](docs/status.md)
 
 > [!IMPORTANT]
@@ -21,6 +21,20 @@ Your [Proton Calendar](https://proton.me/calendar) in your calendar apps and you
   - **Desktop**, Linux, Windows 10 and 11, or macOS 13 and later: `pcb-ui`, with a tray icon (in the menu bar on a Mac).
   - **Headless**, Linux only: a systemd service or a container.
   - **macOS is new and needs testers**: built and tested on Apple's system in CI, not yet used by a person on a real Mac ([try it](docs/desktop.md#on-macos)).
+
+## Install
+
+**Linux and macOS** (no sudo):
+
+```sh
+curl -fsSL https://github.com/Barben360/proton-calendar-bridge/releases/latest/download/install.sh | sh
+```
+
+**Windows**: run the installer, [pcb_windows_amd64.msi](https://github.com/Barben360/proton-calendar-bridge/releases/latest/download/pcb_windows_amd64.msi) (no administrator rights).
+
+Then open `pcb-ui`, press "Add account", and copy the connection it shows into [your calendar app](#connect-a-calendar-app). On a server, run `pcb install` and `pcb login` instead, or use the container ([how to run it](#choose-how-to-run-it)).
+
+The install line puts `pcb` and `pcb-ui` in `~/.local/bin` with a desktop entry; on macOS the app goes in `~/Applications`. Flags, checks, the Windows zip and upgrades: [docs/install.md](docs/install.md).
 
 ## What it does for you
 
@@ -64,17 +78,9 @@ One process serves every account: the desktop app, the `pcb serve` daemon (syste
 | The same, in Docker | the container image | [container](docs/container.md) |
 | Only an AI agent on this machine, no daemon | `pcb mcp`, started by the agent | [agents](docs/agents.md) |
 
-Install a release (Linux and macOS, amd64 and arm64; no sudo):
+To install a release, see [Install](#install). The steps below build from a clone instead, with Go (version in [go.mod](go.mod)).
 
-```sh
-curl -fsSL https://github.com/Barben360/proton-calendar-bridge/releases/latest/download/install.sh | sh
-```
-
-It puts `pcb` and `pcb-ui` in `~/.local/bin`, plus the desktop entry on Linux; on macOS `pcb` goes there and the app in `~/Applications`. Flags, checks and macOS: [docs/install.md](docs/install.md). Or build from a clone with Go (version in [go.mod](go.mod)); the "On a Linux desktop" and "Headless" steps below do.
-
-On Windows, run the installer `pcb_windows_amd64.msi` (from v0.2.0) or unzip `pcb_windows_amd64.zip` from the [releases page](https://github.com/Barben360/proton-calendar-bridge/releases) and start `pcb-ui.exe`: no administrator rights either way ([Windows](docs/install.md#windows)).
-
-### On a Linux desktop
+### On a Linux desktop, from a clone
 
 ```sh
 git clone https://github.com/Barben360/proton-calendar-bridge && cd proton-calendar-bridge
@@ -84,10 +90,10 @@ pcb-ui                       # then Add account in the window
 
 On GNOME, the tray icon needs the AppIndicator extension; without it, the window stays open. Settings, "Start at login" starts it with your session.
 
-### Headless (systemd)
+### Headless (systemd), from a clone
 
 ```sh
-make install                 # pcb into ~/.local/bin
+make install                 # pcb into ~/.local/bin (skip it after the install line)
 pcb install                  # a user service running pcb serve; it waits for your login
 loginctl enable-linger "$USER"
 pcb login                    # username, password, 2FA code (and mailbox password) at a prompt
@@ -172,7 +178,7 @@ Logic reused from another project is audited, rewritten with our own tests and c
 - **modelcontextprotocol/go-sdk** v1.8.0 (the official MCP Go SDK; Apache-2.0, with the contributions not yet relicensed under MIT): the MCP server, transports and test client of the MCP adapter, used as a dependency, nothing copied; audited in experiment E19 (`spec/experiments/E19-mcp-go-sdk.md`). It brings `google/jsonschema-go` (MIT), `segmentio/encoding` and `segmentio/asm` (MIT), `yosida95/uritemplate` (BSD-3-Clause) and `golang.org/x/oauth2` (BSD-3-Clause).
 - **Fyne** v2.8.2 (fyne.io/fyne/v2, BSD-3-Clause): the toolkit of `pcb-ui` (window, tray, notifications, headless test driver, which also renders the screenshots), used as a dependency, nothing copied (`internal/ui/desktop`, `cmd/pcb-ui`).
 - **Inter** 4.1 (rsms/inter, SIL Open Font License 1.1, license in `internal/ui/desktop/fonts/OFL.txt`): the text font of `pcb-ui`, four static files from the release archive (Regular, SemiBold, Italic, SemiBoldItalic) embedded unmodified (`internal/ui/desktop/theme.go`).
-- **fyne-io/oksvg** (BSD-3-Clause, Fyne's fork of srwiley/oksvg) and **srwiley/rasterx** (BSD-3-Clause), both already in Fyne's dependencies: they render `pcb-ui`'s SVG icon to the PNG that becomes `pcb-ui.exe`'s icon at build time (`cmd/pcb-ui/winres`), used as libraries, nothing copied.
+- **fyne-io/oksvg** (BSD-3-Clause, Fyne's fork of srwiley/oksvg) and **srwiley/rasterx** (BSD-3-Clause), both already in Fyne's dependencies: they render `pcb-ui`'s SVG icon to the icons of `pcb-ui.exe` and `pcb-ui.app` at build time (`internal/appicon`), used as libraries, nothing copied.
 - **WiX Toolset** 7.0.1 (wixtoolset.org, MS-RL, used under its Open Source Maintenance Fee EULA, which the author accepted): builds `pcb_windows_amd64.msi` from `packaging/windows/pcb.wxs` (`scripts/release/mkmsi.ps1`), run as a pinned tool. Its UI and Util extensions put their standard installer screens and their custom actions (a quiet command, opening `pcb-ui` at the end) into the MSI; nothing copied into this repository.
 - **tc-hib/go-winres** v0.3.3 (0BSD): writes `pcb-ui.exe`'s icon and version resource at build time (`make winres`), run as a pinned tool, never linked into a binary.
 - **Microsoft/go-winio** v0.6.2 (MIT): the named pipe of the control channel on Windows, private to the user (`internal/ctl`), used as a library, nothing copied.

@@ -136,7 +136,7 @@ On Windows a new state keeps its sealing key in `secrets.key.dpapi` in the state
 |---|---|
 | `auto` (default) | DPAPI |
 | `keyfile` | the key file, a plain 32-byte key whose access list lets only you in (portable, so back it up like a password) |
-| `secret-service` | refused, exit 10: the desktop keyring exists on Linux only |
+| `secret-service` | refused, exit 10: Windows has no desktop keyring |
 
 - As with the key file, any program running as you can use the key: DPAPI protects it against other accounts and against a copy of the disk, not against your own processes.
 - When Windows cannot decrypt the key in the current session (you signed in without your password, for example over SSH with a key), commands exit 20 with `DPAPI could not unprotect the sealing key for this Windows user`, and `pcb status` shows `secrets: key-unavailable` and the alert `key-unavailable`, never `needs-login`. Nothing is lost: sign in to Windows once with your password, then retry. Do not log out. Creating the key at the first login fails the same way (exit 10, `DPAPI could not protect the sealing key`).

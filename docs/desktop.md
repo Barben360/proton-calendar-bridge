@@ -1,6 +1,6 @@
 # Desktop app
 
-How to use `pcb-ui`, the desktop app for Linux and Windows: the tray icon, the window, adding an account, starting at login, its logs, and removing it.
+How to use `pcb-ui`, the desktop app for Linux, Windows and macOS: the tray icon, the window, adding an account, starting at login, its logs, and removing it.
 
 An account, with its adapters, Proton's invitation setting, the CalDAV connection to copy into Thunderbird, and its calendars:
 
@@ -132,7 +132,7 @@ Settings, "Start at login" writes `~/.config/autostart/pcb-ui.desktop` (`$XDG_CO
 
 ## On macOS
 
-`pcb-ui.app` runs the same bridge on macOS 13 or later. It is new: it is built and tested on Macs in CI, and nobody has used it day to day yet. Only Thunderbird is the calendar app to try with it for now.
+`pcb-ui.app` runs the same bridge on macOS 13 or later, from v0.10.0. It is new: it is built and tested on Macs in CI, and nobody has used it day to day yet. Only Thunderbird is the calendar app to try with it for now.
 
 ### Try it
 
