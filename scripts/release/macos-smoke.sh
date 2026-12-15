@@ -5,7 +5,8 @@
 # uname, darwin on a Mac), install.sh and checksums.txt. The script lays them
 # out as download/TAG/ in a temp dir, points PCB_INSTALL_BASE_URL at it
 # (file://), installs under a temp prefix with a temp HOME, and checks that
-# `pcb version --json` reports TAG and `pcb doctor --json` a platform result
+# `pcb version --json` reports TAG, that on a Mac ~/Applications/pcb-ui.app is
+# signed and reports it too, and that `pcb doctor --json` a platform result
 # (ok or warn) whose message starts with <os>/<arch> (darwin/arm64: runs,
 # tested in CI only, on a Mac); doctor's own exit code is tolerated. Uses jq when found, grep otherwise. Prints PASS last.
 # Usage: scripts/release/macos-smoke.sh DIR TAG
@@ -40,6 +41,12 @@ env -u GH_TOKEN -u GITHUB_TOKEN HOME="$work/home" \
   sh "$dir/install.sh" --version "$tag" --prefix "$work/prefix" --no-desktop
 pcb=$work/prefix/bin/pcb
 [[ -x $pcb ]] || die "install.sh left no $pcb"
+if [[ $os == darwin ]]; then
+  app=$work/home/Applications/pcb-ui.app
+  codesign --verify --strict "$app" || die "install.sh left no $app with a whole signature"
+  got=$("$app/Contents/MacOS/pcb-ui" --version)
+  [[ $got == "pcb-ui $tag "* ]] || die "pcb-ui --version prints '$got', want '$tag'"
+fi
 
 version_json=$(env HOME="$work/home" "$pcb" version --json)
 # doctor exits 10 or 20 when a check errors (a fresh HOME may): the envelope

@@ -11,6 +11,7 @@ import (
 func TestMain(m *testing.M) {
 	// A new state never reaches the developer's desktop keyring.
 	_ = os.Unsetenv("DBUS_SESSION_BUS_ADDRESS")
+	_ = os.Setenv("PCB_KEYCHAIN", "/nonexistent/pcb-test.keychain-db") // nor, on macOS, the login keychain
 	// pcb doctor never binds the default CalDAV port: the developer's own
 	// pcb serve may hold it. Any other port is really probed, so a test
 	// can hold one of its own.

@@ -131,9 +131,10 @@ TEST_TIMEOUT ?= 20m
 # package's guard cannot reach the developer's desktop keyring, and the bus
 # tests start their own private bus (internal/dbustest), so no
 # dbus-run-session is needed (or wanted: it activates the system's
-# gnome-keyring-daemon on the caller's home).
+# gnome-keyring-daemon on the caller's home). On macOS PCB_KEYCHAIN keeps them
+# off the login keychain (the keychain test makes its own).
 test:
-	env -u DBUS_SESSION_BUS_ADDRESS go test -race -timeout $(TEST_TIMEOUT) $(PKGS)
+	env -u DBUS_SESSION_BUS_ADDRESS PCB_KEYCHAIN=/nonexistent/pcb-test.keychain-db go test -race -timeout $(TEST_TIMEOUT) $(PKGS)
 
 # Formatting, vet, then golangci-lint, as CI runs it. golangci-lint sizes
 # its workers by the machine's cores, not by GOMAXPROCS. The second pass lints
@@ -189,7 +190,7 @@ shellcheck:
 		-x -P SCRIPTDIR common.sh guard.sh run.sh preflight.sh guard_test.sh rehearse.sh
 	docker run --rm --network none -v "$(CURDIR):/m:ro" -w /m $(SHELLCHECK_IMAGE) -x \
 		scripts/install.sh scripts/install_test.sh \
-		scripts/release/check.sh scripts/release/check_test.sh scripts/release/macos-smoke.sh \
+		scripts/release/check.sh scripts/release/check_test.sh scripts/release/macos-smoke.sh scripts/release/macapp-smoke.sh \
 		scripts/release/package.sh scripts/release/package_test.sh scripts/release/licensertf_test.sh \
 		scripts/win/vmtest.sh scripts/win/vmtest_test.sh scripts/bugsink-check.sh
 

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -543,6 +544,9 @@ const (
 
 // keyringByHand says how to delete the state's item without pcb.
 func keyringByHand(state string) string {
+	if runtime.GOOS == "darwin" {
+		return "delete the item \"" + keyringItemLabel + "\" (account " + state + ") by hand in Keychain Access"
+	}
 	return "delete the item \"" + keyringItemLabel + "\" (application pcb, state " + state + ") by hand in Seahorse (Passwords and Keys)"
 }
 

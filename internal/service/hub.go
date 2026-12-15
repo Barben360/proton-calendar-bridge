@@ -45,11 +45,12 @@ const (
 type HubOptions struct {
 	Options
 	// Keyring is the desktop keyring a new state may seal with and an
-	// existing secret-service state does; nil means seal.DBusKeyring("").
+	// existing secret-service state does; nil means seal.SystemKeyring().
 	Keyring Keyring
 }
 
-// Keyring is the desktop keyring (freedesktop Secret Service) the Hub
+// Keyring is the desktop keyring (the freedesktop Secret Service, or the
+// macOS keychain) the Hub
 // seals with when the state's layout says secret-service: the same method
 // set as seal.Keyring, so a seal.Keyring value is one, and callers that
 // may not import the store (internal/ui) can pass one.
@@ -226,7 +227,7 @@ func OpenHub(o HubOptions) (*Hub, error) {
 	atomicfile.RemoveStale(root, base.Now(), atomicfile.KeyPrefix)
 	kr := o.Keyring
 	if kr == nil {
-		kr = seal.DBusKeyring("")
+		kr = seal.SystemKeyring()
 	}
 	var choose func() (string, string, error)
 	if base.Sealer == nil {
@@ -345,7 +346,17 @@ func newState(info store.LayoutInfo) bool {
 
 // ProbeTimeout is how long a new state waits for the desktop keyring to
 // answer before it counts as absent.
-const ProbeTimeout = 2 * time.Second
+var ProbeTimeout = probeTimeoutOn(runtime.GOOS)
+
+// probeTimeoutOn is 2 s, and 10 s on macOS: there each question starts
+// osascript, slow the first time, and a timeout would fix a new state to the
+// key file for good.
+func probeTimeoutOn(goos string) time.Duration {
+	if goos == "darwin" {
+		return 10 * time.Second
+	}
+	return 2 * time.Second
+}
 
 // chooseSealerOn is the sealer a new state records on goos (a
 // runtime.GOOS), by [secrets] backend. On Windows: keyfile, else dpapi (the
@@ -367,6 +378,9 @@ func chooseSealerOn(goos, backend string, kr Keyring) (name, reason string, err 
 	switch {
 	case err == nil:
 		return SealerSecretService, "", nil
+	case backend == "secret-service" && errors.As(err, new(*seal.KeychainError)):
+		return "", "", mustAct("[secrets] backend is secret-service but the desktop keyring cannot be used: "+err.Error(),
+			"check the login keychain in Keychain Access, or set [secrets] backend to keyfile")
 	case backend == "secret-service":
 		return "", "", mustAct("[secrets] backend is secret-service but the desktop keyring cannot be used: "+err.Error(),
 			"unlock the keyring and start a Secret Service (GNOME Keyring, KWallet), or set [secrets] backend to keyfile")
@@ -377,6 +391,8 @@ func chooseSealerOn(goos, backend string, kr Keyring) (name, reason string, err 
 // probeReason is why the keyring probe failed, for the log and pcb doctor.
 func probeReason(err error) string {
 	switch {
+	case errors.As(err, new(*seal.KeychainError)):
+		return err.Error()
 	case errors.Is(err, seal.ErrLocked):
 		return "the desktop keyring was locked"
 	case errors.Is(err, seal.ErrNoService):
