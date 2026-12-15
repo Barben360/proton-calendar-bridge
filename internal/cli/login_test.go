@@ -888,6 +888,15 @@ func TestCommandsPrintTheServiceWarningsOnStderr(t *testing.T) {
 	}
 }
 
+// noKeyring is why auto found no keyring here: the tests have no session bus
+// and, on macOS, name a keychain that does not exist (TestMain).
+func noKeyring() string {
+	if runtime.GOOS == "darwin" {
+		return "the macOS keychain cannot be used: OSStatus -25294" // errSecNoSuchKeychain
+	}
+	return "no Secret Service answered on the session bus"
+}
+
 // createState runs a first command, which creates the state: with no
 // session bus it warns once on stderr that auto chose the key file, and
 // says why (live 2026-11-13, F1). On Windows auto has one outcome, DPAPI:
@@ -901,7 +910,7 @@ func createState(t *testing.T, r *rig) {
 		}
 		return
 	}
-	if want := "Warning: sealer chosen (sealer: keyfile, backend: auto, reason: no Secret Service answered on the session bus)"; !strings.Contains(r.errb.String(), want) {
+	if want := "Warning: sealer chosen (sealer: keyfile, backend: auto, reason: " + noKeyring() + ")"; !strings.Contains(r.errb.String(), want) {
 		t.Fatalf("the first command's stderr %q lacks %q", r.errb.String(), want)
 	}
 }

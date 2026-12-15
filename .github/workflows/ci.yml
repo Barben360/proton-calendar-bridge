@@ -218,8 +218,14 @@ jobs:
   # runner's session.
   # No actions/cache: the build is short, and the runner's cache paths differ.
   macos:
-    runs-on: macos-latest
-    timeout-minutes: 15
+    # Intel on main only: its runners are few, and a release needs a green
+    # main, so what breaks there shows before a tag.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.event_name == 'push' && '["macos-latest","macos-26-intel"]' || '["macos-latest"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -245,11 +251,17 @@ jobs:
             *) arch=arm64 ;;
           esac
           make build macapp VERSION=v0.0.0-ci
+          # The app's way to package.sh in a release: packed by macOS's tar,
+          # unpacked by GNU tar.
+          COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs -C bin -cf app.tar pcb-ui.app
+          rm -rf bin/pcb-ui.app
+          tar -C bin -xf app.tar
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) scripts/release/package.sh darwin "$arch" bin dist
           cp scripts/install.sh dist/install.sh
           (cd dist && shasum -a 256 "pcb_darwin_${arch}.tar.gz" install.sh > checksums.txt)
       - name: Install smoke
-        run: scripts/release/macos-smoke.sh dist v0.0.0-ci
+        # Without GNU tar on PATH: install.sh unpacks with macOS's own there.
+        run: PATH=${PATH#*/libexec/gnubin:} scripts/release/macos-smoke.sh dist v0.0.0-ci
       - name: The smoke fails on a wrong version
         # The archive's pcb reports v0.0.0-ci: asking for another tag must fail.
         run: |
@@ -268,7 +280,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: macapp-screenshots
+          name: macapp-screenshots-${{ matrix.runner }}
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
           retention-days: 7
@@ -296,7 +308,13 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ github.job }}-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
           restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
-      - name: Race tests
+      - name: Tests
+        # Without the race detector: the test job runs the same code with it,
+        # and here it makes the tests' 5 s requests time out.
+        # PCB_TEST_SESSION: this session may be written to (login keychain,
+        # launchd).
+        env:
+          PCB_TEST_SESSION: "1"
         run: |
           case "${{ matrix.shard }}" in
             service) pkgs=./internal/service ;;
@@ -304,9 +322,13 @@ jobs:
             *) pkgs=$(go list ./... | grep -vE '/internal/(service|cli)$' | tr '\n' ' ') ;;
           esac
           # The runner's TMPDIR is long and behind a link (/var): a Unix
-          # socket's path has 103 bytes at most.
+          # socket's path has 103 bytes at most. A new file takes its
+          # directory's group, /tmp's is wheel.
           mkdir -p /private/tmp/t
-          TMPDIR=/private/tmp/t make test PKGS="$pkgs"
+          chgrp "$(id -g)" /private/tmp/t
+          export TMPDIR=/private/tmp/t PCB_KEYCHAIN=/nonexistent/pcb-test.keychain-db
+          # shellcheck disable=SC2086
+          go test -timeout 20m $pkgs
   # Both binaries on Windows (the Windows port): pcb and pcb-ui are built and
   # run, packed into the MSI, which the smoke script installs, repairs,
   # upgrades and uninstalls (decision 0020), and the tests run natively. MinGW-w64 (UCRT64, the toolchain of the

@@ -107,6 +107,10 @@ mkapp "$nb"; rm -r "$nb/pcb-ui.app/Contents/_CodeSignature"
 msg=$("$pkg" darwin amd64 "$nb" "$tmp/out3" 2>&1); rc=$?
 check "darwin with an unsigned app refused" "$rc $(grep -c CodeResources <<<"$msg")" "2 1"
 check "no darwin archive after a refusal" "$(find "$tmp/out3" -name '*darwin*' 2>/dev/null | wc -l)" 0
+mkapp "$nb"; : >"$nb/pcb-ui.app/Contents/._Info.plist"
+msg=$("$pkg" darwin amd64 "$nb" "$tmp/out3" 2>&1); rc=$?
+check "darwin with an AppleDouble file refused" "$rc $(grep -c AppleDouble <<<"$msg")" "2 1"
+rm "$nb/pcb-ui.app/Contents/._Info.plist"
 mkapp "$nb"; rm "$nb/pcb"
 msg=$("$pkg" darwin amd64 "$nb" "$tmp/out3" 2>&1); rc=$?
 check "missing pcb refused" "$rc $(grep -c pcb <<<"$msg")" "2 1"

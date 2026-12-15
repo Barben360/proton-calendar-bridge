@@ -334,7 +334,9 @@ jobs:
           got=$("$exe" --version)
           echo "$got"
           [[ $got == "pcb-ui $GITHUB_REF_NAME "* ]] || { echo "::error::pcb-ui --version does not print $GITHUB_REF_NAME"; exit 1; }
-          tar -C bin -cf pcb-ui.app.tar pcb-ui.app
+          # No ._ files for the extended attributes: they would be in the
+          # bundle where GNU tar unpacks it, and break its signature.
+          COPYFILE_DISABLE=1 tar --no-xattrs -C bin -cf pcb-ui.app.tar pcb-ui.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pcb-ui-darwin-${{ matrix.arch }}

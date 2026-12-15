@@ -1235,8 +1235,12 @@ func TestUninstallDeleteDataWithoutTheKeyringSaysHowToRemoveTheItem(t *testing.T
 					line = st.String()
 				}
 			}
-			if !strings.Contains(line, tc.cause) || !strings.Contains(line, "Seahorse") || !strings.Contains(line, attrs["state"]) {
-				t.Errorf("keyring step = %q, want the cause %q, Seahorse and the state %s", line, tc.cause, attrs["state"])
+			app := "Seahorse"
+			if runtime.GOOS == "darwin" {
+				app = "Keychain Access"
+			}
+			if !strings.Contains(line, tc.cause) || !strings.Contains(line, app) || !strings.Contains(line, attrs["state"]) {
+				t.Errorf("keyring step = %q, want the cause %q, %s and the state %s", line, tc.cause, app, attrs["state"])
 			}
 			if s.exists(userStateDir) || s.exists(userConfigDir) {
 				t.Error("the data was not deleted")

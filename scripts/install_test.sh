@@ -240,6 +240,28 @@ test_darwin_upgrade() {
   end_case
 }
 
+# Stopped between the two moves of an update: the old app is still there.
+test_darwin_interrupted() {
+  new_case darwin_interrupted
+  os=Darwin arch=x86_64
+  run --prefix "$p" --version v0.1.0
+  want_rc 0
+  a=$c/home/Applications/pcb-ui.app
+  mv=$(command -v mv)
+  tools "$c/tools" mv; run_path=$c/tools
+  cat >"$c/tools/mv" <<EOF
+#!/bin/sh
+case "\$*" in *pcb-ui.app.new.*) kill -TERM \$PPID; exit 1 ;; esac
+exec $mv "\$@"
+EOF
+  chmod +x "$c/tools/mv"
+  run --prefix "$p"
+  want_rc 1
+  exists "$a/Contents/Resources/only-v0.1.0"
+  [ "$(ls "$c/home/Applications")" = pcb-ui.app ] || fail "left beside the app: $(ls "$c/home/Applications")"
+  end_case
+}
+
 test_darwin_no_ui() {
   new_case darwin_no_ui
   os=Darwin arch=arm64
@@ -631,6 +653,7 @@ test_no_desktop
 test_no_ui
 test_darwin
 test_darwin_upgrade
+test_darwin_interrupted
 test_darwin_no_ui
 test_darwin_old_release
 test_arch_names

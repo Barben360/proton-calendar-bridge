@@ -99,6 +99,18 @@ func TestDoctorExitCode(t *testing.T) {
 		if got := env.Data.Results[len(env.Data.Results)-4]; got.Status != "skip" || got.Message != "no service on Windows: pcb-ui's Start at login runs it" {
 			t.Errorf("service = %+v", got)
 		}
+	} else if runtime.GOOS == "darwin" {
+		// Linux's, plus Start at login; the platform is a warning until a
+		// person has run pcb on a Mac.
+		if got, want := strings.Join(names, ","), "platform,config dir,state dir,config file,control socket path,sealer,key file,caldav listener,tls certificate,accounts,start at login,service,daemon,update,crash reports"; got != want {
+			t.Fatalf("names = %s, want %s", got, want)
+		}
+		if got, want := strings.Join(statuses, ","), "warn,error,skip,ok,ok,ok,skip,ok,skip,warn,skip,skip,skip,skip,skip"; got != want {
+			t.Fatalf("statuses = %s, want %s", got, want)
+		}
+		if got := env.Data.Results[len(env.Data.Results)-4]; got.Message != "no service on macOS: pcb-ui's Start at login runs it" {
+			t.Errorf("service = %+v", got)
+		}
 	} else if got, want := strings.Join(names, ","), "platform,config dir,state dir,config file,control socket path,sealer,key file,caldav listener,tls certificate,accounts,service,daemon,update,crash reports"; got != want {
 		t.Fatalf("names = %s, want %s", got, want)
 	} else if got, want := strings.Join(statuses, ","), "ok,error,skip,ok,ok,ok,skip,ok,skip,warn,skip,skip,skip,skip"; got != want {
@@ -113,7 +125,7 @@ func TestDoctorExitCode(t *testing.T) {
 }
 
 func TestDoctorTextOK(t *testing.T) {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" { // macOS's list: TestDoctorExitCode
 		t.Skip("the Linux list (14 lines, service: no systemd here); TestDoctorTextOKOnWindows checks Windows' list")
 	}
 	cfg := isolate(t)

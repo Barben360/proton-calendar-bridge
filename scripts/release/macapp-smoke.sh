@@ -95,6 +95,11 @@ sleep 1
 shot window
 ok "open: the window shows and the bridge answers"
 
+# --- a new state seals with the login keychain, not the key file
+grep -q '"sealer":"secret-service"' "$PCB_STATE_DIR/layout.json" ||
+  die "the state does not use the keychain: $(cat "$PCB_STATE_DIR/layout.json" "$PCB_STATE_DIR/sealer-choice.json" 2>&1)"
+ok "sealer: the login keychain"
+
 # --- a second open reaches the same process
 pid=$(pgrep -x pcb-ui)
 open "$app"

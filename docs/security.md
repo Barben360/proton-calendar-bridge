@@ -123,7 +123,7 @@ On macOS the desktop keyring is your login keychain: a new state keeps its key t
 
 - `[secrets] backend = "secret-service"` means the keychain. `auto` takes it when it is unlocked, as it is once you have logged in, else the key file.
 - pcb reads and writes the item through macOS's own `security` command. Any program running as you can do the same without a question from macOS, as with the Linux keyring: the keychain protects the key against other accounts and against a copy of the disk, not against your own programs.
-- pcb never makes macOS ask for the keychain's password: on a locked keychain it waits, with the alert `keyring-locked`.
+- pcb checks that the keychain is unlocked before it uses it, so macOS does not ask for its password: on a locked keychain, or one that does not answer in time, it waits with the alert `keyring-locked`.
 - To delete the item by hand, use Keychain Access.
 
 ## On Windows: DPAPI

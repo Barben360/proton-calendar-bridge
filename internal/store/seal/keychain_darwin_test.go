@@ -2,6 +2,7 @@ package seal_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -67,5 +68,29 @@ func TestKeychainForReal(t *testing.T) {
 	}
 	if err := seal.Probe(t.Context(), seal.Keychain(filepath.Join(dir, "none"))); !errors.Is(err, seal.ErrNoService) {
 		t.Errorf("no keychain: %v, want ErrNoService", err)
+	}
+}
+
+// The keychain a user gets, their default one: only where PCB_TEST_SESSION
+// says the session is a throwaway one (CI), as it writes an item there.
+func TestDefaultKeychainForReal(t *testing.T) {
+	if os.Getenv("PCB_TEST_SESSION") == "" {
+		t.Skip("writes to the login keychain: set PCB_TEST_SESSION=1 on a throwaway Mac (CI does)")
+	}
+	s := &seal.SecretService{Keyring: seal.Keychain(""), StateDir: t.TempDir()}
+	t.Cleanup(func() { _ = s.DeleteKey(context.Background()) })
+	sealed, err := s.Seal([]byte("secret"), []byte("aad"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := &seal.SecretService{Keyring: seal.Keychain(""), StateDir: s.StateDir}
+	if got, err := again.Open(sealed, []byte("aad")); err != nil || string(got) != "secret" {
+		t.Errorf("Open = %q, %v", got, err)
+	}
+	if err := s.DeleteKey(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.Open(sealed, []byte("aad")); !errors.Is(err, seal.ErrNoKey) {
+		t.Errorf("after DeleteKey: %v, want ErrNoKey", err)
 	}
 }

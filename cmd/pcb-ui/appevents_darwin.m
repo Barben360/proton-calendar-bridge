@@ -20,6 +20,9 @@ extern void pcbAppQuit(void);
 // The manager does not retain its handlers.
 static PCBAppEvents *appEvents = nil;
 
+// Held for the life of the process: see pcbWatchApp.
+static id serving = nil;
+
 void pcbWatchApp(void) {
     if (appEvents != nil) {
         return;
@@ -34,6 +37,14 @@ void pcbWatchApp(void) {
            andSelector:@selector(quit:withReplyEvent:)
          forEventClass:kCoreEventClass
             andEventID:kAEQuitApplication];
+    // "Reopen windows when logging back in" would start pcb-ui at login, with
+    // its window, beside the one Start at login starts.
+    [NSApp disableRelaunchOnLogin];
+    // With its window hidden, App Nap would slow the timers and the answers of
+    // the bridge. The Mac still sleeps when idle.
+    serving = [[[NSProcessInfo processInfo]
+        beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                          reason:@"Serving your calendars"] retain];
 }
 
 bool pcbHasWindowServer(void) {

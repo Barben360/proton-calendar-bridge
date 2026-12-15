@@ -282,7 +282,11 @@ cleanup() {
       rest=${it#*:}
       rm -f "$prefix/${rest%:*}.new.$$"
     done
-    [ -z "$app" ] || rm -rf "$app.new.$$"
+    if [ -n "$app" ]; then
+      rm -rf "$app.new.$$"
+      # interrupted between the two moves: the old app comes back
+      [ -e "$app" ] || [ ! -e "$app.old.$$" ] || mv "$app.old.$$" "$app"
+    fi
   fi
   [ -n "${stage:-}" ] && rm -rf "$stage"
 }

@@ -878,9 +878,9 @@ Decision 0026. CI's macOS jobs cover the build, the tests, the keychain, the ins
 2. The menu bar icon: readable in light and dark, its menu, its attention state. The window closed, then opened again from Spotlight.
 3. An account added in the window, with whatever Proton asks (2FA, CAPTCHA). `pcb doctor`: `sealer: secret-service`, the keyring unlocked; the item `pcb sealing key` in Keychain Access. No keychain question at any point.
 4. Thunderbird on the Mac: the URL and password from the window, then an event created, edited and deleted on each side.
-5. "Start at login" on, log out (the logout is not held up) and in: the icon is back, no window, the account ready without a question. The same after a restart.
+5. "Start at login" on, log out (the logout is not held up) and in: the icon is back, no window, the account ready without a question. The same after a restart with "Reopen windows when logging back in" ticked: one `pcb-ui`, no window.
 6. A notification (sign the session out in Proton's web app): shown once allowed, with pcb-ui's name.
-7. Sleep for ten minutes, wake: the next pass succeeds.
+7. Sleep for ten minutes, wake: the next pass succeeds. The window closed for an hour: `pcb status` shows passes at the usual interval (App Nap does not slow them).
 8. An update through "Copy update command": the app replaced, the account still signed in, still no keychain question.
 9. `pcb uninstall --delete-data`: the data, the LaunchAgent and the keychain item gone, the session gone from Proton's list.
 

@@ -226,7 +226,8 @@ func TestDialWithoutADaemon(t *testing.T) {
 }
 
 // The default peer check reads the peer's UID with SO_PEERCRED on Linux and
-// leaves it unchecked elsewhere (the socket's mode guards it there).
+// LOCAL_PEERCRED on macOS, and leaves it unchecked elsewhere (the socket's
+// mode guards it there).
 func TestDefaultPeerUID(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(sockDir(t), "pcb.sock")
@@ -251,9 +252,9 @@ func TestDefaultPeerUID(t *testing.T) {
 	}
 	defer func() { _ = server.Close() }()
 	uid, checked := defaultPeerUID(server)
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		if checked {
-			t.Errorf("defaultPeerUID = %d, checked off Linux", uid)
+			t.Errorf("defaultPeerUID = %d, checked on %s", uid, runtime.GOOS)
 		}
 		return
 	}

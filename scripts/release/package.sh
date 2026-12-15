@@ -36,6 +36,9 @@ if [[ $os == darwin ]]; then
   for f in Contents/Info.plist Contents/MacOS/pcb-ui Contents/Resources/pcb-ui.icns Contents/_CodeSignature/CodeResources; do
     [[ -f $app/$f ]] || die "missing $app/$f"
   done
+  # What macOS's tar makes of extended attributes: they break the seal.
+  extra=$(find "$app" -name '._*' | head -1)
+  [[ -z $extra ]] || die "AppleDouble file $extra in the app: pack it without extended attributes"
 fi
 
 mkdir -p "$outdir"
