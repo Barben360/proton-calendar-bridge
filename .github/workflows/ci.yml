@@ -307,12 +307,7 @@ jobs:
         run: SOFTGL=1 scripts/release/macapp-smoke.sh bin/pcb-ui.app bin/pcb v0.0.0-ci
   macos-test:
     runs-on: macos-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # The shards of the test job (the two heavy packages alone).
-        shard: [service, cli, rest]
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -327,8 +322,8 @@ jobs:
           path: |
             ~/Library/Caches/go-build
             ~/go/pkg/mod
-          key: go-${{ github.job }}-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
-          restore-keys: go-${{ github.job }}-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+          key: go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
       - name: Tests
         # Without the race detector: the test job runs the same code with it,
         # and here it makes the tests' 5 s requests time out.
@@ -337,19 +332,19 @@ jobs:
         env:
           PCB_TEST_SESSION: "1"
         run: |
-          case "${{ matrix.shard }}" in
-            service) pkgs=./internal/service ;;
-            cli) pkgs=./internal/cli ;;
-            *) pkgs=$(go list ./... | grep -vE '/internal/(service|cli)$' | tr '\n' ' ') ;;
-          esac
           # The runner's TMPDIR is long and behind a link (/var): a Unix
           # socket's path has 103 bytes at most. A new file takes its
           # directory's group, /tmp's is wheel.
           mkdir -p /private/tmp/t
           chgrp "$(id -g)" /private/tmp/t
           export TMPDIR=/private/tmp/t PCB_KEYCHAIN=/nonexistent/pcb-test.keychain-db
-          # shellcheck disable=SC2086
-          go test -timeout 20m $pkgs
+          # One job, the two heavy packages alone and one after the other:
+          # GitHub often has no second Mac to give.
+          rc=0
+          go test -timeout 20m ./internal/service || rc=1
+          go test -timeout 20m ./internal/cli || rc=1
+          go list ./... | grep -vE '/internal/(service|cli)$' | xargs go test -timeout 20m || rc=1
+          exit $rc
   # Both binaries on Windows (the Windows port): pcb and pcb-ui are built and
   # run, packed into the MSI, which the smoke script installs, repairs,
   # upgrades and uninstalls (decision 0020), and the tests run natively. MinGW-w64 (UCRT64, the toolchain of the
