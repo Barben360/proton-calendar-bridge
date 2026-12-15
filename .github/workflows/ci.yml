@@ -218,14 +218,8 @@ jobs:
   # runner's session.
   # No actions/cache: the build is short, and the runner's cache paths differ.
   macos:
-    # Intel on main only: its runners are few, and a release needs a green
-    # main, so what breaks there shows before a tag.
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON(github.event_name == 'push' && '["macos-latest","macos-26-intel"]' || '["macos-latest"]') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -286,10 +280,31 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: macapp-screenshots-${{ matrix.runner }}
+          name: macapp-screenshots
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
           retention-days: 7
+  # pcb-ui.app on Intel, as the release builds it. On main only: these runners
+  # are few, and a release needs a green main, so what breaks there shows
+  # before a tag. No Homebrew: it is slow there.
+  macos-intel:
+    if: github.event_name == 'push'
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build pcb and pcb-ui.app
+        run: |
+          make build macapp VERSION=v0.0.0-ci
+          [ "$(lipo -archs bin/pcb-ui.app/Contents/MacOS/pcb-ui)" = x86_64 ]
+      - name: pcb-ui.app in a real session
+        run: SOFTGL=1 scripts/release/macapp-smoke.sh bin/pcb-ui.app bin/pcb v0.0.0-ci
   macos-test:
     runs-on: macos-latest
     timeout-minutes: 30
