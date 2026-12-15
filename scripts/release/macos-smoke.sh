@@ -41,12 +41,6 @@ env -u GH_TOKEN -u GITHUB_TOKEN HOME="$work/home" \
   sh "$dir/install.sh" --version "$tag" --prefix "$work/prefix" --no-desktop
 pcb=$work/prefix/bin/pcb
 [[ -x $pcb ]] || die "install.sh left no $pcb"
-if [[ $os == darwin ]]; then
-  app=$work/home/Applications/pcb-ui.app
-  codesign --verify --strict "$app" || die "install.sh left no $app with a whole signature"
-  got=$("$app/Contents/MacOS/pcb-ui" --version)
-  [[ $got == "pcb-ui $tag "* ]] || die "pcb-ui --version prints '$got', want '$tag'"
-fi
 
 version_json=$(env HOME="$work/home" "$pcb" version --json)
 # doctor exits 10 or 20 when a check errors (a fresh HOME may): the envelope
@@ -69,6 +63,12 @@ else
 fi
 
 [[ $got == "$tag" ]] || die "pcb version reports '$got', want '$tag'"
+if [[ $os == darwin ]]; then
+  app=$work/home/Applications/pcb-ui.app
+  codesign --verify --strict "$app" || die "install.sh left no $app with a whole signature"
+  got=$("$app/Contents/MacOS/pcb-ui" --version)
+  [[ $got == "pcb-ui $tag "* ]] || die "pcb-ui --version prints '$got', want '$tag'"
+fi
 [[ $cmd == doctor ]] || die "pcb doctor --json (exit $doctor_rc) has command '$cmd', want doctor"
 # The message is GOOS/GOARCH, plus ": runs, …" off Linux.
 [[ $plat == "$os/$arch" || $plat == "$os/$arch:"* ]] || die "doctor platform is '$plat', want '$os/$arch'"
