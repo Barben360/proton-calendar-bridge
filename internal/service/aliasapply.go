@@ -313,7 +313,9 @@ type aliasPlace struct {
 //
 // A row the record saw and its calendar lacks is looked for in every other
 // calendar, at Proton: the cache may not show a move yet, and what is taken
-// as deleted is never written again. elsewhere is which dates the calendars
+// as deleted is never written again. So is an event none of whose rows pcb
+// saw: one the last pass could not read there would be added twice. A calendar
+// that cannot be read is an error: the email waits. elsewhere is which dates the calendars
 // not opened hold then: the person moved some of the event's single dates
 // alone.
 func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEvent) (w *write, g cache.Group, elsewhere datesElsewhere, err error) {
@@ -332,21 +334,15 @@ func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEven
 		return fail(err)
 	}
 	here := heldIn(g)
-	var places []aliasPlace
-	wanted := func(aliasHeld) bool { return true }
-	if rec == nil || rec.Adding() { // nothing to take as deleted
-		if !here.empty() {
-			return w, g, nil, nil
-		}
-		places, err = l.cachedPlaces(ctx, cals, m.UID)
-	} else {
+	wanted, enough := func(aliasHeld) bool { return true }, !here.empty()
+	if rec != nil && !rec.Adding() { // its rows may be missing because the person deleted them
 		missing := aliasMissing(*rec, here)
-		if missing.empty() {
-			return w, g, nil, nil
-		}
-		wanted = missing.shares
-		places, err = l.protonPlaces(ctx, w.account, m.UID)
+		wanted, enough = missing.shares, missing.empty()
 	}
+	if enough {
+		return w, g, nil, nil
+	}
+	places, err := l.protonPlaces(ctx, w.account, m.UID)
 	if err != nil {
 		w.unlock()
 		return fail(err)

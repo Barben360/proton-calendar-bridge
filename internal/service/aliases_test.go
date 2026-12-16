@@ -1687,6 +1687,80 @@ func TestAliasMoveTheCacheDoesNotShow(t *testing.T) {
 	})
 }
 
+// An event without a record, or whose write pcb could not confirm, is looked
+// for at Proton too: another calendar may have it that the last pass could not
+// read, and the event would then be in both.
+func TestAliasNewEventAlreadyThereTheCacheDoesNotShow(t *testing.T) {
+	t.Parallel()
+	const there = "Kickoff: Ignored: the event was already in your calendar"
+	setup := func(t *testing.T) (a *aliasRig, other string) {
+		a = newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+			other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		})
+		return a, other
+	}
+	// unsynced makes the passes miss what happens in the calendar id, and its
+	// rows of the event unreadable when rows says so.
+	unsynced := func(id string, rows bool) func(*http.Request) (*http.Response, error) {
+		return failing(http.StatusBadRequest, func(r *http.Request) bool {
+			return strings.Contains(r.URL.Path, id+"/modelevents") || rows && strings.Contains(r.URL.Path, id+"/events") && r.URL.Query().Get("UID") == aliasUID
+		})
+	}
+	pass := func(t *testing.T, a *aliasRig, d time.Duration) { // one that may not get through
+		t.Helper()
+		a.clk.advance(d)
+		a.s.nextAny(t, false)
+	}
+	own := protontest.Event{UID: aliasUID, Start: aliasDay.Unix(), End: aliasDay.Unix() + 1800}
+	t.Run("in a calendar that failed to sync", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.f.AddEvent(other, own)
+		a.hook(nil, unsynced(other, false))
+		a.mail(invite{title: "Kickoff"})
+		pass(t, a, time.Minute)
+		a.wantStarts(t, aliasUID)
+		a.wantActivity(t, there)
+	})
+	t.Run("in a calendar that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.f.AddEvent(other, own)
+		a.hook(nil, unsynced(other, true))
+		a.mail(invite{title: "Kickoff"})
+		pass(t, a, time.Minute)
+		a.wantStarts(t, aliasUID)
+		a.wantActivity(t)
+		if r := a.aliasLog(t).Retries; len(r) != 1 || r[0].Attempts != 1 || !r[0].NextTry.Equal(a.clk.Now().Add(30*time.Second)) {
+			t.Fatalf("to try again %+v; want the email, after 30 seconds", r)
+		}
+		a.hook(nil, nil)
+		pass(t, a, 30*time.Second)
+		a.wantStarts(t, aliasUID)
+		a.wantActivity(t, there)
+	})
+	t.Run("moved there before its write was confirmed", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.lostWrite()
+		a.mail(invite{title: "Kickoff"})
+		a.pass(t, time.Minute)
+		if !a.event(t, aliasUID).Adding() {
+			t.Fatal("the scenario needs a record that saw no row")
+		}
+		a.f.DeleteEvent(a.cal, a.proton(t, aliasUID)[0].ID)
+		a.f.AddEvent(other, protontest.Event{UID: aliasUID, Start: aliasDay.Unix(), End: aliasDay.Unix() + 1800, Card: card(aliasUID, "Kickoff", aliasDay.Unix(),
+			"SEQUENCE:0", "ORGANIZER;CN=Organizer:mailto:"+aliasOrganizer, aliasGuestLine)})
+		a.tr.set(a.roundTrip)
+		a.hook(nil, unsynced(other, false))
+		pass(t, a, time.Minute)
+		a.wantStarts(t, aliasUID)
+		if ev := a.event(t, aliasUID); ev.CalendarID != other || ev.Adding() {
+			t.Errorf("the record %+v, want it to follow the event to the other calendar", ev)
+		}
+	})
+}
+
 // Of an event of single dates, one moved alone to another calendar is not a
 // deleted one: its updates go there, the other date's stay.
 func TestAliasSingleDateMovedAlone(t *testing.T) {
@@ -2201,13 +2275,20 @@ func (a *aliasRig) unreadableByUID(cal string, also func(*http.Request) *http.Re
 	return &n
 }
 
-// A refused event while another calendar can never be read: the change is
+// A refused event while another calendar cannot be read any more: the change is
 // not sent again, and the email ends all the same.
 func TestAliasRefusedWhileACalendarCannotBeRead(t *testing.T) {
 	t.Parallel()
 	later := aliasDay.AddDate(0, 1, 0)
+	var other string
 	a := newAliasRig(t, refuseEntry(1), func(a *aliasRig) {
-		a.unreadableByUID(a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"}), nil)
+		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		a.tr.set(func(r *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+			if a.isSync(r) { // the change Proton refuses: read until then
+				defer a.unreadableByUID(other, nil)
+			}
+			return send()
+		})
 		a.mail(invite{title: "Kickoff", start: later})
 		a.mail(invite{title: "Kickoff later", start: later.Add(time.Hour), seq: 1})
 	})
@@ -2220,6 +2301,9 @@ func TestAliasRefusedWhileACalendarCannotBeRead(t *testing.T) {
 	a.wantActivity(t)
 	a.wantStarts(t, aliasUID)
 	a.pass(t, 24*time.Hour)
+	a.wantActivity(t, "Kickoff: Ignored: Proton Calendar refused the change")
+	a.tr.set(a.roundTrip)
+	a.pass(t, time.Minute)
 	a.wantActivity(t, "Kickoff: Ignored: Proton Calendar refused the change", "Kickoff later: Added from your alias")
 	a.wantStarts(t, aliasUID, icsTime(later.Add(time.Hour)))
 	if r := a.aliasLog(t).Retries; len(r) != 0 {
