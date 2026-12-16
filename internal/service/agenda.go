@@ -1146,9 +1146,10 @@ func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer Invi
 }
 
 // respondPlan is the AnswerWrite of an agent's answer to the invitation ref
-// names, built from the cached rows (answerFrom picks the address, then
-// answerWriteFor, routeAnswer), and the object's ETag; one other than want (when not
-// empty) is ErrPreconditionFailed. On success the calendar's lock is held:
+// names, built from the cached rows (answerFrom picks the address, one of the
+// account's before the alias of the event's record, then answerWriteFor,
+// routeAnswer), and the object's ETag; one other than want (when not empty) is
+// ErrPreconditionFailed. On success the calendar's lock is held:
 // the caller unlocks w. ref names the series: an occurrence is
 // RefuseInvitationOccurrence, before anything is read.
 func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer InvitationAnswer, want string) (*write, AnswerWrite, string, error) {
@@ -1185,11 +1186,15 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 		w.unlock()
 		return nil, AnswerWrite{}, "", err
 	}
-	own, keyless := l.ownFor(ref.UID), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
+	account, keyless := l.ownAddresses(), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
+	own := l.ownWith(account, ref.UID)
 	var a AnswerWrite
 	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
 		g := OpenGroup(st.group, k)
-		from, err := answerFrom(g, own, keyless)
+		from, err := answerFrom(g, account, keyless)
+		if _, ok := errors.AsType[*WriteRefusal](err); ok { // from none of the account's: from the alias, if it is invited
+			from, err = answerFrom(g, own, keyless)
+		}
 		if err == nil {
 			a, err = answerWriteFor(g, answer, from, own)
 		}

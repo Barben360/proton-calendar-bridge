@@ -721,32 +721,205 @@ func TestAliasAnswerToAnUnconfirmedUpdate(t *testing.T) {
 	a.wantReply(t, 1)
 }
 
-// An event with a record is never answered by the direct path, not even from
-// an address of the account its rows invite, nor by an answer begun before
-// pcb knew the alias.
+// earlierAnswer leaves an answer from the address from unfinished, as a pcb
+// that knew no alias recorded it: sent straight to the organizer.
+func (a *aliasRig) earlierAnswer(t *testing.T, from string) {
+	t.Helper()
+	in := store.AnswerIntent{ID: "earlier", CalendarID: a.cal, EventID: a.rowID(t, nil), UID: aliasUID, Answer: "accepted", Sequence: 1,
+		From: from, To: aliasOrganizer, Title: "Kickoff", Step: store.StepPrepared, Created: a.clk.Now(), NextTry: a.clk.Now()}
+	if err := a.answers().Update(t.Context(), func(log *store.AnswerLog) error { log.Intents = append(log.Intents, in); return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An answer as the alias never goes straight to the organizer, whom it would
+// show the mailbox: not one begun before pcb knew the alias, and not even
+// when the alias is now an address the account could send from.
 func TestAliasAnswerNeverDirect(t *testing.T) {
 	t.Parallel()
+	const route = "the event came through an alias, and the reply was not going back through it"
+	ownAlias := func(a *aliasRig, _ *store.AliasEvent) { a.f.AddAddress(a.f.Username, aliasAddr) }
 	t.Run("a new answer", func(t *testing.T) {
 		t.Parallel()
-		a := adopted(t, nil, meAttendee("NEEDS-ACTION"))
-		wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusForbidden, "alias-no-reply")
+		a := adopted(t, ownAlias, aliasGuestLine)
 		_, err := a.agentAnswers(t, service.AnswerAccepted, "")
-		respondRefused(t, err, "pcb:alias-no-reply", "")
+		wantRefusalCode(t, err, service.RefuseReplyNotSent) // its address is the account's: not shown either
+		wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusBadGateway, "reply-not-sent")
 		a.wantUntouched(t)
 	})
-	t.Run("an earlier pcb's answer", func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change  func(*aliasRig, *store.AliasEvent)
+		kind    store.ActivityKind
+		because string
+	}{
+		"an earlier pcb's answer":                 {nil, store.ActivityAnswerDropped, "pcb cannot send from the invited address: its key is not unlocked; no reply was sent"},
+		"an earlier pcb's, from a usable address": {ownAlias, store.ActivityReplyNotSent, route},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := adopted(t, tc.change, aliasGuestLine)
+			a.earlierAnswer(t, aliasAddr)
+			if d := a.after(t, 0); d != 0 {
+				t.Errorf("waits %v, want nothing left", d)
+			}
+			a.wantUntouched(t)
+			a.wantLog(t, "", tc.kind)
+			if got := a.lastDetail(t); got != tc.because {
+				t.Errorf("the activity says %q, want %q", got, tc.because)
+			}
+		})
+	}
+}
+
+// wantDirect: one email left, from the account's own address straight to the
+// organizer, naming that address alone, and Proton holds its answer, recorded
+// as a direct invitation's.
+func (a *aliasRig) wantDirect(t *testing.T) {
+	t.Helper()
+	sent := a.f.SentMail()
+	if len(sent) != 1 || sent[0].From != answerMe || !slices.Equal(sent[0].To, []string{aliasOrganizer}) {
+		t.Fatalf("sent %+v, want one email from the account's address to the organizer", sent)
+	}
+	contains(t, "the reply", []byte(sent[0].ICS), "ATTENDEE;PARTSTAT=ACCEPTED:mailto:"+answerMe+"\r\n")
+	for what, text := range map[string]string{"calendar file": sent[0].ICS, "text": sent[0].Body, "subject": sent[0].Subject} {
+		if strings.Contains(text, aliasAddr) {
+			t.Errorf("the reply's %s names the alias:\n%s", what, text)
+		}
+	}
+	if o := a.order(); !slices.Equal(o, []string{"send", "attendees"}) {
+		t.Errorf("writes %v, want the email then the attendee's status", o)
+	}
+	contains(t, "the next GET", a.get(t), "PARTSTAT=ACCEPTED:mailto:"+answerMe)
+}
+
+// The alias was invited, then the account's own address on the same event,
+// which Proton added itself once the person had deleted pcb's: that
+// invitation is answered as any direct one, whatever the record and the
+// switch say.
+func TestAliasDirectInvitationIsAnswered(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{true, false} {
+		for _, deleted := range []bool{true, false} {
+			for _, agent := range []bool{true, false} {
+				t.Run(fmt.Sprintf("switch %v, record deleted %v, by an agent %v", on, deleted, agent), func(t *testing.T) {
+					t.Parallel()
+					a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+					a.f.DeleteEvent(a.cal, a.rowID(t, nil))
+					if deleted { // the organizer's next email shows it
+						a.mail(invite{title: "Kickoff renamed"})
+						a.pass(t, 2*time.Minute)
+					}
+					if got := a.event(t, aliasUID).Deleted; got != deleted {
+						t.Fatalf("precondition: the record says deleted %v, want %v", got, deleted)
+					}
+					start := aliasDay.Unix()
+					a.f.AddEvent(a.cal, protontest.Event{UID: aliasUID, Start: start, End: start + 1800, Author: aliasOrganizer, Card: card(aliasUID, "Kickoff", start, "SEQUENCE:1",
+						"ORGANIZER;CN=Organizer:mailto:"+aliasOrganizer, meAttendee("NEEDS-ACTION"))})
+					a.setSwitch(t, on)
+					a.pass(t, 2*time.Minute)
+					if agent {
+						p, err := a.svc.PreviewRespond(t.Context(), a.aliasRef(), service.AnswerAccepted)
+						if err != nil || p.From != answerMe {
+							t.Fatalf("preview %+v, %v; want the account's address", p, err)
+						}
+						if res, err := a.agentAnswers(t, service.AnswerAccepted, ""); err != nil || res.Reply != "sent" {
+							t.Fatalf("respond = %+v, %v; want sent", res, err)
+						}
+					} else {
+						wantAnswer(t, a.putDAV(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+					}
+					a.wantDirect(t)
+				})
+			}
+		}
+	}
+}
+
+// The record of an event the person deleted is not kept up to date: an answer
+// as the alias to the one Proton added since carries that event's number.
+func TestAliasAnswerAfterADeletedRecord(t *testing.T) {
+	t.Parallel()
+	a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+	e := a.asStored(t)
+	a.f.DeleteEvent(a.cal, a.rowID(t, nil))
+	a.mail(invite{title: "Kickoff renamed"})
+	a.pass(t, 2*time.Minute)
+	if !a.event(t, aliasUID).Deleted {
+		t.Fatal("precondition: the record does not say that the event was deleted")
+	}
+	e.Card = strings.NewReplacer("SEQUENCE:0", "SEQUENCE:3", a.line("NEEDS-ACTION"), "X-PM-TOKEN="+a.token+";"+a.line("NEEDS-ACTION")).Replace(e.Card)
+	a.f.AddEvent(a.cal, e)
+	a.pass(t, 2*time.Minute)
+	wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusNoContent, "")
+	contains(t, "the reply", []byte(a.wantReply(t, 1).ICS), "SEQUENCE:3\r\n")
+}
+
+// A direct answer left unfinished on an event with a record is finished as a
+// direct one, sent once.
+func TestAliasDirectAnswerResumed(t *testing.T) {
+	t.Parallel()
+	t.Run("stopped before the email", func(t *testing.T) {
 		t.Parallel()
 		a := adopted(t, nil, meAttendee("NEEDS-ACTION"))
-		in := store.AnswerIntent{ID: "earlier", CalendarID: a.cal, EventID: a.rowID(t, nil), UID: aliasUID, Answer: "accepted", Sequence: 1,
-			From: answerMe, To: aliasOrganizer, Title: "Kickoff", Step: store.StepPrepared, Created: a.clk.Now(), NextTry: a.clk.Now()}
-		if err := a.answers().Update(t.Context(), func(log *store.AnswerLog) error { log.Intents = append(log.Intents, in); return nil }); err != nil {
-			t.Fatal(err)
+		a.guest.line = func(partstat string) string { return "PARTSTAT=" + partstat + ":mailto:" + answerMe }
+		a.killedAt(t, false, isUpload)
+		a.restart(t)
+		if d := a.idle(t); d != 0 {
+			t.Errorf("waits %v, want nothing left", d)
 		}
+		a.wantDirect(t)
+	})
+	t.Run("an earlier pcb's", func(t *testing.T) {
+		t.Parallel()
+		a := adopted(t, nil, meAttendee("NEEDS-ACTION"))
+		a.earlierAnswer(t, answerMe)
 		if d := a.after(t, 0); d != 0 {
 			t.Errorf("waits %v, want nothing left", d)
 		}
+		a.wantDirect(t)
+	})
+}
+
+// The event names both the alias and the account's own address. Where pcb
+// chooses, the account's answers, as Proton handles it, though the alias is
+// named first; a client that answers as the alias alone is taken at its word.
+func TestAliasAnswerFromEitherAddress(t *testing.T) {
+	t.Parallel()
+	both := aliasGuestLine + "\r\n" + meAttendee("NEEDS-ACTION")
+	t.Run("an agent", func(t *testing.T) {
+		t.Parallel()
+		a := adopted(t, nil, both)
+		if _, err := a.agentAnswers(t, service.AnswerAccepted, ""); err != nil {
+			t.Fatal(err)
+		}
+		a.wantDirect(t)
+	})
+	t.Run("a client that answers as both", func(t *testing.T) {
+		t.Parallel()
+		a := adopted(t, nil, both)
+		wantAnswer(t, a.putDAV(t, partstat(t, a.accepted(t), "NEEDS-ACTION", "ACCEPTED")), http.StatusNoContent, "")
+		a.wantDirect(t)
+	})
+	t.Run("a client that answers as the alias", func(t *testing.T) {
+		t.Parallel()
+		a := adopted(t, nil, both)
+		body := a.accepted(t)
+		a.setSwitch(t, false)
+		wantAnswer(t, a.putDAV(t, body), http.StatusForbidden, "aliases-off")
 		a.wantUntouched(t)
-		a.wantLog(t, "", store.ActivityReplyNotSent)
+		a.setSwitch(t, true)
+		wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+		a.wantReply(t, 1)
+	})
+	t.Run("an agent, the account's address without a key", func(t *testing.T) {
+		t.Parallel()
+		const locked = "keyless@proton.local"
+		a := adopted(t, func(a *aliasRig, _ *store.AliasEvent) { a.f.AddKeylessAddress(a.f.Username, locked) },
+			aliasGuestLine+"\r\n"+strings.Replace(meAttendee("NEEDS-ACTION"), answerMe, locked, 1))
+		p, err := a.svc.PreviewRespond(t.Context(), a.aliasRef(), service.AnswerAccepted)
+		if err != nil || p.From != aliasAddr {
+			t.Errorf("preview %+v, %v; want the alias", p, err)
+		}
 	})
 }
 

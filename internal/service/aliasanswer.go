@@ -38,18 +38,20 @@ var (
 )
 
 // routeAnswer gives a, the answer to the event uid, the route of its email
-// and the SEQUENCE its reply names, when pcb has a record of the event: the
-// record's, as a's rows may have another. Without a record a stays as it is.
+// and the SEQUENCE its reply names, when a is given as the alias of the
+// event's record: the record's, as a's rows may have another. Any other
+// answer stays as it is: without a record, or from one of the account's own
+// addresses, which the organizer invited too. That one is a direct
+// invitation's, whatever the record and the aliases switch say.
 //
 // Its refusals (*WriteRefusal) come before anything is written:
-// RefuseAliasesOff; RefuseAliasNoReply without a reverse alias, with one that
-// is the organizer or the sender (the reply would show them the mailbox), or
-// for an answer that is not the alias's; RefuseInvitation when pcb has no key
-// for the mailbox's address. It takes the keys' lock: not to be called in
-// withKeys.
+// RefuseAliasesOff; RefuseAliasNoReply without a reverse alias, or with one
+// that is the organizer or the sender (the reply would show them the
+// mailbox); RefuseInvitation when pcb has no key for the mailbox's address.
+// It takes the keys' lock: not to be called in withKeys.
 func (l *Local) routeAnswer(uid string, a *AnswerWrite) error {
 	rec, ok := l.aliasFor(uid)
-	if !ok {
+	if !ok || !strings.EqualFold(a.From, rec.Alias) {
 		return nil
 	}
 	to := rec.ReverseAlias
@@ -57,7 +59,7 @@ func (l *Local) routeAnswer(uid string, a *AnswerWrite) error {
 	switch {
 	case !l.aliasesOn():
 		return refused(RefuseAliasesOff, reasonAliasesOff)
-	case to == "", slices.ContainsFunc([]string{rec.Organizer, rec.Sender, a.Organizer}, shown), !strings.EqualFold(a.From, rec.Alias):
+	case to == "", slices.ContainsFunc([]string{rec.Organizer, rec.Sender, a.Organizer}, shown):
 		return refused(RefuseAliasNoReply, reasonAliasNoReply)
 	}
 	_, ks := l.r.acquire()
@@ -83,11 +85,12 @@ func (l *Local) routeAnswer(uid string, a *AnswerWrite) error {
 // one pcb raised, and counts only when the row has other times than the
 // record: those of an update whose write pcb could not confirm yet, whose
 // number the record lacks. The higher one is then the answered version's. The
-// record may be gone (the answer began with it): the row's is then the best
-// known.
+// record may be gone (the answer began with it), or say that the person
+// deleted the event, and is then kept up to date no more: the row's is the
+// best known.
 func (l *Local) numberReply(uid string, a *AnswerWrite) {
 	rec, ok := l.aliasFor(uid)
-	if !ok || rec.Series == nil {
+	if !ok || rec.Series == nil || rec.Deleted {
 		return
 	}
 	seq := rec.Series.Sequence
@@ -111,14 +114,14 @@ func (a AnswerWrite) statuses() []rowStatus {
 }
 
 // aliasReply is the last check of in's email msg, from the account's address
-// from, before it leaves. An event with a record is answered through its
-// alias only: an intent written before pcb knew that route is
-// errDirectReply. Through it, a message that holds one of the account's
+// from, before it leaves. An answer as the alias of the event's record leaves
+// through the reverse alias only: an intent written before pcb knew that route
+// is errDirectReply. Through it, a message that holds one of the account's
 // addresses is errLeaksAccount, and from loses its display name, the person's.
 // A direct reply is left as it is: it comes from the address it names.
 func (l *Local) aliasReply(in store.AnswerIntent, msg mail.Message, from *gpa.Address, addrs []gpa.Address) error {
 	if !in.Aliased() {
-		if _, ok := l.aliasFor(in.UID); ok {
+		if rec, ok := l.aliasFor(in.UID); ok && strings.EqualFold(in.From, rec.Alias) {
 			return errDirectReply
 		}
 		return nil

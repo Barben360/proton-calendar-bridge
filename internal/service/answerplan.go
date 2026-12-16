@@ -210,8 +210,8 @@ func (pl *planner) keyless(email string) bool {
 // body's master counts (accountsOn): the one whose PARTSTAT differs from
 // what the render serves (account.served) is the answer, given from that
 // line's address. There is none when no line differs. When several do, they
-// must give the same answer, and only the first stored one is answered: one
-// REPLY for one PUT, from that address. The other addresses' changed lines
+// must give the same answer, and only the first stored one is answered, the
+// alias of Defaults.Alias last: one REPLY for one PUT, from that address. The other addresses' changed lines
 // get no email and no status: they read back as Proton holds them.
 //
 // Refused (RefuseInvitation): a value other than ACCEPTED, TENTATIVE or
@@ -235,6 +235,9 @@ func (pl *planner) answer(master *row, exceptions map[int64]*row, in ical.Incomi
 		list, err := accountsOn(master, pl.mine)
 		if err != nil {
 			return nil, err
+		}
+		if i := slices.IndexFunc(list, func(a account) bool { return strings.EqualFold(a.email, pl.d.Alias) }); i >= 0 {
+			list = append(slices.Delete(slices.Clone(list), i, i+1), list[i])
 		}
 		for _, acc := range list {
 			l, ok := attendeeLine(in.Master.Comp, acc.email)
