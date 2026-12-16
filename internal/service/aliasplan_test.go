@@ -413,8 +413,8 @@ func TestAliasRequestAdds(t *testing.T) {
 		t.Error("the organizer's alarms are stored")
 	}
 	e := p.Event
-	if e.UID != a.uid || e.Alias != guestAlias || e.ReverseAlias != reverseAlias || e.MailboxID != meAddrID || e.Organizer != aliasOrg || e.Sender != aliasOrg || e.Adding {
-		t.Errorf("the record's identity is wrong (Adding %v)", e.Adding)
+	if e.UID != a.uid || e.Alias != guestAlias || e.ReverseAlias != reverseAlias || e.MailboxID != meAddrID || e.Organizer != aliasOrg || e.Sender != aliasOrg || e.Series.Pending {
+		t.Errorf("the record's identity is wrong (%+v)", e.Series)
 	}
 	if e.Series == nil || e.Series.Sequence != 0 || !e.Series.Stamp.Equal(time.Date(2026, 12, 16, 13, 9, 50, 0, time.UTC)) {
 		t.Errorf("the record's version is %+v", e.Series)
@@ -1223,18 +1223,18 @@ func TestAliasAdopt(t *testing.T) {
 func TestAliasAddingOverItsRows(t *testing.T) {
 	a := newAliasCal(t)
 	first := a.send("event-renamed")
-	a.rec.Adding = true
+	a.rec.Series.Pending = true
 	p := a.deliver(forwarded(t, "event-renamed"))
 	onlyUpdate(t, p.Write, "row-1")
-	if p.Write.Created || p.Event.Adding {
-		t.Errorf("Created %v, Adding %v; want false, false", p.Write.Created, p.Event.Adding)
+	if p.Write.Created || p.Event.Series.Pending {
+		t.Errorf("Created %v, Pending %v; want false, false", p.Write.Created, p.Event.Series.Pending)
 	}
 	wantKind(t, p, store.ActivityAliasAdded) // the activity the crash lost
 	if len(a.rows) != 1 || !p.Event.Series.Stamp.Equal(first.Event.Series.Stamp) {
 		t.Errorf("%d rows; recorded %+v", len(a.rows), p.Event.Series)
 	}
 	// No SEQUENCE comparison: not even with a record that knows a newer one.
-	a.rec.Adding, a.rec.Series.Sequence = true, 9
+	a.rec.Series.Pending, a.rec.Series.Sequence = true, 9
 	onlyUpdate(t, a.plan(forwarded(t, "event-renamed"), false).Write, "row-1")
 	// An unknown sender stays one.
 	f := forwarded(t, "event-renamed")
@@ -1244,10 +1244,8 @@ func TestAliasAddingOverItsRows(t *testing.T) {
 
 // The write of the first email failed: its record is there, no row is.
 func TestAliasAddingWithoutRows(t *testing.T) {
-	planned := newAliasCal(t).plan(forwarded(t, "event-renamed"), false).Event
-	planned.Adding = true
 	a := newAliasCal(t)
-	a.rec = &planned
+	a.fail("event-renamed")
 	p := a.plan(forwarded(t, "event-renamed"), false)
 	wantKind(t, p, store.ActivityAliasAdded)
 	onlyCreate(t, p.Write)
@@ -1255,8 +1253,8 @@ func TestAliasAddingWithoutRows(t *testing.T) {
 	wantSilent(t, a.plan(forwarded(t, "event-renamed", swap{"DTSTAMP:20261216T130950Z", "DTSTAMP:20261216T130949Z"}), false))
 	// Cancelled meanwhile: the retried email must not add it.
 	wantSilent(t, a.send("event-cancelled"))
-	if !a.rec.Adding || !a.rec.Series.Cancelled {
-		t.Errorf("Adding %v, recorded %+v", a.rec.Adding, a.rec.Series)
+	if !a.rec.Adding() || !a.rec.Series.Cancelled {
+		t.Errorf("Adding %v, recorded %+v", a.rec.Adding(), a.rec.Series)
 	}
 	wantSilent(t, a.send("event-renamed"))
 }

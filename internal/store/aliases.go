@@ -29,18 +29,34 @@ type AliasRetry struct {
 	NextTry   time.Time
 }
 
-// AliasEvent is what pcb knows of one invitation's event.
+// AliasEvent is what pcb knows of one invitation's event. ChangedAt is the
+// DTSTAMP of the last email that moved the series or cancelled it whole: a
+// date's email written before it says nothing of the series as it is now.
 type AliasEvent struct {
 	UID, CalendarID                string
 	Alias, ReverseAlias, MailboxID string                 // MailboxID: the address ID the email arrived at
 	Organizer, Sender              string                 // Sender: whose email added the event
-	Adding                         bool                   // recorded, not yet seen in Proton
 	Series                         *AliasVersion          // nil: single dates only
 	Dates                          map[int64]AliasVersion // by RECURRENCE-ID, unix seconds
 	Digest                         string                 // ical.SharedSignedDigest of the series
-	AnsweredAt, RestoreUntil, Ends time.Time              // Ends zero: no end
+	ChangedAt                      time.Time
+	AnsweredAt, RestoreUntil, Ends time.Time // Ends zero: no end
 	Deleted                        bool
 	DeletedDates                   []int64
+}
+
+// Adding reports whether nothing of e was seen in Proton yet: its rows
+// missing then says nothing, where the person deleted any other event.
+func (e AliasEvent) Adding() bool {
+	if e.Series != nil && !e.Series.Pending {
+		return false
+	}
+	for _, v := range e.Dates {
+		if !v.Pending {
+			return false
+		}
+	}
+	return true
 }
 
 // AliasVersion is the newest version of an event, or of one of its dates,
@@ -49,8 +65,12 @@ type AliasVersion struct {
 	Sequence  int
 	Stamp     time.Time
 	Cancelled bool
-	// ICS is the VEVENT to write again should Proton delete the row; dates
-	// only. Empty: no row is expected (a date the series' move dropped).
+	// Pending: not yet seen in Proton. Its write may have failed, so a
+	// missing row is not one the person deleted.
+	Pending bool
+	// ICS is the VEVENT to write again: a date's, should Proton delete the
+	// row, or a pending one's. Empty: no row is expected, or it is the
+	// series', once written.
 	ICS []byte
 }
 
