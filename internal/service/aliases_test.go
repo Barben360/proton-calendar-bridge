@@ -1018,6 +1018,50 @@ func TestAliasTwentyAnHour(t *testing.T) {
 	a.wantStarts(t, uid(24), icsTime(aliasDay.Add(time.Hour)))
 }
 
+// A pass reads the log as often whatever waits in it: an email that is not due
+// yet, over the hourly limit or behind another of its event costs no reading.
+func TestAliasWaitingEmailsCostNoReading(t *testing.T) {
+	t.Parallel()
+	var loads atomic.Int32
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.svc.SetWriteFault(func(stage string) error {
+			if stage == "aliases-load" {
+				loads.Add(1)
+			}
+			return nil
+		})
+	})
+	count := func() int32 {
+		loads.Store(0)
+		a.pass(t, 10*time.Second)
+		return loads.Load()
+	}
+	none := count()
+	if none == 0 {
+		t.Fatal("no reading of the log was counted")
+	}
+	now := a.clk.Now()
+	if err := a.aliases().Update(t.Context(), func(l *store.AliasLog) error {
+		l.Added = slices.Repeat([]time.Time{now}, 20)
+		for i := range 50 {
+			later := store.AliasRetry{MessageID: fmt.Sprintf("later-%d", i), UID: fmt.Sprintf("later-%d", i), Time: now, NextTry: now.Add(time.Hour)}
+			over := store.AliasRetry{MessageID: fmt.Sprintf("over-%d", i), UID: fmt.Sprintf("over-%d", i), Time: now, NextTry: now, OverLimit: true}
+			behind := store.AliasRetry{MessageID: fmt.Sprintf("behind-%d", i), UID: "later-0", Time: now}
+			l.Retries = append(l.Retries, later, over, behind)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	opened := a.opened()
+	if n := count(); n != none {
+		t.Errorf("the log is read %d times with 150 emails waiting, want %d as with none", n, none)
+	}
+	if n := a.opened() - opened; n != 0 || len(a.aliasLog(t).Retries) != 150 {
+		t.Errorf("%d messages opened, %d emails waiting; want none and 150", n, len(a.aliasLog(t).Retries))
+	}
+}
+
 // The emails over the limit are opened again only for a free place.
 func TestAliasLimitFreedOneByOne(t *testing.T) {
 	t.Parallel()

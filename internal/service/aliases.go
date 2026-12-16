@@ -196,7 +196,9 @@ func (r *aliasReading) ended(ctx context.Context) bool {
 func (r *aliasReading) stopping() bool { return r.serve.Err() != nil }
 
 // retry tries the emails of Retries that are due, oldest first. One whose
-// event has an earlier email there waits for it, whatever its own time.
+// event has an earlier email there waits for it, whatever its own time. The
+// log is read again only after a try: those that wait, maybe by the hundred,
+// cost nothing at each pass.
 func (r *aliasReading) retry(ctx context.Context) error {
 	log, err := r.l.loadAliases()
 	if err != nil {
@@ -206,10 +208,6 @@ func (r *aliasReading) retry(ctx context.Context) error {
 		if r.ended(ctx) {
 			return nil
 		}
-		// Read again: what came before may have changed it.
-		if log, err = r.l.loadAliases(); err != nil {
-			return err
-		}
 		now := r.l.o.Now()
 		if now.Before(e.NextTry) || heldBack(log, e.UID, e.MessageID) || e.OverLimit && aliasLimit(log.Added, now) > 0 {
 			continue
@@ -218,16 +216,20 @@ func (r *aliasReading) retry(ctx context.Context) error {
 			if err := r.refused(ctx, e, now); err != nil {
 				return err
 			}
-			continue
-		}
-		unread, err := r.handle(ctx, e)
-		if err != nil {
-			return err
-		}
-		if unread != nil {
-			if err := r.failed(ctx, e, unread, r.l.unreadable()); err != nil {
+		} else {
+			unread, err := r.handle(ctx, e)
+			if err != nil {
 				return err
 			}
+			if unread != nil {
+				if err := r.failed(ctx, e, unread, r.l.unreadable()); err != nil {
+					return err
+				}
+			}
+		}
+		// That may have let the next ones go, or used the hour's last place.
+		if log, err = r.l.loadAliases(); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -611,7 +613,7 @@ func retried(log store.AliasLog, uid string) bool {
 // loadAliases is the aliases' log.
 func (l *Local) loadAliases() (store.AliasLog, error) {
 	log, err := l.aliases.Load()
-	if err != nil {
+	if err = cmp.Or(err, l.fault("aliases-load")); err != nil {
 		return log, l.aliasFileFail(err)
 	}
 	return log, nil
