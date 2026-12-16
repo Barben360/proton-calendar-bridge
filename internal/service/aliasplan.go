@@ -160,6 +160,13 @@ func (m aliasMail) about(ev store.AliasEvent) bool {
 	return strings.EqualFold(m.Organizer, ev.Organizer) && strings.EqualFold(m.Alias, ev.Alias)
 }
 
+// copyFor reports whether m is the email of ev's organizer to another alias
+// of the person, invited beside ev's own, which gets the same in its email.
+func (m aliasMail) copyFor(ev store.AliasEvent) bool {
+	return !strings.EqualFold(m.Alias, ev.Alias) && strings.EqualFold(m.Organizer, ev.Organizer) &&
+		slices.ContainsFunc(m.all(), func(we ical.WriteEvent) bool { _, ok := attendeeLine(we.Comp, ev.Alias); return ok })
+}
+
 // mayChange reports whether m comes from a known sender: the one whose
 // email added ev, until the organizer's own address wrote (takeOver), or that
 // address. ORGANIZER alone proves nothing: every guest holds the file.
@@ -239,8 +246,8 @@ type aliasPlanner struct {
 // that name the same organizer and alias get one, from the organizer's own
 // address alone.
 //
-// Not newer, a deleted event and the cancellation of an unknown one plan
-// nothing, Kind empty. An event whose own row is gone (for single dates,
+// Not newer, a deleted event, the cancellation of an unknown one and the copy
+// sent to another alias of the person (copyFor) plan nothing, Kind empty. An event whose own row is gone (for single dates,
 // the date's) was deleted by the person: the record says so from then on.
 // The caller first looks for it in the other calendars.
 //
@@ -259,7 +266,7 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 	}
 	known := len(current.Rows) > 0
 	switch {
-	case rec == nil && !known && m.Cancel, rec != nil && rec.Deleted:
+	case rec == nil && !known && m.Cancel, rec != nil && (rec.Deleted || m.copyFor(*rec)):
 		return out, nil
 	case rec == nil && known && !adopt:
 		return ignored(reasonAliasThere)

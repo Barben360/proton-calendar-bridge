@@ -189,6 +189,41 @@ func TestAliasTakeoverOutlivesARefusedChange(t *testing.T) {
 	a.wantActivity(t, "Kickoff: Added from your alias", "Moved: Ignored: Proton Calendar refused the change", "Hijacked"+ignoredSender)
 }
 
+// The organizer invited two aliases of the person: the email sent to the other
+// one says nothing new of the event, and the activity does not show it. It
+// does once the event's own alias is no longer among the guests.
+func TestAliasCopyForAnotherAliasIsSilent(t *testing.T) {
+	t.Parallel()
+	const second = "second@alias.example.org"
+	both := func(ics string) string {
+		return strings.Replace(ics, "BEGIN:VEVENT\r\n", "BEGIN:VEVENT\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:"+second+"\r\n", 1)
+	}
+	toSecond := func(a *aliasRig, ics string) {
+		a.f.AddForwarded(a.f.Username, protontest.ForwardedMail{Alias: second, ReverseAlias: "second-reverse@simplelogin.example.org", Sender: aliasOrganizer, ICS: ics})
+	}
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		ics := both(a.ics(invite{title: "Kickoff"}))
+		a.mailFrom(toolSender, toolReverse, ics)
+		toSecond(a, ics)
+	})
+	moved := both(a.ics(invite{title: "Moved", start: aliasDay.Add(time.Hour), seq: 1}))
+	toSecond(a, moved) // first: the event waits for its own alias's
+	a.pass(t, 2*time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.trusts(t, toolSender, toolReverse)
+	a.mailFrom(toolSender, toolReverse, moved)
+	a.pass(t, 2*time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay.Add(time.Hour)))
+	a.wantActivity(t, "Kickoff: Added from your alias", "Moved: Updated by the organizer")
+
+	const ignored = ": Ignored: it does not match the event in your calendar"
+	toSecond(a, strings.ReplaceAll(a.ics(invite{title: "Without you", seq: 2}), aliasAddr, second))
+	toSecond(a, strings.ReplaceAll(both(a.ics(invite{title: "Someone else's", seq: 2})), aliasOrganizer, "other@example.net"))
+	a.pass(t, 2*time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay.Add(time.Hour)))
+	a.wantActivity(t, "Kickoff: Added from your alias", "Moved: Updated by the organizer", "Without you"+ignored, "Someone else's"+ignored)
+}
+
 // Of a header that comes twice, pcb cannot tell which one the forwarding
 // service wrote: such an email changes nothing, be it the organizer's by one
 // of them.
