@@ -17,16 +17,27 @@ const aliasesVersion = 1
 type AliasLog struct {
 	Position time.Time            // how far the mail was read; zero: never read
 	Handled  map[string]time.Time // message ID → its time: the emails dealt with
-	Retries  []AliasRetry         // the emails to try again
+	Retries  []AliasRetry         // the emails to try again, oldest first
+	Stopped  AliasRetry           // the email the reading stopped at, as it could not be read; no MessageID: none
 	Added    []time.Time          // when each new event of the last hour was added
 	Events   []AliasEvent         // one record per event
 }
 
-// AliasRetry is an email whose handling failed and is tried again at NextTry.
+// AliasRetry is an email not dealt with yet, tried again at NextTry: its
+// handling failed or was cut short, or it waits, for an earlier email of its
+// event or for the hourly limit of new events.
 type AliasRetry struct {
 	MessageID string
-	Attempts  int
-	NextTry   time.Time
+	UID       string    // its event; empty while the email was never read
+	Time      time.Time // when the email was received: the order of an event's emails
+	First     bool      // met by the first reading, which may adopt an event already there
+	Attempts  int       // the tries that failed; waiting is not one
+	Since     time.Time // the first failure; zero: none
+	NextTry   time.Time // zero: at the next reading
+	OverLimit bool      // it waits for the hourly limit
+	// Kind is the activity of the write last sent: the rows may hold it
+	// already, and the next try then finds nothing left to write.
+	Kind ActivityKind
 }
 
 // AliasEvent is what pcb knows of one invitation's event. ChangedAt is the
@@ -104,7 +115,7 @@ func (a *Aliases) Load() (AliasLog, error) { return a.file().load() }
 // nothing is written.
 func (a *Aliases) Update(ctx context.Context, fn func(*AliasLog) error) error {
 	return a.file().update(ctx, fn, func(l AliasLog) bool {
-		return l.Position.IsZero() && len(l.Handled) == 0 && len(l.Retries) == 0 && len(l.Added) == 0 && len(l.Events) == 0
+		return l.Position.IsZero() && len(l.Handled) == 0 && len(l.Retries) == 0 && l.Stopped.MessageID == "" && len(l.Added) == 0 && len(l.Events) == 0
 	})
 }
 

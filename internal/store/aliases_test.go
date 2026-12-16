@@ -37,8 +37,10 @@ func TestAliasesRoundTrip(t *testing.T) {
 	want := store.AliasLog{
 		Position: at,
 		Handled:  map[string]time.Time{"msg-1": at.Add(-time.Hour), "msg-2": at},
-		Retries:  []store.AliasRetry{{MessageID: "msg-3", Attempts: 2, NextTry: at.Add(time.Minute)}},
-		Added:    []time.Time{at.Add(-time.Minute), at},
+		Retries: []store.AliasRetry{{MessageID: "msg-3", UID: "secret-uid-43", Time: at.Add(-time.Minute), First: true, Attempts: 2,
+			Since: at.Add(-time.Second), NextTry: at.Add(time.Minute), OverLimit: true, Kind: store.ActivityAliasCancelled}},
+		Stopped: store.AliasRetry{MessageID: "msg-4", Time: at, Attempts: 1, Since: at, NextTry: at.Add(30 * time.Second)},
+		Added:   []time.Time{at.Add(-time.Minute), at},
 		Events: []store.AliasEvent{{
 			UID: "secret-uid-42", CalendarID: "cal",
 			Alias: "secret.alias@simplelogin.test", ReverseAlias: "reverse.zed@simplelogin.test", MailboxID: "addr-1",
@@ -63,7 +65,7 @@ func TestAliasesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"secret.alias@simplelogin.test", "secret-uid-42", "reverse.zed", "boss@elsewhere.test"} {
+	for _, s := range []string{"secret.alias@simplelogin.test", "secret-uid-42", "secret-uid-43", "reverse.zed", "boss@elsewhere.test"} {
 		if bytes.Contains(raw, []byte(s)) {
 			t.Errorf("aliases.sealed holds %q in clear", s)
 		}
@@ -187,6 +189,7 @@ func TestAliasesEachPartKeepsTheFile(t *testing.T) {
 		"position": {Position: at},
 		"handled":  {Handled: map[string]time.Time{"m": at}},
 		"retries":  {Retries: []store.AliasRetry{{MessageID: "m"}}},
+		"stopped":  {Stopped: store.AliasRetry{MessageID: "m"}},
 		"added":    {Added: []time.Time{at}},
 		"events":   {Events: []store.AliasEvent{{UID: "u"}}},
 	} {

@@ -108,6 +108,11 @@ type Health struct {
 	// Answers are the answers not finished that raise an alert, one each
 	// (PendingAnswer); read from the account's sealed log.
 	Answers []PendingAnswer `json:"answers_pending,omitempty"`
+	// AliasesOn is the account's aliases switch.
+	AliasesOn bool `json:"aliases_on,omitempty"`
+	// AliasMailFailingSince is since when, in this process, pcb could not
+	// read the emails of the aliases; nil while it can, or with the switch off.
+	AliasMailFailingSince *time.Time `json:"alias_mail_failing_since,omitempty"`
 }
 
 // PassHealth is the last sync pass. OK is true for a pass that got through
@@ -279,6 +284,11 @@ type live struct {
 	// mailOK is whether Proton lets the session use mail, as last read with
 	// invites, nil while unknown.
 	mailOK *bool
+	// aliasesAt is when the mailbox was last read for the aliases'
+	// invitations, aliasesWait until when Proton asked to wait (zero: it did
+	// not), aliasesFailing since when that mail cannot be read (nil: it can).
+	aliasesAt, aliasesWait time.Time
+	aliasesFailing         *time.Time
 }
 
 func newLive(now time.Time, active time.Duration) *live {
@@ -453,10 +463,14 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 		ok := *v.mailOK
 		h.MailAvailable = &ok
 	}
+	failing := v.aliasesFailing // replaced whole, never written again
 	v.mu.Unlock()
 
 	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
-		h.AnswersOn = st.Answers
+		h.AnswersOn, h.AliasesOn = st.Answers, st.Aliases
+		if st.Aliases {
+			h.AliasMailFailingSince = failing
+		}
 	}
 	if log, err := l.answers.Load(); err == nil {
 		h.Answers = pendingAnswers(log, func(id string) bool { _, ok := l.answerFirst.Load(id); return ok })

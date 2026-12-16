@@ -45,6 +45,9 @@ var (
 	// it again will not change that: no alias header, no calendar file, one
 	// over 1 MiB, or one that does not decrypt.
 	ErrUnusable = errors.New("the message is not a usable invitation")
+	// ErrNoKey is the ErrUnusable of a message received at an address whose
+	// key was not given: one added to the account since, or locked.
+	ErrNoKey = fmt.Errorf("%w: no key for the receiving address", ErrUnusable)
 )
 
 // Listed is a message ListForwarded kept.
@@ -212,7 +215,7 @@ func ReadForwarded(ctx context.Context, c *api.Client, id string, keys map[strin
 	}
 	kr := keys[m.AddressID]
 	if kr == nil {
-		return Forwarded{}, fmt.Errorf("%w: no key for the receiving address", ErrUnusable)
+		return Forwarded{}, ErrNoKey
 	}
 	keyPacket, err := base64.StdEncoding.DecodeString(att.KeyPackets)
 	if err != nil {

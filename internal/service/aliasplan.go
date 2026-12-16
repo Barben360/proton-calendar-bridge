@@ -35,6 +35,7 @@ const (
 	reasonAliasThere      = "the event was already in your calendar"
 	reasonAliasRecurrence = "Proton Calendar cannot store how it repeats"
 	reasonAliasOver       = "the event is over"
+	reasonAliasRefused    = "Proton Calendar refused the change" // or never took it (aliasGiveUp)
 )
 
 // aliasRestoreWindow is how long after a series' email pcb puts back the
