@@ -222,14 +222,15 @@ It is off by default and needs Proton to allow mail for the account. Which email
 
 - **New invitations.** While it serves the account, pcb looks for new ones after a sync, at most once a minute. It adds them to your default calendar (or the first one it can write to), with that calendar's default reminders. The first time, it looks 30 days back. An event that is already over is not added.
 - **Changes.** When the organizer moves, edits or cancels the event, pcb applies it. Your reminders and the event's colour stay. Your answer stays too, unless the event's times or repetition changed or the organizer's email carries another one. A cancelled event stays in the calendar, marked cancelled.
-- **Who can change it.** Only an email from the organizer's own address, or from the address that sent the first invitation. Any other is ignored.
-- **Deleting and moving.** An event you delete in Proton's apps stays deleted, and one you move to another calendar is followed there. If you move a single date of a series alone, the organizer's later changes to that date are not applied.
+- **Who can change it.** Only an email from the organizer's own address, or from the address that first sent the invitation to the alias. Any other is ignored. Another guest who writes to the alias before the organizer does can be that first sender: [security](security.md#email-read-for-your-aliases).
+- **Deleting.** A whole event you delete in Proton's apps stays deleted. A single date you delete while its series stays is not remembered, as Proton deletes such dates by itself too: the organizer's next change to the series or to that date can bring it back, and pcb can put back at its next syncs a changed date you delete within 10 minutes of the organizer's email about the series.
+- **Moving.** An event you move to another calendar is followed there. If you move a single date of a series alone, the organizer's later changes to that date are not applied.
 - **The activity** (`pcb account answers`, or RECENT ACTIVITY in `pcb-ui`) lists the events added, updated and cancelled, and the emails ignored, with the reason.
 
 **Answering** works as for any invitation, from your calendar app or [an agent](agents.md#answering-an-invitation), and needs the **answers** switch on as well. Proton's web app shows no answer buttons on these events.
 
 - The organizer sees the alias, not your Proton address: the email goes through SimpleLogin, which passes it on as the alias.
-- pcb sends nothing if the reply would show one of the account's addresses, for example in the event's title or place, or in a comment an agent adds (`pcb:reply-not-sent`). Answering again does not help: take the address out of the comment, or reply to the email in Proton Mail. An address that merely contains yours there is refused too, such as `jean-marc@example.org` when yours is `marc@example.org`. pcb does not recognise other spellings of yours: `marc+work@example.org`, or the same name on another Proton domain.
+- pcb sends nothing if the reply would show one of the account's addresses, for example in the event's title or place, or in a comment an agent adds (`pcb:reply-not-sent`). Answering again does not help: take the address out of the comment, or reply to the email in Proton Mail. An address that merely contains yours there is refused too, such as `jean-marc@example.org` when yours is `marc@example.org`. The event's identifier (UID), the organizer's address and the alias do not count: every answer repeats them. pcb does not recognise other spellings of yours: `marc+work@example.org`, or the same name on another Proton domain.
 - If Thunderbird does not offer to answer, restart it: it may not know yet that this alias is you.
 - An answer given with a link in the email goes to the organizer, not to pcb: your calendar shows it with the organizer's next update at best.
 
@@ -239,7 +240,8 @@ Limits:
 - An email in Spam or Trash is not read, nor one that Proton flags as phishing or as failing the sender's DMARC check, nor one whose subject SimpleLogin starts with `[Possible phishing attempt]`. The activity does not list them. If SimpleLogin encrypts what it forwards with your PGP key, pcb does not see the invitation.
 - At most 20 new events an hour for each account; the others are added later.
 - An email pcb fails to read or apply is tried again after 30 seconds, 2 minutes, 10 minutes, then every hour, and given up after 7 days. A change Proton refuses for good is given up at once. The activity says so.
-- An invitation is left out when your Proton address is invited too (Proton adds that one), when the event was already in your calendar, or when Proton cannot store how it repeats.
+- An invitation is left out when your Proton address is invited too (Proton adds that one), or when Proton cannot store how it repeats.
+- An invitation whose event is already in your calendar is left out too, but at the first reading: pcb then takes the event up when it names the same organizer and alias and the email comes from the organizer's own address.
 - An invitation to a single date of a series is shown but cannot be answered (`pcb:invitation-occurrence`).
 - When the organizer changes a series, Proton may remove the dates changed on their own; pcb puts those that still hold back at its next syncs.
 

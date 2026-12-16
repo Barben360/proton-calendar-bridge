@@ -12,7 +12,7 @@ Design: `spec/designs/2026-12-16-alias-invitations-design.md`, whose §9 holds w
 - **Who may change an event.** The organizer's own address, or the sender whose email added the event.
 - **Answering.** With the answers switch on too, by the paths and the exactly-once steps of decision 0025. The email goes from the mailbox's address to SimpleLogin's reverse alias, and the status is recorded by writing the event again.
 - **Refusals.** Aliases switch off: `pcb:aliases-off`. No usable reverse alias: `pcb:alias-no-reply`. A reply that holds one of the account's addresses: `pcb:reply-not-sent`, final, nothing sent.
-- **Alert.** `alias-mail-unread`, a warning after an hour without being able to read the mail; `pcb-ui` notifies it.
+- **Alert.** `alias-mail-unread`, a warning after an hour without being able to read the mail, or `aliases.sealed`; `pcb-ui` notifies it.
 
 Why:
 - Automatic, rather than a file to import or an agent to ask: Proton never moves these events, so anything else leaves a meeting at its old time.
@@ -25,6 +25,8 @@ Why:
 Consequences and limits:
 - pcb now reads received email, and changes the calendar without an action of the person's, for these events only.
 - A forged change from a domain without DMARC cannot be told from a real one (author). `docs/security.md` says so.
+- The first sender is not checked against the organizer: a guest who writes to the alias before the organizer does can change the event from then on, and receives the answers until a later email from the organizer is applied. `docs/security.md` says so.
+- A single date deleted while its series stays can come back, as Proton deletes such dates by itself too.
 - The address check does not know other spellings of an address (`name+tag@`, the same name on another Proton domain), and refuses an address that contains one of the account's.
 - After a logout, only events whose invitation came from the organizer's own address in the last 30 days are taken up again.
 - Cost if wrong: `internal/proton/mail/forwarded.go`, `internal/store/aliases.go`, `internal/service/alias*.go` and the switch. Turning the switch off returns pcb to decision 0025.

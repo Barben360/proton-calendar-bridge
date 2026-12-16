@@ -27,7 +27,7 @@ Non-goals:
 - answering one occurrence of a series (as decision 0025);
 - forwarded emails SimpleLogin encrypts with a PGP key: the calendar file is not listed as an attachment.
 
-What would make it a failure even if it works: an email read that is not a forwarded invitation; an event changed by someone who is not its organizer; an event the person deleted coming back while the switch stays on; the Proton address in a reply.
+What would make it a failure even if it works: an email read that is not a forwarded invitation; an event changed by someone who is not its organizer; an event the person deleted coming back while the switch stays on; the Proton address in a reply. The limits accepted in §4.3 (who sends first, forged senders) and §5.2 (one date deleted alone) are known.
 
 ## 3. Approaches
 
@@ -72,15 +72,18 @@ The email is ignored, with its reason in the activity list, when:
 - one of the account's own addresses is an attendee too: Proton handles it;
 - the calendar file does not parse, or is not `METHOD:REQUEST` or `CANCEL`.
 
+An email the listing itself leaves out (§4.1 and the flags of §4.3) has no line there: pcb never opens it.
+
 A missing `Reply-To`, or one equal to the organizer's or the original sender's address, does not stop the event; it makes it unanswerable (§6).
 
 ### 4.3 What anybody can do
 
 Anyone who knows an alias can make an event appear, as anyone who knows the Proton address can today. They can do no more:
-- an update or cancellation is applied only to an event pcb added itself, for the same `ORGANIZER` and the same alias, **and from a known sender**: the one whose email added the event, or the `ORGANIZER`'s own address **[call]**. `ORGANIZER` alone proves nothing, as any other guest holds the file and could move the meeting. The first sender counts because a shared calendar or a booking tool does not send from the `ORGANIZER`'s address. An update from anyone else (an assistant, say) is ignored and shown in the activity list;
-- the stored reverse alias is replaced only by an email that passes this check, so a forged update cannot redirect the answers;
-- a message Proton flags as phishing or failing DMARC is ignored. Its automatic **spam** flag does not count while the message is outside Spam: a genuine Google cancellation carried it in the inbox [live]. Also ignored: one whose subject SimpleLogin starts with `[Possible phishing attempt]`;
-- **accepted limit [author]**: SimpleLogin quarantines or marks a forged sender whose domain publishes a DMARC policy, and forwards the others unmarked [source]. A forged change from a domain without DMARC therefore cannot be told from a real one. `docs/security.md` says so;
+- an update or cancellation is applied only to an event pcb added itself, for the same `ORGANIZER` and the same alias, **and from a known sender**: the one whose email added the event, or the `ORGANIZER`'s own address **[call]**. `ORGANIZER` alone proves nothing, as any other guest holds the file and could move the meeting. The first sender counts because a shared calendar or a booking tool does not send from the `ORGANIZER`'s address. Nothing checks that it is the organizer's (the accepted limit below). An update from anyone else (an assistant, say) is ignored and shown in the activity list;
+- the stored reverse alias is replaced only by an email that passes this check and is applied;
+- **accepted limit: the first sender**. Another guest can be the one whose email adds the event: it takes the event's file, the alias, and an email that arrives before the organizer's own. From then on pcb trusts that address to change or cancel the event, and the answers go to the reverse alias of that email, until a later email from the `ORGANIZER`'s address is applied. `docs/security.md` says so;
+- a message Proton flags as phishing or failing DMARC is ignored. Its automatic **spam** flag does not count while the message is outside Spam: a genuine Google cancellation carried it in the inbox [live]. Also ignored: one whose subject SimpleLogin starts with `[Possible phishing attempt]`. The listing leaves both out, without a line in the activity list;
+- **accepted limit [author]**: SimpleLogin quarantines or marks a forged sender whose domain publishes a DMARC policy, and forwards the others unmarked [source]. A forged change from a domain without DMARC therefore cannot be told from a real one, and can also redirect the answers, as its `Reply-To` is stored. `docs/security.md` says so;
 - an email whose UID is already in the calendar without pcb having added it changes nothing;
 - at most 20 new events an hour per account **[call]**; the rest wait for the next hour.
 
@@ -88,7 +91,7 @@ Anyone who knows an alias can make an event appear, as anyone who knows the Prot
 
 ### 5.1 The record
 
-A sealed per-account file, `aliases.sealed`, beside `answers.sealed`: the position in time, the IDs handled in the last 10 minutes before it, the emails to try again, and one record per event, written before the event is added so that a crash in between loses nothing: calendar, UID, alias, reverse alias, organizer, first sender, the person's last answer and its time, latest `SEQUENCE` and `DTSTAMP`, per occurrence too, and whether the person deleted it. A record goes 30 days after the event's last occurrence. `pcb logout` deletes the file.
+A sealed per-account file, `aliases.sealed`, beside `answers.sealed`: the position in time, the IDs handled in the last 10 minutes before it, the emails to try again, and one record per event, written before the event is added so that a crash in between loses nothing: calendar, UID, alias, reverse alias, organizer, first sender, the person's last answer and its time, latest `SEQUENCE` and `DTSTAMP`, per occurrence too, and whether the person deleted it. A record goes 30 days after the event's last occurrence, at a reading, so only while the switch is on; that of a series without an end stays. Turning the switch off keeps the file, `pcb logout` deletes it.
 
 `pcb logout` also turns the switch off, as it does the answers switch. The first reading with no file (a first use, or after a logout) looks 30 days back, and it alone may adopt an event already in the calendar whose organizer and alias match the email's, and only from the organizer's own address **[call]**: any other guest holds the file too, and would receive the later answers. An event a booking tool sent is therefore not taken up again after a logout. Known limit: what the person deleted in those 30 days comes back then, its mark being gone with the file.
 
@@ -119,7 +122,7 @@ What Google sends [live]: after a change of title, the series with its `SEQUENCE
 
 **The answer on an update [call].** The update's `PARTSTAT` for the alias is taken. When it says `NEEDS-ACTION`, an earlier answer is kept if the start, the end and the rule did not change, and reset if they did, as Proton resets a direct invitation (E20 15.1). Google does the same itself: `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time [live]. An update written (`DTSTAMP`) before the person's last answer never changes that answer.
 
-**An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. The other calendars are read from Proton, not from the cache: a move made a moment ago counts. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored. One date moved alone, while its series stays, is left where the person put it: the organizer's later changes to that date are not applied, and the activity list says so **[call]**.
+**An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. The other calendars are read from Proton, not from the cache: a move made a moment ago counts. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored. One date deleted alone, while its series stays, is not remembered, since Proton deletes such rows by itself: the organizer's next change to the series or to that date can bring it back, and a changed date whose row goes within 10 minutes of the series' email is put back at the next passes. One date moved alone, while its series stays, is left where the person put it: the organizer's later changes to that date are not applied, and the activity list says so **[call]**.
 
 An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). A failed write holds back the later emails of the same event only. What Proton refuses is not sent twice; what still fails after 7 days and 6 attempts is given up, with a line in the activity list **[call]**. The listing goes on where it stopped, at most 1,000 messages a call.
 
@@ -133,8 +136,9 @@ Needs the **answers** switch too **[call]**: one switch reads mail, the other se
 | Email | from that address to the organizer | from the mailbox's address (the one the forwarded email arrived at) to the reverse alias [live] |
 | Recording the status | `PUT …/attendees/{id}` | the event rewritten through `events/sync`: the `PUT` is refused, 422/2501 [live] |
 
-- **The alias is "own" for its event only** **[call]**: the code that asks "is this address the account's?" (`ownAddresses`) gets the record's alias for that UID. The principal's `calendar-user-address-set` lists the aliases of the live records, so that Thunderbird recognises the person among the guests.
-- **Before sending**, pcb checks that neither the reply's calendar file, its text, nor its subject holds any of the account's addresses. If one does, nothing is sent and the answer is refused.
+- **The alias is "own" for its event only** **[call]**: the code that asks "is this address the account's?" (`ownAddresses`) gets the record's alias for that UID, whatever the aliases switch says: turned off, the event stays the person's. While the switch is on, the principal's `calendar-user-address-set` lists the aliases of the live records, so that Thunderbird recognises the person among the guests.
+- **Before sending**, pcb checks that neither the reply's calendar file, its text, nor its subject holds any of the account's addresses, the login address included, percent-encoded or not. Left out of the check, as every reply repeats them: the UID, the organizer's address and the alias, with a `CN` or `EMAIL` that is that same address, unless it is one of the account's. If one is found, nothing is sent and the answer is refused for good (`pcb:reply-not-sent`).
+- **The reply**: its `SEQUENCE` is the record's, or the row's when that is higher and the row has other times than the record; its sender has no display name, which would be the person's; the keys asked for are the reverse alias's, so it is never encrypted end to end to the organizer.
 - **No usable reverse alias**: refused 403 `pcb:alias-no-reply`, "this invitation can only be answered from its email".
 - **An organizer's change that arrives while an answer is unfinished** is applied at once **[call]**: an answer can be retried for hours, and the event must not stay at its old time. The answer then ends by today's rule for direct invitations (`standing`, dropped when the `SEQUENCE` rose), extended to a move that leaves the `SEQUENCE` unchanged. If its email may have left, the activity list says that the organizer may hold an answer to the earlier version.
 - **The aliases switch off**: the events left behind are no longer answerable, 403 `pcb:aliases-off`, since their time may be out of date, and their aliases leave `calendar-user-address-set` **[call]**. An answer already begun finishes.
@@ -143,7 +147,7 @@ Where the answer does not show: Proton's web app still says the address is not a
 
 ## 7. What the person sees
 
-- `pcb account aliases on|off`, the `aliases` field of `pcb account list --json`, ctl `POST /v2/accounts/{id}/aliases`. Turning it on needs Proton to allow mail, else exit 10, as the answers switch.
+- `pcb account aliases on|off`, the `aliases` field of `pcb account list --json` and its `ALIASES` column, ctl `POST /v2/accounts/{id}/aliases`. Turning it on needs Proton to allow mail, else exit 10, as the answers switch.
 - pcb-ui, **Invitations** block, under Proton's own setting:
 
 ```
@@ -153,7 +157,7 @@ Where the answer does not show: Proton's web app still says the address is not a
 ```
 
 - Recent activity: added, updated, cancelled, ignored with its reason. Titles are shown there, never logged.
-- An alert, `alias-mail-unread`, a warning when the mail could not be read for an hour, because events may be out of date.
+- An alert, `alias-mail-unread`, a warning when the mail could not be read, or `aliases.sealed` opened, for an hour, because events may be out of date. pcb-ui notifies it.
 - `docs/security.md` says which emails are read; `docs/commands.md`, `docs/desktop.md` and `docs/thunderbird.md` say what works and what does not.
 
 Turning the switch off stops reading at once. The events stay, no longer updated; the records are kept, so that turning it on again resumes **[call]**.

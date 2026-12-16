@@ -96,7 +96,7 @@ On Windows there is no service: `pcb install` and every `pcb service` command ex
 
 With several accounts, a command about one account names it: `--account ADDRESS|LOCAL-ID`, or the environment variable `PCB_ACCOUNT`.
 
-This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...` and `account caldav|mcp|answers|restart|remove`. `pcb login` takes no `--account`: the username chooses.
+This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...` and `account caldav|mcp|answers|aliases|restart|remove`. `pcb login` takes no `--account`: the username chooses.
 
 | Accounts | No account named | A selector that names no account |
 |---|---|---|
