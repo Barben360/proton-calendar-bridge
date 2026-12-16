@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 type seen struct {
 	method, path string
 	body         []byte
+	query        url.Values
 }
 
 // tap records every request the client sends. When set, log is told
@@ -47,7 +49,7 @@ func (tp *tap) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	tp.mu.Lock()
-	tp.reqs = append(tp.reqs, seen{r.Method, r.URL.Path, body})
+	tp.reqs = append(tp.reqs, seen{r.Method, r.URL.Path, body, r.URL.Query()})
 	log, cut := tp.log, tp.cuts[r.Method+" "+r.URL.Path]
 	tp.mu.Unlock()
 	if log != nil {
@@ -98,6 +100,15 @@ func (tp *tap) sent(method, path string) []seen {
 		if s.method == method && s.path == path {
 			out = append(out, s)
 		}
+	}
+	return out
+}
+
+// queries returns the query of each request to method and path, in order.
+func (tp *tap) queries(method, path string) []url.Values {
+	var out []url.Values
+	for _, s := range tp.sent(method, path) {
+		out = append(out, s.query)
 	}
 	return out
 }

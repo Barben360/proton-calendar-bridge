@@ -59,6 +59,7 @@ type mailState struct {
 	deny       bool
 	recipients map[string]*crypto.Key // lowercased email → its key (SetRecipientKey)
 	sent       []SentMail
+	forwarded  map[string][]*forwardedRec // username → forwarded emails (AddForwarded)
 }
 
 // SentMail returns every email sent so far, in order: a copy.
@@ -109,6 +110,14 @@ func (f *Fake) serveMail(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusForbidden, 9101, "Access token does not have sufficient scope")
 	case route == "GET /core/v4/keys":
 		f.serveKeys(w, r)
+	case route == "GET /mail/v4/messages":
+		f.serveForwardedList(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/mail/v4/messages/") &&
+		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/mail/v4/messages/"), "/"):
+		f.serveForwarded(w, r, strings.TrimPrefix(r.URL.Path, "/mail/v4/messages/"), false)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/mail/v4/attachments/") &&
+		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/mail/v4/attachments/"), "/"):
+		f.serveForwarded(w, r, strings.TrimPrefix(r.URL.Path, "/mail/v4/attachments/"), true)
 	case route == "POST /mail/v4/messages/send/direct":
 		f.serveSendDirect(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/mail/v4/messages/") &&

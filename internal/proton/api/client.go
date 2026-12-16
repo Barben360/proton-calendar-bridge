@@ -153,7 +153,8 @@ func (c *Client) SetTokens(t Tokens) {
 	c.tk = t
 }
 
-// Get sends a GET, decoding the JSON answer into out (may be nil).
+// Get sends a GET, decoding the JSON answer into out (may be nil). An out of
+// type *[]byte receives the raw body of a 2xx answer instead (a download).
 func (c *Client) Get(ctx context.Context, path string, query url.Values, out any) error {
 	return c.Do(ctx, http.MethodGet, path, query, nil, out)
 }
@@ -295,6 +296,10 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 				continue
 			}
 			return fmt.Errorf("%s: %w", where, err)
+		}
+		if raw, ok := out.(*[]byte); ok && status >= 200 && status < 300 {
+			*raw = data // a download (an attachment): the body is not JSON
+			return nil
 		}
 		if status >= 200 && status < 300 {
 			perr := parse(method, path, status, hdr, data)
