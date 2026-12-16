@@ -215,6 +215,51 @@ func TestAliasRowTheRecordLacks(t *testing.T) {
 	}
 }
 
+// exdate22 makes series2-request a series without the 22nd, sent after the
+// change of that date (series2-date-moved).
+var exdate22 = []swap{
+	{"RRULE:FREQ=DAILY;COUNT=4", "RRULE:FREQ=DAILY;COUNT=4\nEXDATE;TZID=Europe/Paris:20261222T110000"},
+	{"DTSTAMP:20261216T131319Z", "DTSTAMP:20261216T131600Z"},
+}
+
+// A write Proton took though pcb saw it refused for good: the rows say what
+// the record could not.
+func TestAliasRefusedThoughWritten(t *testing.T) {
+	t.Run("a date the series leaves out stays out", func(t *testing.T) {
+		a := newAliasCal(t)
+		a.unconfirmed("series2-request", exdate22...)
+		wantSilent(t, a.send("series2-date-moved"))
+		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T10:00, SEQUENCE 0, alias 0 of 2`)
+	})
+	t.Run("a cancelled date stays cancelled", func(t *testing.T) {
+		a := newAliasCal(t)
+		a.send("series2-request")
+		a.unconfirmed("series2-date-cancelled")
+		a.send("series2-request", swap{"SUMMARY:onedate 1", "SUMMARY:renamed"}, swap{"DTSTAMP:20261216T131319Z", "DTSTAMP:20261216T131700Z"})
+		if v := a.rec.Dates[one22]; !v.Cancelled || v.Sequence != 2 {
+			t.Errorf("the 22nd is recorded as cancelled %v, SEQUENCE %d; want its row's: true, 2", v.Cancelled, v.Sequence)
+		}
+		wantSilent(t, a.send("series2-date-moved"))
+		wantRows(t, a,
+			`series: CONFIRMED "renamed" at 21T10:00, SEQUENCE 0, alias 0 of 2`,
+			`22T10:00: CANCELLED "onedate 1" at 22T10:00, SEQUENCE 2, alias 0 of 2`)
+	})
+}
+
+// A series that was never written is no reference: the date its next email
+// leaves out is dropped, though the lost one left it out too.
+func TestAliasPendingSeriesIsNoReference(t *testing.T) {
+	a := newAliasCal(t)
+	a.fail("series2-request", exdate22[0])
+	a.send("series2-date-moved")
+	if a.at(one22) == nil {
+		t.Fatal("precondition: the date is not there")
+	}
+	a.send("series2-request", exdate22...)
+	wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T10:00, SEQUENCE 0, alias 0 of 2`)
+	wantDates(t, a)
+}
+
 // A move that was written though pcb never knew is still a move when its
 // email is planned again over it.
 func TestAliasMoveUnconfirmed(t *testing.T) {
@@ -270,11 +315,10 @@ func TestAliasMoveUnconfirmed(t *testing.T) {
 	})
 	// Invited to a date first, then to the series, which leaves it out.
 	t.Run("the first email of the series, with EXDATE", func(t *testing.T) {
-		at22 := []swap{{"RRULE:FREQ=DAILY;COUNT=4", "RRULE:FREQ=DAILY;COUNT=4\nEXDATE;TZID=Europe/Paris:20261222T110000"}, {"DTSTAMP:20261216T131319Z", "DTSTAMP:20261216T131600Z"}}
 		a := newAliasCal(t)
 		a.send("series2-date-moved")
-		a.unconfirmed("series2-request", at22...)
-		a.send("series2-request", at22...)
+		a.unconfirmed("series2-request", exdate22...)
+		a.send("series2-request", exdate22...)
 		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T10:00, SEQUENCE 0, alias 0 of 2`)
 		wantDates(t, a)
 	})

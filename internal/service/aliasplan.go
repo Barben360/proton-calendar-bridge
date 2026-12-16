@@ -442,9 +442,7 @@ func (pl *aliasPlanner) adopt() bool {
 		if !guest || !strings.EqualFold(calAddress(organizer.Value), pl.ev.Organizer) || r.resignable() != nil {
 			return store.AliasVersion{}, false
 		}
-		status, _ := r.stored.Get("STATUS")
-		seq, _ := sequence(r.stored)
-		return store.AliasVersion{Sequence: seq, Stamp: stampOf(r.stored), Cancelled: strings.EqualFold(status.Value, "CANCELLED")}, true
+		return versionOfRow(r), true
 	}
 	if pl.master != nil {
 		v, ok := version(pl.master)
@@ -523,21 +521,25 @@ func (pl *aliasPlanner) stale(rid int64, stamp time.Time) bool {
 	if stamp.Before(pl.ev.ChangedAt) {
 		return true
 	}
-	return pl.ev.Series != nil && stamp.Before(pl.ev.Series.Stamp) && ical.Excludes(pl.known, rid)
+	return pl.ev.Series != nil && stamp.Before(pl.ev.Series.Stamp) && ical.Excludes(pl.reference(), rid)
+}
+
+// reference is the series an email is compared with: as the record last
+// confirmed it, and as its row holds it only when the record confirms none.
+// The zero Component when there is neither.
+func (pl *aliasPlanner) reference() ical.Component {
+	if pl.known.Name == "" && pl.master != nil {
+		return pl.master.stored
+	}
+	return pl.known
 }
 
 // moves reports whether c, the series sent, moves it: from where the record
 // last confirmed it, not from its row, which may hold c already by a write
-// pcb did not see confirmed. The row counts only when the record confirms
-// no series.
+// pcb did not see confirmed (reference).
 func (pl *aliasPlanner) moves(c ical.Component) bool {
-	switch {
-	case pl.known.Name != "":
-		return moved(pl.known, c)
-	case pl.master != nil:
-		return moved(pl.master.stored, c)
-	}
-	return false
+	ref := pl.reference()
+	return ref.Name != "" && moved(ref, c)
 }
 
 // seriesTimes is what the record keeps of the series c to tell its next
@@ -648,6 +650,12 @@ func versionOf(c ical.Component, cancelled bool) store.AliasVersion {
 	return store.AliasVersion{Sequence: seq, Stamp: stampOf(c), Cancelled: cancelled}
 }
 
+// versionOfRow is the version of a row the record does not know.
+func versionOfRow(r *row) store.AliasVersion {
+	status, _ := r.stored.Get("STATUS")
+	return versionOf(r.stored, strings.EqualFold(status.Value, "CANCELLED"))
+}
+
 // dropDates deletes the changed dates that the series' email, written at
 // stamp, leaves out: all of them when it moves the series, else those an
 // EXDATE newly names. The dates the email names stay, and those written
@@ -680,7 +688,11 @@ func (pl *aliasPlanner) keepDates(rids []int64) error {
 		if slices.Contains(rids, rid) {
 			continue
 		}
-		if err := pl.restate(rid, pl.ev.Dates[rid], pl.floor); err != nil {
+		v, ok := pl.ev.Dates[rid]
+		if !ok {
+			v = versionOfRow(pl.dates[rid])
+		}
+		if err := pl.restate(rid, v, pl.floor); err != nil {
 			return err
 		}
 	}
