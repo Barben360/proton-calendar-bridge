@@ -111,7 +111,8 @@ type Health struct {
 	// AliasesOn is the account's aliases switch.
 	AliasesOn bool `json:"aliases_on,omitempty"`
 	// AliasMailFailingSince is since when, in this process, pcb could not
-	// read the emails of the aliases; nil while it can, or with the switch off.
+	// read the emails of the aliases, or its own log of them (aliases.sealed);
+	// nil while it can, or with the switch off.
 	AliasMailFailingSince *time.Time `json:"alias_mail_failing_since,omitempty"`
 }
 
@@ -286,7 +287,8 @@ type live struct {
 	mailOK *bool
 	// aliasesAt is when the mailbox was last read for the aliases'
 	// invitations, aliasesWait until when Proton asked to wait (zero: it did
-	// not), aliasesFailing since when that mail cannot be read (nil: it can).
+	// not), aliasesFailing since when that mail, or aliases.sealed, cannot be
+	// read (nil: both can).
 	aliasesAt, aliasesWait time.Time
 	aliasesFailing         *time.Time
 }

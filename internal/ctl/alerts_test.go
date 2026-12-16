@@ -452,7 +452,7 @@ func TestAliasMailAlert(t *testing.T) {
 	ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
 	want := []ctl.Alert{{Account: "acc", Code: "alias-mail-unread", Severity: "warning",
 		Message: "pcb could not read the invitations sent to your aliases for an hour: their events may be out of date",
-		Fix:     "run pcb login; if it stays, run pcb account aliases off"}}
+		Fix:     "run pcb login; if it stays, run pcb logout, pcb login, then pcb account aliases on (the logout also turns the answers switch off and deletes the unfinished answers, the activity and what pcb kept of these events)"}}
 	if got := alerts(true, ago(59*time.Minute)); len(got) != 0 {
 		t.Errorf("after 59 minutes: %+v, want none", got)
 	}

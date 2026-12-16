@@ -64,7 +64,8 @@ type aliasReading struct {
 // account's switch is on: first the emails to try again that are due, then,
 // at most once a minute, the new ones, oldest first, then the dates Proton
 // deleted by itself. It never fails the pass: what went wrong is in the log,
-// in aliases.sealed and in Health.
+// in aliases.sealed and in Health, which counts an error of the reading, such
+// as aliases.sealed that cannot be opened, as mail that cannot be read.
 func (l *Local) readAliases(ctx context.Context, v *live) {
 	on, now := l.aliasesOn(), l.o.Now()
 	v.mu.Lock()
@@ -81,7 +82,9 @@ func (l *Local) readAliases(ctx context.Context, v *live) {
 	ctx, cancel := l.aliasContext(ctx)
 	defer cancel()
 	err := serveGuarded(l.serveLog(), "reading the alias invitations", func() error { return r.run(ctx, due) })
+	failed := r.unread
 	if err != nil && !r.stopping() {
+		failed = err
 		l.serveLog().Warn("the alias invitations could not be read", "error_class", errorClass(err), "cause", answerCause(err), "error", unclassified(err))
 	}
 	log, err := l.loadAliases()
@@ -98,9 +101,9 @@ func (l *Local) readAliases(ctx context.Context, v *live) {
 		v.aliasesWait = l.o.Now().Add(r.wait)
 	}
 	switch {
-	case r.unread != nil && v.aliasesFailing == nil:
+	case failed != nil && v.aliasesFailing == nil:
 		v.aliasesFailing = &now
-	case r.unread == nil && r.listed && !stopped:
+	case failed == nil && r.listed && !stopped:
 		v.aliasesFailing = nil
 	}
 }

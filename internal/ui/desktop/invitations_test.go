@@ -236,6 +236,26 @@ func TestAliasesToggle(t *testing.T) {
 	}
 }
 
+// Nothing changes when turning it off is refused: the switch still shows on,
+// with the reason.
+func TestAliasesToggleStaysOnAfterARefusedOff(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.Aliases = true })
+	const msg = "the login state file cannot be written"
+	f.act.err = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New(msg), Hint: "check the disk"}
+	sw := f.toggle(aliasesLabel)
+	test.Tap(sw)
+	f.wait()
+	if got := f.act.got(); !slices.Equal(got, []string{"aliases a1 off"}) {
+		t.Fatalf("calls = %v, want one to turn it off", got)
+	}
+	if !sw.On || sw.Disabled() {
+		t.Errorf("switch on=%v disabled=%v, want on and usable", sw.On, sw.Disabled())
+	}
+	if !f.has(msg) {
+		t.Errorf("the refusal is not shown: %v", f.texts())
+	}
+}
+
 // Signed out, the switch cannot be turned on, whatever call of the pane ends;
 // on (a session that expired), it stays usable and a tap turns it off.
 func TestAliasesToggleSignedOut(t *testing.T) {

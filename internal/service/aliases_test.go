@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/ctl"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -1067,6 +1068,73 @@ func TestAliasMailFailureKeepsPass(t *testing.T) {
 	if s := a.health(t).AliasMailFailingSince; s != nil {
 		t.Errorf("failing since %v with the switch off", s)
 	}
+}
+
+// aliasAlerts are the alerts of the aliases' mail, as the account shows them.
+func (a *aliasRig) aliasAlerts(t *testing.T) []ctl.Alert {
+	t.Helper()
+	h := a.health(t)
+	return slices.DeleteFunc(ctl.Alerts(ctl.AlertInput{Account: "acc", Login: service.Status{Phase: "ready"}, Health: &h, Now: a.clk.Now()}),
+		func(al ctl.Alert) bool { return al.Code != ctl.CodeAliasMailUnread })
+}
+
+// aliases.sealed that cannot be opened stops the reading: after an hour the
+// alert says so. It clears once the file reads again, or by the way out it
+// names: a logout, a login and the switch turned on.
+func TestAliasLogUnreadableRaisesTheAlert(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+	path := a.aliases().Path
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damage := func() {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("garbage"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage()
+	a.pass(t, time.Minute)
+	a.pass(t, 59*time.Minute)
+	if got := a.aliasAlerts(t); len(got) != 0 {
+		t.Errorf("59 minutes after the first failure: %+v, want no alert", got)
+	}
+	a.pass(t, time.Minute)
+	if got := a.aliasAlerts(t); len(got) != 1 {
+		t.Fatalf("an hour after the first failure: %+v, want one alert", got)
+	}
+
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.pass(t, time.Minute)
+	if s := a.health(t).AliasMailFailingSince; s != nil {
+		t.Errorf("failing since %v though the file reads again", s)
+	}
+
+	damage()
+	a.pass(t, time.Minute)
+	a.pass(t, time.Hour)
+	if got := a.aliasAlerts(t); len(got) != 1 {
+		t.Fatalf("damaged again for an hour: %+v, want one alert", got)
+	}
+	a.stop(t)
+	a.reopen(t)
+	if _, err := a.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	a.clk.advance(2 * time.Minute) // the login guard
+	a.signIn(t)
+	a.setSwitch(t, true)
+	a.mail(invite{uid: "second@example.org", title: "Second"})
+	a.restart(t)
+	a.pass(t, 2*time.Hour)
+	if s := a.health(t).AliasMailFailingSince; s != nil {
+		t.Errorf("failing since %v after a logout and a login", s)
+	}
+	a.wantStarts(t, "second@example.org", icsTime(aliasDay))
 }
 
 // A reading is cut at its time limit, which leaves room in a minute for the
