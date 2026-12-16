@@ -37,15 +37,19 @@ const (
 type AnswerWrite struct {
 	MasterID, AttendeeID string // the row, and the account's attendee on it
 	From, Organizer      string // the invited address of the account; ORGANIZER
-	Answer               mail.Answer
-	Previous             int           // the row's status for the account
-	NoReply              bool          // the account's ATTENDEE carries SCHEDULE-AGENT=CLIENT
-	Upgrade              bool          // the master row carries an AddressKeyPacket
-	Exceptions           []AttendeeRef // the exception rows to reset
-	Sequence             int
-	Title                string
-	Event                ical.Component // the stored master, for the REPLY
-	Ends                 time.Time      // last occurrence's end; zero for no end
+	// MailFrom and MailTo are the addresses the email goes from and to when
+	// the invitation came through an alias, which From then is: the mailbox's
+	// and the reverse alias (routeAnswer). Both empty for a direct one.
+	MailFrom, MailTo string
+	Answer           mail.Answer
+	Previous         int           // the row's status for the account
+	NoReply          bool          // the account's ATTENDEE carries SCHEDULE-AGENT=CLIENT
+	Upgrade          bool          // the master row carries an AddressKeyPacket
+	Exceptions       []AttendeeRef // the exception rows to reset
+	Sequence         int
+	Title            string
+	Event            ical.Component // the stored master, for the REPLY
+	Ends             time.Time      // last occurrence's end; zero for no end
 	// Seen: the person answered the event as Event and Sequence hold it (a
 	// CalDAV PUT, executeAnswer). An event the organizer changed since is
 	// then not answered (answerNow).

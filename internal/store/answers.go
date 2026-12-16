@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"path/filepath"
@@ -59,16 +60,31 @@ type AnswerIntent struct {
 	AttendeeID                   string
 	Exceptions                   []IntentAttendee // exception rows to reset
 	Upgrade                      bool             // the master row carried an AddressKeyPacket
-	From, To, Title              string
-	ProtonOrganizer              bool
-	DraftID                      string
-	Step                         AnswerStep
-	Created                      time.Time // when the answer was recorded (alerts' Since)
-	SendAt                       time.Time // when the send call was made (the 15-minute grace)
-	Attempts                     int       // 0-based: answerBackoff(Attempts) is the next wait
-	NextTry, Ends                time.Time // Ends zero: no end
-	Alarms                       []IntentAlarm
+	From, To, Title              string           // the invited address and the organizer's, as the reply names them
+	// MailFrom and MailTo are the addresses the email goes from and to when
+	// they are not From and To: the mailbox's and the alias's reverse alias,
+	// for an invitation received on an alias. Both empty otherwise, as in an
+	// intent written before they were kept.
+	MailFrom, MailTo string
+	ProtonOrganizer  bool
+	DraftID          string
+	Step             AnswerStep
+	Created          time.Time // when the answer was recorded (alerts' Since)
+	SendAt           time.Time // when the send call was made (the 15-minute grace)
+	Attempts         int       // 0-based: answerBackoff(Attempts) is the next wait
+	NextTry, Ends    time.Time // Ends zero: no end
+	Alarms           []IntentAlarm
 }
+
+// Aliased reports whether the answer is to an invitation received on an
+// alias.
+func (in AnswerIntent) Aliased() bool { return in.MailTo != "" }
+
+// Sender is the account's address the email goes from.
+func (in AnswerIntent) Sender() string { return cmp.Or(in.MailFrom, in.From) }
+
+// Recipient is the address the email goes to.
+func (in AnswerIntent) Recipient() string { return cmp.Or(in.MailTo, in.To) }
 
 // ActivityKind is what an activity entry records.
 type ActivityKind string

@@ -95,6 +95,15 @@ const (
 	// RefuseAnswerInFlight (503): another answer is still in flight after
 	// the pre-send budget (override S3 of the phase 2 plan).
 	RefuseAnswerInFlight = "pcb:answer-in-flight"
+	// The refusals (403) of an answer to an invitation received on an alias
+	// (routeAnswer), before anything is written.
+	//
+	// RefuseAliasesOff: the aliases switch is off, so the event may be out of
+	// date.
+	RefuseAliasesOff = "pcb:aliases-off"
+	// RefuseAliasNoReply: there is no address to reply to that hides the
+	// account's from the organizer.
+	RefuseAliasNoReply = "pcb:alias-no-reply"
 )
 
 // WriteRefusal is a write the bridge refuses (CalDAV 403), or an answer to

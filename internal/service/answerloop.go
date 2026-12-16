@@ -285,7 +285,7 @@ func (l *Local) resumeReply(ctx context.Context, in *store.AnswerIntent) (ended 
 		if wait := l.answerRate.wait(l.o.Now()); wait > 0 {
 			return false, tooManyAnswers(wait)
 		}
-		rcp, err := l.recipient(run, in.To)
+		rcp, err := l.recipient(run, in.Recipient())
 		if err != nil {
 			return false, err
 		}

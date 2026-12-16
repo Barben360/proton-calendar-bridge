@@ -6,6 +6,8 @@ package service_test
 // GET, aliases.sealed, the activity and the calls made.
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,7 +48,7 @@ type aliasRig struct {
 // hooks, and waits for its first pass.
 func newAliasRig(t *testing.T, fo protontest.Options, setup func(a *aliasRig)) *aliasRig {
 	t.Helper()
-	a := &aliasRig{answerRig: &answerRig{rig: newRig(t, fo, nil)}}
+	a := &aliasRig{answerRig: &answerRig{rig: newRig(t, fo, nil), guest: aliasGuest(aliasUID)}}
 	a.f.SetDefaultCalendar(a.f.Username, a.cal)
 	a.pc = api.New(a.f.Session(t, a.f.Username), api.Options{BaseURL: a.f.URL, Limiter: rate.NewLimiter(rate.Inf, 1)})
 	a.wire()
@@ -59,6 +61,12 @@ func newAliasRig(t *testing.T, fo protontest.Options, setup func(a *aliasRig)) *
 	return a
 }
 
+// aliasGuest is the alias on the event uid, added from an email.
+func aliasGuest(uid string) guest {
+	token := sha1.Sum([]byte(uid + aliasAddr))
+	return guest{uid, hex.EncodeToString(token[:]), func(partstat string) string { return "PARTSTAT=" + partstat + ";RSVP=TRUE:mailto:" + aliasAddr }}
+}
+
 func (a *aliasRig) wire() {
 	a.answerRig.wire()
 	a.svc.UnpacedCalls()
@@ -68,6 +76,9 @@ func (a *aliasRig) restart(t *testing.T) {
 	t.Helper()
 	a.reopen(t)
 	a.hook(nil, nil)
+	a.mu.Lock()
+	a.writes = nil
+	a.mu.Unlock()
 	a.wire()
 	a.run(t)
 }
@@ -203,13 +214,13 @@ func (a *aliasRig) dav(t *testing.T, cal, uid string) string {
 	return ""
 }
 
-// wantServed: uid's object over CalDAV holds each of lines.
-func (a *aliasRig) wantServed(t *testing.T, uid string, lines ...string) {
+// wantServed: the event's object over CalDAV holds each of lines.
+func (a *aliasRig) wantServed(t *testing.T, lines ...string) {
 	t.Helper()
-	got := a.dav(t, a.cal, uid)
+	got := a.dav(t, a.cal, a.uid)
 	for _, l := range lines {
 		if !strings.Contains(got, l+"\r\n") {
-			t.Fatalf("%s as served lacks %q:\n%s", uid, l, got)
+			t.Fatalf("the event as served lacks %q:\n%s", l, got)
 		}
 	}
 }
@@ -294,7 +305,7 @@ func TestAliasEventAppears(t *testing.T) {
 		a.mail(invite{title: "Kickoff"})
 	})
 	a.wantStarts(t, aliasUID, icsTime(aliasDay))
-	a.wantServed(t, aliasUID, "SUMMARY:Kickoff")
+	a.wantServed(t, "SUMMARY:Kickoff")
 	a.wantActivity(t, "Kickoff: Added from your alias")
 	ev := a.event(t, aliasUID)
 	if ev.CalendarID != a.cal || ev.Adding() || ev.Alias != aliasAddr || ev.ReverseAlias != aliasReverse {
@@ -706,7 +717,7 @@ func TestAliasCancelUnconfirmedShownOnce(t *testing.T) {
 	sends := a.sendCalls()
 	a.pass(t, 30*time.Second)
 	a.pass(t, time.Minute)
-	a.wantServed(t, aliasUID, "STATUS:CANCELLED")
+	a.wantServed(t, "STATUS:CANCELLED")
 	a.wantActivity(t, "Kickoff: Added from your alias", "Kickoff: Cancelled by the organizer")
 	if a.sendCalls() != sends {
 		t.Error("the cancellation was sent again")
@@ -788,7 +799,7 @@ func TestAliasDatesDeletedByProtonComeBack(t *testing.T) {
 	a.wantStarts(t, aliasUID, series)
 	a.pass(t, 10*time.Second)
 	a.wantStarts(t, aliasUID, series, date)
-	a.wantServed(t, aliasUID, "SUMMARY:Daily renamed")
+	a.wantServed(t, "SUMMARY:Daily renamed")
 	// The organizer changed nothing: no activity.
 	a.wantActivity(t, "Daily: Added from your alias", "Daily: Updated by the organizer", "Daily renamed: Updated by the organizer")
 

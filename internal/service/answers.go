@@ -102,10 +102,13 @@ func replyOf(noReply bool) string {
 // releases the PUT's write first: answer waits for its turn, which the
 // calendar's lock must not delay, and takes the lock itself.
 func (l *Local) executeAnswer(ctx context.Context, w *write, uid string, p planned) error {
+	a := *p.Answer
+	if err := l.routeAnswer(uid, &a); err != nil {
+		return planError(err)
+	}
 	alarms := l.holdAlarms(w.calID, uid, p.Personal)
 	defer l.releaseAlarms(alarms)
 	w.unlock()
-	a := *p.Answer
 	a.Seen = true // p was planned on the version the client's PUT holds
 	_, err := l.answer(ctx, w.calID, uid, a, alarms, "")
 	return err
@@ -156,12 +159,13 @@ func (l *Local) alarmsOf(h *waitingAlarms) []PersonalWrite {
 //     answer still unfinished sends nothing more (answerAgain); a different
 //     one is waited for. The answers switch is then read again: turned off
 //     meanwhile, nothing is sent (ErrPreconditionFailed);
-//  2. unless NoReply, how to seal the organizer's email, read before the
+//  2. unless NoReply, how to seal the email to its recipient, read before the
 //     calendar's lock is taken: a slow answer holds up no sync nor write;
 //  3. the rows, read again from Proton (answerNow): an answer settled while
 //     this one waited may have upgraded the row, or recorded this very answer
 //     (a client that repeats its PUT), which then sends nothing;
-//  4. the rate (RefuseTooManyAnswers), NoReply answers aside;
+//  4. the rate (RefuseTooManyAnswers), NoReply answers aside, and for an
+//     alias's event whether its rows can be written again;
 //  5. the intent, recorded before any call that changes anything. From here
 //     on the answer runs to its end even when the caller hangs up;
 //  6. the upgrade of an auto-added row, the REPLY unless NoReply, then the
@@ -198,19 +202,19 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 	var rcp mail.Recipient
 	var lookupErr error // told once the answer is known to need its email
 	if !a.NoReply {
-		rcp, lookupErr = l.recipient(pre, a.Organizer)
+		rcp, lookupErr = l.recipient(pre, a.recipient())
 	}
 	w, err := l.beginWrite(pre, calID)
 	if err != nil {
 		return AnswerOutcome{}, l.unsent(ctx, pre, calID, err)
 	}
 	defer w.unlock()
-	organizer := a.Organizer
+	recipient := a.recipient()
 	a, group, err := l.answerNow(pre, w, uid, a)
 	if err != nil {
 		return AnswerOutcome{}, l.unsent(ctx, pre, calID, err)
 	}
-	if !strings.EqualFold(a.Organizer, organizer) {
+	if !strings.EqualFold(a.recipient(), recipient) {
 		return AnswerOutcome{}, preconditionFailed() // rcp is another person's
 	}
 	// From here to the intent the calendar's lock is held: alarms saved
@@ -236,6 +240,11 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 			return AnswerOutcome{}, tooManyAnswers(wait)
 		}
 	}
+	if a.MailTo != "" { // no email for a status that could not be written
+		if _, err := l.planStatuses(pre, w, uid, group, a.statuses()); err != nil {
+			return AnswerOutcome{}, l.unsent(ctx, pre, calID, err)
+		}
+	}
 	if err := l.sendable(pre); err != nil {
 		return AnswerOutcome{}, l.unsent(ctx, pre, calID, err)
 	}
@@ -243,7 +252,7 @@ func (l *Local) answer(ctx context.Context, calID, uid string, a AnswerWrite, al
 	run, cancelRun := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(l.answerSend, sendBudget))
 	defer cancelRun()
 	in := newIntent(calID, uid, a, personal, comment, l.o.Now())
-	in.ProtonOrganizer = rcp.Internal
+	in.ProtonOrganizer = rcp.Internal && !in.Aliased()
 	if err := l.updateAnswers(ctx, func(log *store.AnswerLog) error { log.Intents = append(log.Intents, in); return nil }); err != nil {
 		return AnswerOutcome{}, err
 	}
@@ -428,7 +437,7 @@ func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWri
 	if !live {
 		return AnswerWrite{}, cache.Group{}, preconditionFailed()
 	}
-	own := l.ownAddresses() // before withKeys: it takes the keys' lock itself
+	own := l.ownFor(uid) // before withKeys: it takes the keys' lock itself
 	var now AnswerWrite
 	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
 		var err error
@@ -442,6 +451,9 @@ func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWri
 	}
 	if a.Seen && !a.sameMeeting(now) {
 		return AnswerWrite{}, cache.Group{}, preconditionFailed()
+	}
+	if err := l.routeAnswer(uid, &now); err != nil {
+		return AnswerWrite{}, cache.Group{}, planError(err)
 	}
 	now.NoReply, now.AlarmsOnChange = a.NoReply, a.AlarmsOnChange
 	return now, g, nil
@@ -499,6 +511,7 @@ func newIntent(calID, uid string, a AnswerWrite, personal []PersonalWrite, comme
 		Answer: string(a.Answer), Comment: comment, NoReply: a.NoReply, Sequence: a.Sequence, Previous: a.Previous,
 		Meeting:    ical.SharedSignedDigest(a.Event),
 		AttendeeID: a.AttendeeID, Upgrade: a.Upgrade, From: a.From, To: a.Organizer, Title: a.Title,
+		MailFrom: a.MailFrom, MailTo: a.MailTo,
 		Step: store.StepPrepared, Created: now, NextTry: now.Add(answerBackoff(0)), Ends: a.Ends, Alarms: intentAlarms(personal),
 	}
 	for _, x := range a.Exceptions {
@@ -725,16 +738,16 @@ func (l *Local) noteVerification(err error) {
 	}
 }
 
-// recipient reads how an email to the organizer is sealed, on the session of
+// recipient reads how an email to the address to is sealed, on the session of
 // Serve's account.
-func (l *Local) recipient(ctx context.Context, organizer string) (rcp mail.Recipient, err error) {
+func (l *Local) recipient(ctx context.Context, to string) (rcp mail.Recipient, err error) {
 	var account string
 	if err := l.onWriter(func(_ *cache.Cache, s *served) error { account = s.account; return nil }); err != nil {
 		return rcp, err
 	}
 	err = l.answerCall(ctx, account, func(ctx context.Context, c *api.Client) error {
 		var err error
-		rcp, err = mail.LookupRecipient(ctx, c, organizer)
+		rcp, err = mail.LookupRecipient(ctx, c, to)
 		return err
 	})
 	return rcp, err
@@ -808,25 +821,29 @@ func (j answerJournal) Sending(ctx context.Context) error {
 // (mail.Send). When ctx's time ran out during the send, the read back that
 // Send makes on it cannot run: it is made here, within readBackTimeout. A
 // ctx that was cancelled (Serve ends) gets none: the next start reads it.
-// answerMu is held.
+// Every email of an answer leaves from here: on the route in holds, after
+// aliasReply's checks. answerMu is held.
 func (l *Local) sendReply(ctx context.Context, account string, in *store.AnswerIntent, event ical.Component, rcp mail.Recipient) mail.Result {
 	_, ks := l.r.acquire()
 	defer l.r.release(ks)
 	if ks == nil || ks.account != account {
 		return mail.Result{Outcome: mail.OutcomeNotSent, Cause: fmt.Errorf("%w: %w", errNotTried, errKeysDropped())}
 	}
-	from, kr, ok := ks.sender(in.From)
+	from, kr, ok := ks.sender(in.Sender())
 	if !ok {
-		return l.neverSent(ctx, account, *in, errors.New("the invited address has no unlocked key"))
+		return l.neverSent(ctx, account, *in, errors.New("the address to send from has no unlocked key"))
 	}
-	msg, err := mail.BuildReply(mail.Reply{From: in.From, To: in.To, ProtonOrganizer: rcp.Internal,
+	msg, err := mail.BuildReply(mail.Reply{From: in.From, To: in.To, ProtonOrganizer: rcp.Internal && !in.Aliased(),
 		Answer: mail.Answer(in.Answer), Comment: in.Comment, Event: event, Now: l.o.Now()})
+	if err == nil {
+		err = l.aliasReply(*in, msg, &from, ks.u.Addresses)
+	}
 	if err != nil {
 		return l.neverSent(ctx, account, *in, err)
 	}
 	res := l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeNotSent}, func(ctx context.Context, c *api.Client) mail.Result {
 		l.answerRate.add(l.o.Now())
-		return mail.Send(ctx, c, from, kr, in.To, rcp, msg, in.DraftID, answerJournal{l, in}, l.o.Now)
+		return mail.Send(ctx, c, from, kr, in.Recipient(), rcp, msg, in.DraftID, answerJournal{l, in}, l.o.Now)
 	})
 	if res.Outcome == mail.OutcomeUnknown && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return l.resolveReply(context.WithoutCancel(ctx), account, *in)
@@ -879,6 +896,9 @@ func refusedForGood(ctx context.Context, err error) bool {
 type rowStatus struct {
 	eventID, attendeeID string
 	status              int
+	// token is the attendee's on an alias's event, whose rows are written
+	// whole (statusHeld): whether Proton then keeps the ID is not known.
+	token string
 }
 
 // recorded is what recordAnswer did when it did not fail.
@@ -897,6 +917,11 @@ var errNotReadBack = errors.New("the answer could not be read back")
 // not hold yet. It then reads the rows back into the cache, and does not
 // fail only when they hold all of it, whatever Proton answered: every write
 // may be repeated. Alarms that Proton refuses for good are left out.
+//
+// On an alias's event the statuses are one write of their rows
+// (syncStatuses), and the event's record says last when it was answered
+// (answeredAlias): a failure there is repaired by the next try, which finds
+// the rows as they should be.
 //
 // What the rows read back hold is marked in in (Previous, Exceptions): the
 // caller records in on a failure, and an answer given elsewhere from then on
@@ -931,7 +956,14 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 		return recorded{}, err
 	}
 	answer := mail.Answer(in.Answer).Status()
-	want := []rowStatus{{in.EventID, s.now.AttendeeID, answer}}
+	status := func(eventID, attendeeID string, status int) rowStatus {
+		x := rowStatus{eventID: eventID, attendeeID: attendeeID, status: status}
+		if in.Aliased() {
+			x.token = tokenOf(rowOf(s.group, eventID), attendeeID)
+		}
+		return x
+	}
+	want := []rowStatus{status(in.EventID, s.now.AttendeeID, answer)}
 	var writes []rowStatus
 	if s.now.Previous != answer {
 		writes = append(writes, want[0])
@@ -940,13 +972,13 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 	for _, x := range s.now.Exceptions {
 		i := slices.IndexFunc(in.Exceptions, func(y store.IntentAttendee) bool { return y.EventID == x.EventID })
 		if i >= 0 && x.Previous != events.StatusNeedsAction && x.Previous == in.Exceptions[i].Previous {
-			reset := rowStatus{x.EventID, x.AttendeeID, events.StatusNeedsAction}
+			reset := status(x.EventID, x.AttendeeID, events.StatusNeedsAction)
 			want, writes, resets = append(want, reset), append(writes, reset), append(resets, in.Exceptions[i])
 		}
 	}
 	in.Exceptions = resets
 	if len(writes) == 0 && len(alarms) == 0 {
-		return recorded{}, nil
+		return recorded{}, l.answeredAlias(ctx, *in)
 	}
 
 	var acked []rowStatus
@@ -956,16 +988,12 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 		}
 		in.Exceptions = slices.DeleteFunc(in.Exceptions, func(y store.IntentAttendee) bool { return y.EventID == x.eventID })
 	}
-	now := l.o.Now().Unix()
-	failed := l.answerCall(ctx, w.account, func(ctx context.Context, c *api.Client) error {
-		for _, x := range writes {
-			if err := events.PutAttendeeStatus(ctx, c, in.CalendarID, x.eventID, x.attendeeID, x.status, now); err != nil {
-				return err
-			}
-			acked = append(acked, x)
-		}
-		return nil
-	})
+	var failed error
+	if in.Aliased() {
+		acked, failed = l.syncStatuses(ctx, w, in.UID, s.group, writes)
+	} else {
+		acked, failed = l.putStatuses(ctx, w, writes)
+	}
 	var out recorded
 	var wantAlarms []PersonalWrite
 	for _, p := range alarms { // one at a time: a refused row does not keep the next from its own
@@ -1008,6 +1036,9 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 	if !held || !personalHeld(wantAlarms, rows) {
 		return recorded{}, errors.Join(failed, notConfirmed())
 	}
+	if err := l.answeredAlias(ctx, *in); err != nil {
+		return recorded{}, err
+	}
 	l.clearHuman(hvWrite)
 	if stored != nil {
 		w.log.Warn("an answer was recorded but the cache could not store it; the next sync pass will", "calendar", w.calID)
@@ -1016,6 +1047,22 @@ func (l *Local) recordAnswer(ctx context.Context, in *store.AnswerIntent) (recor
 		w.log.Warn("Proton refused an answer's reminders: they are not set", "calendar", w.calID, "cause", answerCause(out.refused))
 	}
 	return out, nil
+}
+
+// putStatuses writes the statuses writes one by one, and returns those Proton
+// acknowledged.
+func (l *Local) putStatuses(ctx context.Context, w *write, writes []rowStatus) (acked []rowStatus, err error) {
+	now := l.o.Now().Unix()
+	err = l.answerCall(ctx, w.account, func(ctx context.Context, c *api.Client) error {
+		for _, x := range writes {
+			if err := events.PutAttendeeStatus(ctx, c, w.calID, x.eventID, x.attendeeID, x.status, now); err != nil {
+				return err
+			}
+			acked = append(acked, x)
+		}
+		return nil
+	})
+	return acked, err
 }
 
 // recordedEntry is the status-recorded entry of in; refused, when not nil,
@@ -1036,7 +1083,9 @@ func statusHeld(x rowStatus, rows []events.Row) bool {
 	}
 	var f struct{ Attendees []rowAttendee }
 	return json.Unmarshal(rows[i].Raw, &f) == nil &&
-		slices.ContainsFunc(f.Attendees, func(a rowAttendee) bool { return a.ID == x.attendeeID && a.Status == x.status })
+		slices.ContainsFunc(f.Attendees, func(a rowAttendee) bool {
+			return (a.ID == x.attendeeID || x.token != "" && a.Token == x.token) && a.Status == x.status
+		})
 }
 
 // alarmsToWrite is in's alarms as writes, with the colours g holds, for the
@@ -1086,7 +1135,7 @@ func calendarGone(err error) (string, error) {
 type standing struct {
 	now     AnswerWrite // the answer built again; Previous is the row's status now
 	group   cache.Group
-	keyless bool   // the invited address has no unlocked key: pcb cannot send from it
+	keyless bool   // the address to send from has no unlocked key
 	drop    string // why the answer no longer holds, "" when it does
 }
 
@@ -1094,8 +1143,10 @@ type standing struct {
 // still holds. It does not when the row is gone, the account is not invited
 // on it any more, the organizer raised its SEQUENCE, or the row's status is
 // neither the one before the answer nor the answer: another one was given
-// elsewhere. A read that fails, like rows that cannot be read, is an error
-// and never a reason to drop. A row that shows the answer is marked in in
+// elsewhere. Nor does it, at any step, when an alias's event moved without a
+// higher SEQUENCE: its status would be shown on a time the person never saw,
+// where a direct invitation's is Proton's to judge. A read that fails, like
+// rows that cannot be read, is an error and never a reason to drop. A row that shows the answer is marked in in
 // (Previous): from then on the one before it is an answer given elsewhere
 // too. The calendar's lock is held.
 func (l *Local) standing(ctx context.Context, w *write, in *store.AnswerIntent) (standing, error) {
@@ -1110,7 +1161,7 @@ func (l *Local) standing(ctx context.Context, w *write, in *store.AnswerIntent) 
 	}
 	own := l.ownAddresses() // before withKeys: it takes the keys' lock itself
 	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
-		s.keyless = k.Own(in.From) == nil
+		s.keyless = k.Own(in.Sender()) == nil
 		var err error
 		s.now, err = answerWriteFor(OpenGroup(g, k), mail.Answer(in.Answer), in.From, func(email string) bool {
 			return own(email) || strings.EqualFold(email, in.From)
@@ -1131,12 +1182,15 @@ func (l *Local) standing(ctx context.Context, w *write, in *store.AnswerIntent) 
 	switch {
 	case s.now.MasterID != in.EventID:
 		s.drop = dropGone
-	case s.now.Sequence > in.Sequence:
+	case s.now.Sequence > in.Sequence, in.Aliased() && in.Meeting != "" && in.Meeting != ical.SharedSignedDigest(s.now.Event):
 		s.drop = dropChanged
 	case s.now.Previous == s.now.Answer.Status():
 		in.Previous, in.Unseen = s.now.Previous, false
 	case s.now.Previous != in.Previous:
 		s.drop = dropElsewhere
+	}
+	if in.Aliased() {
+		l.numberReply(in.UID, &s.now)
 	}
 	return s, nil
 }
@@ -1159,8 +1213,12 @@ func (l *Local) replyNotSent(ctx context.Context, in *store.AnswerIntent, res ma
 		l.serveLog().Warn("an answer that was not sent could not be dropped", "calendar", in.CalendarID)
 		return outcomeUnknown()
 	}
+	hint := "answer again; pcb's log says why it was not sent"
+	if errors.Is(res.Cause, errLeaksAccount) { // again would be the same
+		hint = "do not answer again: " + answerCause(res.Cause)
+	}
 	return answerFailed(&WriteRefusal{Code: RefuseReplyNotSent, Status: http.StatusBadGateway,
-		Reason: "the reply to the organizer could not be sent, so the answer was not recorded"}, "answer again; pcb's log says why it was not sent")
+		Reason: "the reply to the organizer could not be sent, so the answer was not recorded"}, hint)
 }
 
 // endNotSent ends in with a reply-not-sent entry that says why, from res.
@@ -1226,11 +1284,16 @@ func unclassified(err error) string {
 // describeCause is answerCause; named says whether a cause was recognised.
 func describeCause(err error) (text string, named bool) {
 	var (
-		ae *api.Error
-		ne net.Error
-		ue *url.Error
+		ae    *api.Error
+		entry *events.EntryError
+		ne    net.Error
+		ue    *url.Error
 	)
 	switch {
+	case errors.Is(err, errLeaksAccount):
+		return "the reply would have shown one of your own addresses to the organizer", true
+	case errors.Is(err, errDirectReply):
+		return "the event came through an alias, and the reply was not going back through it", true
 	// What the read back of a draft found decides before the send's own
 	// failure, which it joins.
 	case errors.Is(err, mail.ErrDraftGone):
@@ -1243,6 +1306,8 @@ func describeCause(err error) (text string, named bool) {
 		return "the reply's draft could not be read", true
 	case errors.Is(err, errNotReadBack):
 		return "Proton could not be read back to check it", true
+	case errors.As(err, &entry):
+		return fmt.Sprintf("Proton refused the change, code %d", entry.Code), true
 	case errors.As(err, &ae):
 		return fmt.Sprintf("Proton answered HTTP %d, code %d", ae.Status, ae.Code), true
 	case errors.Is(err, api.ErrSessionEnded):

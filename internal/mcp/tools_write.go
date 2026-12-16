@@ -1003,7 +1003,7 @@ func addInvitationRespond(ss *session) {
 	t := &sdkmcp.Tool{
 		Name: "invitation_respond",
 		Description: "Answer an invitation someone else sent you (accepted, tentative or declined): pcb emails the answer to the organizer from the address " +
-			"you were invited on, then records it in Proton. The person may be asked to confirm; declined, nothing is sent. " +
+			"you were invited on, your alias if it came through one, then records it in Proton. The person may be asked to confirm; declined, nothing is sent. " +
 			"Alarms follow Proton's rule: the calendar's default ones on accepted or tentative, none on declined. comment goes in the email only. " +
 			"Use the event_id invitations_list gives: one occurrence cannot be answered alone.",
 		Annotations: writing("Answer an invitation", false),

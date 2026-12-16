@@ -1147,7 +1147,7 @@ func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer Invi
 
 // respondPlan is the AnswerWrite of an agent's answer to the invitation ref
 // names, built from the cached rows (answerFrom picks the address, then
-// answerWriteFor), and the object's ETag; one other than want (when not
+// answerWriteFor, routeAnswer), and the object's ETag; one other than want (when not
 // empty) is ErrPreconditionFailed. On success the calendar's lock is held:
 // the caller unlocks w. ref names the series: an occurrence is
 // RefuseInvitationOccurrence, before anything is read.
@@ -1185,7 +1185,7 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 		w.unlock()
 		return nil, AnswerWrite{}, "", err
 	}
-	own, keyless := l.ownAddresses(), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
+	own, keyless := l.ownFor(ref.UID), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
 	var a AnswerWrite
 	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
 		g := OpenGroup(st.group, k)
@@ -1202,6 +1202,12 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 		}
 		return nil
 	})
+	if err == nil {
+		err = l.routeAnswer(ref.UID, &a)
+		if r, ok := errors.AsType[*WriteRefusal](err); ok {
+			err = answerRefused(r)
+		}
+	}
 	if err != nil {
 		w.unlock()
 		return nil, AnswerWrite{}, "", err

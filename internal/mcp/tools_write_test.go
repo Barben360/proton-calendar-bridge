@@ -1826,6 +1826,8 @@ func TestRespondErrorMapping(t *testing.T) {
 		{refusal(service.RefuseReplyOutcomeUnknown, http.StatusGatewayTimeout, 0), "must-act", service.RefuseReplyOutcomeUnknown, 0},
 		{refusal(service.RefuseTooManyAnswers, http.StatusTooManyRequests, 2400*time.Second), "retry", service.RefuseTooManyAnswers, 2400},
 		{refusal(service.RefuseAnswerInFlight, http.StatusServiceUnavailable, 90*time.Second), "retry", service.RefuseAnswerInFlight, 90},
+		{refusal(service.RefuseAliasesOff, 0, 0), "refused", service.RefuseAliasesOff, 0},
+		{refusal(service.RefuseAliasNoReply, 0, 0), "refused", service.RefuseAliasNoReply, 0},
 	} {
 		hub := respondHub()
 		hub.agendas["a1"].r.respondErr = tc.err
@@ -1833,6 +1835,9 @@ func TestRespondErrorMapping(t *testing.T) {
 		terr := mustFail(t, cs, "invitation_respond", respondArgs("accepted"), tc.class)
 		if terr.Reason != tc.code || terr.RetryAfterS != tc.wait {
 			t.Errorf("%s: %+v, want reason %s, retry_after_s %d", tc.code, *terr, tc.code, tc.wait)
+		}
+		if tc.code == service.RefuseAliasesOff && !strings.Contains(terr.Hint, "only a person can turn them on") {
+			t.Errorf("%s: hint %q, want who can turn them on", tc.code, terr.Hint)
 		}
 	}
 	// The event changed at Proton since pcb read it: a conflict that says

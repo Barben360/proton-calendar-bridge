@@ -119,6 +119,9 @@ func toToolError(err error) *toolError {
 		if wr.RetryAfter > 0 {
 			out.RetryAfterS = int(math.Ceil(wr.RetryAfter.Seconds()))
 		}
+		if wr.Code == service.RefuseAliasesOff {
+			out.Hint = "nothing was sent; only a person can turn them on again: do not retry"
+		}
 	case ee.Code == exitcode.MustAct:
 		out.Class = classMustAct
 	case ee.Code == exitcode.Usage:
@@ -139,7 +142,8 @@ func toToolError(err error) *toolError {
 // another answer or the hour's rate holds it up: retry (after
 // retry_after_s when given). Whether its email left is unknown: must-act,
 // since answering again could send a second one; pcb resolves it by itself
-// and Proton Mail's Sent folder shows it.
+// and Proton Mail's Sent folder shows it. An answer through an alias that
+// cannot leave (service.RefuseAliasesOff, RefuseAliasNoReply) is refused.
 func answerClass(code string) string {
 	switch code {
 	case service.RefuseReplyNotSent, service.RefuseTooManyAnswers, service.RefuseAnswerInFlight:

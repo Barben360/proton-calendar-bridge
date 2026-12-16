@@ -54,6 +54,7 @@ func (oneLocal) AnswersOn(string) bool { return true }
 // ordered log of the writes its service sent to Proton.
 type answerRig struct {
 	*rig
+	guest
 	h http.Handler
 
 	mu     sync.Mutex
@@ -71,6 +72,13 @@ type answerRig struct {
 	tick  chan time.Time
 }
 
+// guest is the account on the rig's invitation, the event uid: its attendee's
+// token at Proton, and its ATTENDEE as served from its PARTSTAT on.
+type guest struct {
+	uid, token string
+	line       func(partstat string) string
+}
+
 func newAnswerRig(t *testing.T, seed func(f *protontest.Fake, cal string)) *answerRig {
 	t.Helper()
 	return startAnswerRig(t, newRig(t, protontest.Options{}, seed))
@@ -78,7 +86,7 @@ func newAnswerRig(t *testing.T, seed func(f *protontest.Fake, cal string)) *answ
 
 func startAnswerRig(t *testing.T, r *rig) *answerRig {
 	t.Helper()
-	a := &answerRig{rig: r}
+	a := &answerRig{rig: r, guest: guest{invUID, "tokme", func(partstat string) string { return "PARTSTAT=" + partstat + ":mailto:" + answerMe }}}
 	a.wire()
 	a.start(t)
 	if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers = true; return nil }); err != nil {
@@ -116,6 +124,8 @@ func (a *answerRig) roundTrip(req *http.Request, send func() (*http.Response, er
 		name = "attendees"
 	case req.Method == http.MethodPut && strings.HasSuffix(p, "/personal"):
 		name = "personal"
+	case a.isSync(req):
+		name = "sync"
 	}
 	a.mu.Lock()
 	if name != "" {
@@ -162,7 +172,7 @@ func unreadable(req *http.Request) *http.Response {
 }
 
 // url is the invitation's, on the account's own URLs.
-func (a *answerRig) url() string { return caldavURL("", answerID, a.cal, invUID+".ics") }
+func (a *answerRig) url() string { return caldavURL("", answerID, a.cal, service.ObjectName(a.uid)) }
 
 // do sends a request over CalDAV, hdr as name, value pairs.
 func (a *answerRig) do(ctx context.Context, method, url string, body []byte, hdr ...string) *httptest.ResponseRecorder {
@@ -293,6 +303,12 @@ func autoAdded(e *protontest.Event) { e.AddressKeyPacket = true }
 func partstat(t *testing.T, data []byte, from, to string) []byte {
 	t.Helper()
 	return edit(t, data, "PARTSTAT="+from+":mailto:"+answerMe, "PARTSTAT="+to+":mailto:"+answerMe)
+}
+
+// accepted is the invitation as served, the account's answer made ACCEPTED.
+func (a *answerRig) accepted(t *testing.T) []byte {
+	t.Helper()
+	return edit(t, a.get(t), a.line("NEEDS-ACTION"), a.line("ACCEPTED"))
 }
 
 // pendingIntent is an unfinished "accepted" to the invitation, at step. row
