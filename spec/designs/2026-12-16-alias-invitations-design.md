@@ -119,9 +119,9 @@ What Google sends [live]: after a change of title, the series with its `SEQUENCE
 
 **The answer on an update [call].** The update's `PARTSTAT` for the alias is taken. When it says `NEEDS-ACTION`, an earlier answer is kept if the start, the end and the rule did not change, and reset if they did, as Proton resets a direct invitation (E20 15.1). Google does the same itself: `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time [live]. An update written (`DTSTAMP`) before the person's last answer never changes that answer.
 
-**An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored.
+**An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. The other calendars are read from Proton, not from the cache: a move made a moment ago counts. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored. One date moved alone, while its series stays, is left where the person put it: the organizer's later changes to that date are not applied, and the activity list says so **[call]**.
 
-An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). A failed write holds back the later emails of the same event only.
+An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). A failed write holds back the later emails of the same event only. What Proton refuses is not sent twice; what still fails after 7 days and 6 attempts is given up, with a line in the activity list **[call]**. The listing goes on where it stopped, at most 1,000 messages a call.
 
 ## 6. Answering
 
