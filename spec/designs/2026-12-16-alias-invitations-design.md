@@ -188,6 +188,6 @@ On 2026-12-16, on the test account, with Google Calendar as the organizer and Si
 | The answer after an update | `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time |
 | Cancellation | Proton applies none of them to an alias event, for a date, a series or a single event; pcb's `STATUS:CANCELLED` is accepted |
 | Default alarms | `null` is accepted and kept |
-| A Proton organizer | same headers, one `text/calendar` attachment, the organizer as sender; the event is written and the reply sent. Its file carries `X-PM-SESSION-KEY` and the guest's `X-PM-TOKEN`: the first is never stored, the second computed again |
+| A Proton organizer | same headers, one `text/calendar` attachment, the organizer as sender; the event is written, and the organizer's calendar shows the alias as accepted. Its move arrives as a `REQUEST` with a higher `SEQUENCE` and `NEEDS-ACTION`; Proton leaves the stored event at its old time. Its file carries `X-PM-SESSION-KEY` and the guest's `X-PM-TOKEN`: the first is never stored, the second computed again |
 
-Not measured, moved to the live check of phase 4: whether a Proton organizer's calendar takes the alias's answer, how Proton's apps show a cancelled alias event, and a forged sender (known from SimpleLogin's source only).
+Not measured, moved to the live check of phase 4: how Proton's apps show a cancelled alias event, and a forged sender (known from SimpleLogin's source only).
