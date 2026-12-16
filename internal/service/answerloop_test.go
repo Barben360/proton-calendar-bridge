@@ -574,6 +574,14 @@ func TestSignedOutNeverDrops(t *testing.T) {
 	if in := a.wantLog(t, store.StepSent, store.ActivityReplySent, store.ActivityStatusPending); in.Sequence != 1 {
 		t.Errorf("intent %+v", in)
 	}
+	// Serve may have seen the ended session by itself before this stop.
+	a.s.cancel()
+	if err := <-a.s.done; err != nil {
+		if ee := wantExit(t, err, exitcode.MustAct); ee.Error() != "the Proton session has ended" {
+			t.Errorf("Serve = %v, want nil or the ended session", err)
+		}
+	}
+	a.s.done <- nil // for the rig's cleanup
 }
 
 // A state.json that cannot be read is not a switch turned off.
