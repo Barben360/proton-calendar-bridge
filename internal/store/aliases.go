@@ -40,6 +40,9 @@ type AliasRetry struct {
 	// Kind is the activity of the write last sent: the rows may hold it
 	// already, and the next try then finds nothing left to write.
 	Kind ActivityKind
+	// Refused is the activity to end with once Proton refused the change,
+	// which is not sent again: what landed of it is still to be read.
+	Refused *ActivityEntry
 }
 
 // AliasEvent is what pcb knows of one invitation's event. ChangedAt is the
@@ -56,8 +59,11 @@ type AliasEvent struct {
 	AnsweredAt, RestoreUntil, Ends time.Time // Ends zero: no end
 	Deleted                        bool
 	DeletedDates                   []int64
-	RestoreTries                   int       // the failed tries to put back its dates
-	RestoreNext                    time.Time // when the next one is due; zero: now
+
+	// The failed tries to put back its dates or, while Adding without an
+	// email left to try, to read what Proton holds of it.
+	Tries          int
+	Since, NextTry time.Time // the first failure; when the next try is due (zero: now)
 }
 
 // Adding reports whether nothing of e was seen in Proton yet: its rows

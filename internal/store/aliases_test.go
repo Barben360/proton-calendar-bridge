@@ -38,7 +38,8 @@ func TestAliasesRoundTrip(t *testing.T) {
 		Position: at, Next: at.Add(-time.Second), Adopting: true,
 		Handled: map[string]time.Time{"msg-1": at.Add(-time.Hour), "msg-2": at},
 		Retries: []store.AliasRetry{{MessageID: "msg-3", UID: "secret-uid-43", Time: at.Add(-time.Minute), First: true, Attempts: 2,
-			Since: at.Add(-time.Second), NextTry: at.Add(time.Minute), OverLimit: true, Kind: store.ActivityAliasCancelled}},
+			Since: at.Add(-time.Second), NextTry: at.Add(time.Minute), OverLimit: true, Kind: store.ActivityAliasCancelled,
+			Refused: &store.ActivityEntry{At: at, Kind: store.ActivityAliasIgnored, Detail: "refused"}}},
 		Stopped: store.AliasRetry{MessageID: "msg-4", Time: at, Attempts: 1, Since: at, NextTry: at.Add(30 * time.Second)},
 		Added:   []time.Time{at.Add(-time.Minute), at},
 		Events: []store.AliasEvent{{
@@ -57,6 +58,7 @@ func TestAliasesRoundTrip(t *testing.T) {
 			Ends:         at.Add(24 * time.Hour),
 			Deleted:      true,
 			DeletedDates: []int64{1700000000, 1700086400},
+			Tries:        2, Since: at, NextTry: at.Add(time.Hour),
 		}},
 	}
 	setAliases(t, a, want)

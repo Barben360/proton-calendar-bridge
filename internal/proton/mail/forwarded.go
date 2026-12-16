@@ -29,8 +29,10 @@ const (
 	// almostAllMailLabel lists every message but Spam and Trash.
 	almostAllMailLabel = "15"
 	listPageSize       = 50
-	// maxListPages is how many pages one ListForwarded reads.
+	// One ListForwarded reads at most maxListPages pages, and starts none
+	// once listTime is spent.
 	maxListPages = 20
+	listTime     = 10 * time.Second
 	// maxCalendarSize is the largest calendar file taken.
 	maxCalendarSize = 1 << 20
 	// phishingPrefix starts the subject of an email SimpleLogin suspects.
@@ -78,15 +80,16 @@ type listedMessage struct {
 //
 // A page shorter than listPageSize ends the listing; Total is not trusted (a
 // too small one would truncate it), so an exact multiple costs one more, empty
-// page. more says that it stopped after maxListPages pages instead: the rest
-// is listed from last, whose second may hold messages already listed, or not
-// listed yet.
+// page. more says that it stopped after maxListPages pages, or after the one
+// that spent listTime on the clock now: the rest is listed from last, whose
+// second may hold messages already listed, or not listed yet.
 //
 // last is the time of the newest message Proton listed, kept or left out,
 // and begin when it listed none: the caller moves its position with it. On an
 // error the list and last are not to be used: the caller keeps its position.
-func ListForwarded(ctx context.Context, c *api.Client, begin time.Time) (list []Listed, last time.Time, more bool, err error) {
+func ListForwarded(ctx context.Context, c *api.Client, begin time.Time, now func() time.Time) (list []Listed, last time.Time, more bool, err error) {
 	last = begin
+	start := now()
 	for page := range maxListPages {
 		var out struct{ Messages []listedMessage }
 		q := url.Values{
@@ -107,6 +110,9 @@ func ListForwarded(ctx context.Context, c *api.Client, begin time.Time) (list []
 		}
 		if len(out.Messages) < listPageSize {
 			return list, last, false, nil
+		}
+		if now().Sub(start) >= listTime {
+			break
 		}
 	}
 	return list, last, true, nil

@@ -98,15 +98,15 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 	var ap aliasPlan
 	p, err := l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		var err error
-		ap, err = planAliasMail(g, rec, m, first, writeDefaults(pre, a, l.o.Now(), own, false))
+		ap, err = planAliasMail(g, elsewhere.without(rec), m, first, writeDefaults(pre, a, l.o.Now(), own, false))
 		return ap.Write, err
 	})
 	if err != nil {
 		return "", err
 	}
 	if rec != nil {
-		keepElsewhere(&ap.Event, *rec, elsewhere)
-		keepElsewhere(&ap.Before, *rec, elsewhere)
+		elsewhere.keep(&ap.Event, *rec)
+		elsewhere.keep(&ap.Before, *rec)
 	}
 	kind := ap.Kind
 	if kind == "" && e.Kind == store.ActivityAliasCancelled && len(g.Rows) > 0 && !ap.Event.Deleted {
@@ -142,7 +142,7 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 		}
 	}
 	if len(p.Ops) > 0 { // its dates are to be put back anew
-		ap.Event.RestoreTries, ap.Event.RestoreNext = 0, time.Time{}
+		ap.Event.Tries, ap.Event.Since, ap.Event.NextTry = 0, time.Time{}, time.Time{}
 	}
 	var entry *store.ActivityEntry
 	if kind != "" {
@@ -257,15 +257,20 @@ func heldIn(g cache.Group) aliasHeld {
 }
 
 // aliasMissing is what the planner takes as deleted by the person when a
-// calendar holds have: the rows that rec saw in Proton and have lacks
-// (aliasPlanner.deleted).
+// calendar holds have, or puts back: the rows that rec saw in Proton and
+// have lacks (aliasPlanner.deleted, restore).
 func aliasMissing(rec store.AliasEvent, have aliasHeld) aliasHeld {
 	var out aliasHeld
 	switch {
 	case rec.Deleted:
 		return out // known already
 	case rec.Series != nil && !rec.Series.Pending:
-		out.series = !have.series
+		if out.series = !have.series; out.series {
+			return out
+		}
+		for _, rid := range missingDates(rec, have) {
+			out.add(&rid)
+		}
 		return out
 	}
 	for rid, v := range rec.Dates {
@@ -293,8 +298,8 @@ type aliasPlace struct {
 // as deleted is never written again. elsewhere is which dates the calendars
 // not opened hold then: the person moved some of the event's single dates
 // alone.
-func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEvent) (w *write, g cache.Group, elsewhere aliasHeld, err error) {
-	fail := func(err error) (*write, cache.Group, aliasHeld, error) { return nil, cache.Group{}, aliasHeld{}, err }
+func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEvent) (w *write, g cache.Group, elsewhere datesElsewhere, err error) {
+	fail := func(err error) (*write, cache.Group, datesElsewhere, error) { return nil, cache.Group{}, nil, err }
 	cals, err := l.aliasCalendars(ctx)
 	if err != nil {
 		return fail(err)
@@ -313,13 +318,13 @@ func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEven
 	wanted := func(aliasHeld) bool { return true }
 	if rec == nil || rec.Adding() { // nothing to take as deleted
 		if !here.empty() {
-			return w, g, aliasHeld{}, nil
+			return w, g, nil, nil
 		}
 		places, err = l.cachedPlaces(ctx, cals, m.UID)
 	} else {
 		missing := aliasMissing(*rec, here)
 		if missing.empty() {
-			return w, g, aliasHeld{}, nil
+			return w, g, nil, nil
 		}
 		wanted = missing.shares
 		places, err = l.protonPlaces(ctx, w.account, m.UID)
@@ -332,27 +337,17 @@ func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEven
 	for rid := range m.In.Exceptions {
 		named.add(&rid)
 	}
-	there := aliasPlace{}
-	for _, p := range places {
-		if p.calID == home || !wanted(p.held) {
-			continue
-		}
-		// Of an event in two calendars, the one whose date m names.
-		if there.calID == "" && (p.held.series || here.empty() || p.held.shares(named)) {
-			there = p
-			continue
-		}
-		for rid := range p.held.dates {
-			elsewhere.add(&rid)
-		}
+	// The series stays where it is; of single dates in two calendars, the
+	// one whose date m names is opened.
+	stays := rec != nil && rec.Series != nil && here.series
+	i := slices.IndexFunc(places, func(p aliasPlace) bool {
+		return p.calID != home && wanted(p.held) && !stays && (p.held.series || here.empty() || p.held.shares(named))
+	})
+	if i < 0 {
+		return w, g, elsewhereThan(home, places, rec), nil
 	}
-	if there.calID == "" {
-		return w, g, elsewhere, nil
-	}
+	there := places[i]
 	w.unlock() // one calendar's lock at a time
-	for rid := range here.dates {
-		elsewhere.add(&rid)
-	}
 	if w, g, err = l.aliasRows(ctx, there.calID, m.UID); err != nil {
 		if rec == nil && errors.Is(err, ErrNotWritable) {
 			err = aliasIgnored{reasonAliasThere}
@@ -363,17 +358,49 @@ func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEven
 		w.unlock()
 		return fail(errors.New("the event left the calendar pcb found it in"))
 	}
-	return w, g, elsewhere, nil
+	return w, g, elsewhereThan(there.calID, places, rec), nil
 }
 
-// keepElsewhere undoes the deletion of the dates of ev that another calendar
-// holds; rec is the record from before.
-func keepElsewhere(ev *store.AliasEvent, rec store.AliasEvent, elsewhere aliasHeld) {
+// datesElsewhere are the dates of a record that a calendar other than the
+// one written to holds: neither deleted nor to be put back.
+type datesElsewhere []int64
+
+func elsewhereThan(calID string, places []aliasPlace, rec *store.AliasEvent) datesElsewhere {
+	var out datesElsewhere
+	if rec == nil {
+		return nil
+	}
+	for _, p := range places {
+		for rid := range p.held.dates {
+			if _, ok := rec.Dates[rid]; ok && p.calID != calID && !slices.Contains(out, rid) {
+				out = append(out, rid)
+			}
+		}
+	}
+	return out
+}
+
+// without is rec as the planner is to see it, which leaves the dates of
+// DeletedDates alone.
+func (e datesElsewhere) without(rec *store.AliasEvent) *store.AliasEvent {
+	if len(e) == 0 {
+		return rec
+	}
+	ev := cloneAliasEvent(*rec)
+	ev.DeletedDates = append(ev.DeletedDates, e...)
+	return &ev
+}
+
+// keep undoes without on ev, what was planned of the record rec.
+func (e datesElsewhere) keep(ev *store.AliasEvent, rec store.AliasEvent) {
 	ev.DeletedDates = slices.DeleteFunc(ev.DeletedDates, func(rid int64) bool {
-		if !elsewhere.dates[rid] || slices.Contains(rec.DeletedDates, rid) {
+		if !slices.Contains(e, rid) || slices.Contains(rec.DeletedDates, rid) {
 			return false
 		}
-		ev.Dates[rid] = rec.Dates[rid]
+		if v, ok := ev.Dates[rid]; ok {
+			v.ICS = rec.Dates[rid].ICS
+			ev.Dates[rid] = v
+		}
 		return true
 	})
 }
@@ -441,6 +468,7 @@ func (l *Local) settleAlias(ctx context.Context, account, uid string) error {
 		return nil
 	}
 	ev := cloneAliasEvent(log.Events[i])
+	ev.Tries, ev.Since, ev.NextTry = 0, time.Time{}, time.Time{}
 	places, err := l.protonPlaces(ctx, account, uid)
 	if err != nil {
 		return err
@@ -577,16 +605,28 @@ func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) er
 		}
 		now := l.o.Now()
 		_, refused := errors.AsType[*WriteRefusal](err)
-		ev.RestoreNext = now.Add(max(answerBackoff(ev.RestoreTries), ProtonRetryAfter(err)))
-		ev.RestoreTries++
-		last = refused || ev.RestoreTries >= aliasMinTries && !now.Before(ev.RestoreUntil.Add(aliasGiveUp)) // for good
+		putOff(&ev, now, err)
+		last = refused || givenUp(ev.Tries, ev.Since, now) // for good
 		return errors.Join(err, save())
 	}
 	cached, err := l.cachedRows(ctx, ev.CalendarID, ev.UID)
 	if err != nil {
 		return err
 	}
-	if !missesDate(cached, ev) {
+	missing := missingDates(ev, heldIn(cached))
+	if len(missing) > 0 { // one the cache shows in another calendar is not
+		cals, err := l.aliasCalendars(ctx)
+		if err != nil {
+			return err
+		}
+		places, err := l.cachedPlaces(ctx, cals, ev.UID)
+		if err != nil {
+			return err
+		}
+		away := elsewhereThan(ev.CalendarID, places, &ev)
+		missing = slices.DeleteFunc(missing, func(rid int64) bool { return slices.Contains(away, rid) })
+	}
+	if len(missing) == 0 {
 		if last {
 			return save()
 		}
@@ -600,10 +640,15 @@ func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) er
 		return fail(l.unsent(ctx, pre, ev.CalendarID, err))
 	}
 	defer w.unlock()
+	places, err := l.protonPlaces(pre, w.account, ev.UID)
+	if err != nil {
+		return fail(l.unsent(ctx, pre, ev.CalendarID, err))
+	}
+	elsewhere := elsewhereThan(ev.CalendarID, places, &ev)
 	var ap aliasPlan
 	p, err := l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		var err error
-		ap, err = planAliasRestore(g, ev, writeDefaults(pre, a, l.o.Now(), own, false))
+		ap, err = planAliasRestore(g, *elsewhere.without(&ev), writeDefaults(pre, a, l.o.Now(), own, false))
 		return ap.Write, err
 	})
 	if err == nil && len(p.Ops) > 0 {
@@ -619,19 +664,20 @@ func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) er
 	if err != nil {
 		return fail(err)
 	}
+	elsewhere.keep(&ap.Event, ev)
 	ev = ap.Event
-	ev.RestoreTries, ev.RestoreNext = 0, time.Time{}
+	ev.Tries, ev.Since, ev.NextTry = 0, time.Time{}, time.Time{}
 	return save()
 }
 
-// missesDate reports whether g, which holds the series of ev, lacks one of
-// the dates its record keeps.
-func missesDate(g cache.Group, ev store.AliasEvent) bool {
-	have := heldIn(g)
+// missingDates are the dates the record ev keeps that have, which holds its
+// series, lacks; none without the series.
+func missingDates(ev store.AliasEvent, have aliasHeld) []int64 {
+	var out []int64
 	for rid, v := range ev.Dates {
 		if have.series && !have.dates[rid] && (len(v.ICS) > 0 || v.Cancelled) && !slices.Contains(ev.DeletedDates, rid) {
-			return true
+			out = append(out, rid)
 		}
 	}
-	return false
+	return out
 }

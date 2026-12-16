@@ -36,8 +36,8 @@ const (
 	// aliasHoldTries is how many times an email that cannot be read stops
 	// the reading, before the later ones go on without it.
 	aliasHoldTries = 4
-	// An email is given up aliasGiveUp after its first failure, and not
-	// before aliasMinTries of them: pcb may have been away meanwhile.
+	// A try is given up aliasGiveUp after its first failure, and not before
+	// aliasMinTries of them (givenUp): pcb may have been away meanwhile.
 	aliasGiveUp   = 7 * 24 * time.Hour
 	aliasMinTries = 6
 	// aliasKeep is how long an event's record outlives its last occurrence.
@@ -170,6 +170,12 @@ func (r *aliasReading) retry(ctx context.Context) error {
 		if now.Before(e.NextTry) || heldBack(log, e.UID, e.MessageID) || e.OverLimit && aliasLimit(log.Added, now) > 0 {
 			continue
 		}
+		if e.Refused != nil {
+			if err := r.refused(ctx, e, now); err != nil {
+				return err
+			}
+			continue
+		}
 		unread, err := r.handle(ctx, e)
 		if err != nil {
 			return err
@@ -208,7 +214,7 @@ func (r *aliasReading) list(ctx context.Context) error {
 	case log.Position.IsZero():
 		first, begin = true, now.Add(-aliasFirstReading)
 	}
-	r.listed, r.more = true, !log.Next.IsZero()
+	r.listed = true
 	for {
 		var (
 			emails []mail.Listed
@@ -216,12 +222,12 @@ func (r *aliasReading) list(ctx context.Context) error {
 			more   bool
 		)
 		err := r.l.aliasCall(ctx, r.account, func(ctx context.Context, c *api.Client, _ store.Account) (err error) {
-			emails, last, more, err = mail.ListForwarded(ctx, c, begin)
+			emails, last, more, err = mail.ListForwarded(ctx, c, begin, r.l.o.Now)
 			return err
 		})
 		if err != nil {
+			r.more = false // a minute later, not at once
 			if !r.stopping() {
-				r.more = r.more && ctx.Err() != nil // at once only when cut
 				r.noteUnread(err)
 				r.l.serveLog().Warn("the mailbox could not be listed for the alias invitations", "error_class", errorClass(err), "cause", answerCause(err), "error", unclassified(err))
 			}
@@ -322,7 +328,7 @@ func (r *aliasReading) noteUnread(err error) {
 // failed records that the try of e failed by cause: it is tried again after
 // the answers' delays, or Proton's Retry-After if longer. It is given up,
 // with the activity over, when Proton or pcb refuses the change for good or
-// aliasGiveUp passed; its event's record then keeps what Proton holds
+// it is givenUp; its event's record then keeps what Proton holds
 // (settleAlias). A try that Serve's end cut is none.
 func (r *aliasReading) failed(ctx context.Context, e store.AliasRetry, cause error, over *store.ActivityEntry) error {
 	if r.stopping() {
@@ -347,19 +353,50 @@ func (r *aliasReading) failed(ctx context.Context, e store.AliasRetry, cause err
 	} else {
 		r.l.serveLog().Warn("an alias invitation could not be handled", "attempt", e.Attempts+1, "error_class", errorClass(cause), "cause", answerCause(cause), "error", unclassified(cause))
 	}
-	if isRefusal || now.Sub(e.Since) >= aliasGiveUp && e.Attempts+1 >= aliasMinTries {
-		if r.settle(ctx, e.UID) {
-			return r.l.aliasDone(ctx, e, over, nil)
-		}
-		if r.stopping() {
-			return nil
-		}
+	if isRefusal || givenUp(e.Attempts+1, e.Since, now) {
+		e.Refused = over
+		return r.refused(ctx, e, now)
 	}
-	return r.l.updateAliases(ctx, func(log *store.AliasLog) {
-		x := queued(log, e)
-		x.Attempts, x.Since, x.OverLimit = e.Attempts+1, e.Since, false
-		x.NextTry = now.Add(max(answerBackoff(e.Attempts), asked))
-	})
+	return r.later(ctx, e, now, asked)
+}
+
+// refused ends the tries of e, whose change is not sent any more, once its
+// event's record is settled. While Proton cannot be read for that, e waits
+// as after any failure; given up, it ends without (finish tries on).
+func (r *aliasReading) refused(ctx context.Context, e store.AliasRetry, now time.Time) error {
+	err := r.settle(ctx, e.UID)
+	switch {
+	case err == nil || givenUp(e.Attempts+1, e.Since, now):
+		return r.l.aliasDone(ctx, e, e.Refused, nil)
+	case r.stopping():
+		return nil
+	}
+	return r.later(ctx, e, now, ProtonRetryAfter(err))
+}
+
+// later makes e wait after one more failure: the answers' delays, or asked
+// if longer.
+func (r *aliasReading) later(ctx context.Context, e store.AliasRetry, now time.Time, asked time.Duration) error {
+	e.NextTry = now.Add(max(answerBackoff(e.Attempts), asked))
+	e.Attempts++
+	e.OverLimit = false
+	return r.l.updateAliases(ctx, func(log *store.AliasLog) { *queued(log, e) = e })
+}
+
+// givenUp reports whether what failed tries times since is not to be tried
+// again.
+func givenUp(tries int, since, now time.Time) bool {
+	return now.Sub(since) >= aliasGiveUp && tries >= aliasMinTries
+}
+
+// putOff records one more failure of ev: its next try comes after the
+// answers' delays, or Proton's Retry-After if longer.
+func putOff(ev *store.AliasEvent, now time.Time, cause error) {
+	if ev.Since.IsZero() {
+		ev.Since = now
+	}
+	ev.NextTry = now.Add(max(answerBackoff(ev.Tries), ProtonRetryAfter(cause)))
+	ev.Tries++
 }
 
 // stopAt records that the reading stops at e, which could not be read.
@@ -377,31 +414,60 @@ func (r *aliasReading) stopAt(ctx context.Context, e store.AliasRetry, cause err
 	return r.l.updateAliases(ctx, func(log *store.AliasLog) { log.Stopped = e })
 }
 
-// settle is settleAlias, whose failure is logged and reported by false.
-func (r *aliasReading) settle(ctx context.Context, uid string) bool {
+// settle is settleAlias, whose failure is logged too.
+func (r *aliasReading) settle(ctx context.Context, uid string) error {
 	err := r.l.settleAlias(ctx, r.account, uid)
 	if err != nil && !r.stopping() {
 		r.wait = max(r.wait, ProtonRetryAfter(err))
 		r.l.serveLog().Warn("what Proton holds of an alias invitation could not be read", "error_class", errorClass(err), "cause", answerCause(err), "error", unclassified(err))
 	}
-	return err == nil
+	return err
+}
+
+// settleLeft settles the events whose email is done with, ignored or deleted
+// from the mailbox, and that pcb never saw in Proton. A record that cannot
+// be settled is dropped in the end.
+func (r *aliasReading) settleLeft(ctx context.Context) error {
+	log, err := r.l.loadAliases()
+	if err != nil {
+		return err
+	}
+	now := r.l.o.Now()
+	for _, ev := range log.Events {
+		if !ev.Adding() || retried(log, ev.UID) || now.Before(ev.NextTry) {
+			continue
+		}
+		if r.ended(ctx) {
+			return nil
+		}
+		err := r.settle(ctx, ev.UID)
+		if err == nil || r.stopping() {
+			continue
+		}
+		putOff(&ev, now, err)
+		err = r.l.updateAliases(ctx, func(log *store.AliasLog) {
+			if givenUp(ev.Tries, ev.Since, now) {
+				log.Events = slices.DeleteFunc(log.Events, func(x store.AliasEvent) bool { return x.UID == ev.UID })
+				return
+			}
+			keepAliasEvent(log, ev, ev.CalendarID)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // finish moves the position to last once every email listed is handled or in
 // Retries, and drops what is no longer needed. more says the listing goes on
 // from last, adopting that it is the first reading's.
 func (r *aliasReading) finish(ctx context.Context, last time.Time, more, adopting bool) error {
-	log, err := r.l.loadAliases()
-	if err != nil {
+	if err := r.settleLeft(ctx); err != nil {
 		return err
 	}
-	for _, ev := range log.Events {
-		// Its email is done with: ignored, or deleted from the mailbox.
-		if ev.Adding() && !retried(log, ev.UID) {
-			r.settle(ctx, ev.UID)
-		}
-	}
-	if log, err = r.l.loadAliases(); err != nil {
+	log, err := r.l.loadAliases()
+	if err != nil {
 		return err
 	}
 	now := r.l.o.Now()
@@ -445,7 +511,7 @@ func (r *aliasReading) restore(ctx context.Context) error {
 		return err
 	}
 	for _, ev := range log.Events {
-		if ev.RestoreUntil.IsZero() || ev.Deleted || retried(log, ev.UID) || r.l.o.Now().Before(ev.RestoreNext) {
+		if ev.RestoreUntil.IsZero() || ev.Deleted || ev.Adding() || retried(log, ev.UID) || r.l.o.Now().Before(ev.NextTry) {
 			continue
 		}
 		if r.ended(ctx) {
