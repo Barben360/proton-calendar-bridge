@@ -5,13 +5,19 @@ package service_test
 // what is refused before anything leaves.
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	gpa "github.com/ProtonMail/go-proton-api"
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
@@ -289,9 +295,86 @@ func TestAliasAnswerLeakRefused(t *testing.T) {
 		if ee, ok := errors.AsType[*exitcode.Error](err); !ok || !strings.Contains(ee.Hint, "do not answer again: the reply would have shown one of your own addresses") {
 			t.Errorf("hint of %v, want why, and not to try again", err)
 		}
+		if wr, _ := errors.AsType[*service.WriteRefusal](err); !wr.Final {
+			t.Error("the refusal does not say that it is final")
+		}
 		a.wantUntouched(t)
 		a.statusIs(t, events.StatusNeedsAction)
 	})
+	t.Run("another cause is not final", func(t *testing.T) {
+		t.Parallel()
+		a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Lunch"}) })
+		a.hook(func(req *http.Request, _ func() (*http.Response, error)) (*http.Response, error) {
+			return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+		}, nil)
+		_, err := a.agentAnswers(t, service.AnswerAccepted, "")
+		wantRefusalCode(t, err, service.RefuseReplyNotSent)
+		if wr, _ := errors.AsType[*service.WriteRefusal](err); wr.Final {
+			t.Error("the refusal says that it is final, though Proton may take the next answer")
+		}
+	})
+	// What the person logs in with may be no address Proton sends from.
+	t.Run("login", func(t *testing.T) {
+		t.Parallel()
+		const login = "person@mail.example.net"
+		a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Lunch"}) })
+		if err := store.UpdateState(a.dirs.State, func(s *store.State) error { s.Address = login; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		_, err := a.agentAnswers(t, service.AnswerAccepted, "Write to "+login)
+		wantRefusalCode(t, err, service.RefuseReplyNotSent)
+		a.wantUntouched(t)
+	})
+}
+
+// An organizer whose address ends with the account's is another person: the
+// reply, which names them, leaves.
+func TestAliasAnswerToANamesake(t *testing.T) {
+	t.Parallel()
+	const namesake = "jean-" + answerMe
+	a := answeringRig(t, func(a *aliasRig) {
+		a.f.AddForwarded(a.f.Username, protontest.ForwardedMail{Alias: aliasAddr, ReverseAlias: aliasReverse, Sender: namesake,
+			ICS: strings.ReplaceAll(a.ics(invite{title: "Kickoff"}), aliasOrganizer, namesake)})
+	})
+	wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusNoContent, "")
+	sent := a.f.SentMail()
+	if len(sent) != 1 || !slices.Equal(sent[0].To, []string{aliasReverse}) {
+		t.Fatalf("sent %+v, want one email to the reverse alias", sent)
+	}
+	contains(t, "the reply", []byte(sent[0].ICS), "ORGANIZER;CN=Organizer:mailto:"+namesake+"\r\n", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:"+aliasAddr+"\r\n")
+	a.statusIs(t, events.StatusAccepted)
+}
+
+// The email is sealed for the reverse alias, which has no key, not for the
+// organizer, who has one: the alias service could not read it.
+func TestAliasAnswerSealedForTheReverseAlias(t *testing.T) {
+	t.Parallel()
+	key, err := crypto.GenerateKey("Organizer", aliasOrganizer, "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarted %v", restarted), func(t *testing.T) {
+			t.Parallel()
+			a := answeringRig(t, func(a *aliasRig) {
+				a.f.SetRecipientKey(aliasOrganizer, key)
+				a.mail(invite{title: "Kickoff"})
+			})
+			if restarted {
+				a.killedAt(t, false, isUpload)
+				a.restart(t)
+				if d := a.idle(t); d != 0 {
+					t.Errorf("waits %v, want nothing left", d)
+				}
+			} else {
+				wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusNoContent, "")
+			}
+			m := a.wantReply(t, 1)
+			if want := map[string]int{aliasReverse: int(gpa.ClearScheme)}; !maps.Equal(m.Schemes, want) {
+				t.Errorf("schemes %v, want %v", m.Schemes, want)
+			}
+		})
+	}
 }
 
 // What cannot be answered is refused before anything is written, to a
@@ -411,6 +494,11 @@ func TestAliasAnswerResetsDates(t *testing.T) {
 	if st := a.status(t, date); st != events.StatusAccepted {
 		t.Fatalf("precondition: the date's status is %d, want accepted", st)
 	}
+	const pink = "#EC3E7C"
+	if err := events.PutPersonal(t.Context(), a.pc, a.cal, date, events.NotificationList{{Type: 1, Trigger: "-PT42M"}}, events.Value(pink)); err != nil {
+		t.Fatal(err)
+	}
+	a.pass(t, time.Minute)
 	starts := a.starts(t, aliasUID)
 	if _, err := a.agentAnswers(t, service.AnswerDeclined, ""); err != nil {
 		t.Fatal(err)
@@ -423,6 +511,26 @@ func TestAliasAnswerResetsDates(t *testing.T) {
 	a.wantServed(t, "SUMMARY:Daily", "SUMMARY:Daily later", "DTSTART:"+icsTime(day2.Add(5*time.Hour)), "RRULE:FREQ=DAILY;COUNT=4")
 	if o := a.order(); !slices.Equal(o, []string{"send", "sync", "personal"}) {
 		t.Errorf("writes %v, want both rows in one call", o)
+	}
+	// The date's own alarm and colour stay.
+	for _, r := range a.proton(t, a.uid) {
+		var own struct {
+			Color         string
+			Notifications []events.Notification
+		}
+		if err := json.Unmarshal(r.Raw, &own); err != nil {
+			t.Fatal(err)
+		}
+		if r.ID == date && (own.Color != pink || !slices.Equal(own.Notifications, []events.Notification{{Type: 1, Trigger: "-PT42M"}})) {
+			t.Errorf("the date has the colour %q and the alarms %v, want its own", own.Color, own.Notifications)
+		}
+	}
+	// Proton keeps a row's colour when it is sent none: what left tells.
+	calls := a.f.SyncCalls()
+	for _, e := range calls[len(calls)-1].Body.Events {
+		if e.ID == date && string(e.Event.Color) != `"`+pink+`"` {
+			t.Errorf("the date was written with the colour %s, want its own", e.Event.Color)
+		}
 	}
 }
 
@@ -546,32 +654,71 @@ func (a *aliasRig) mailboxID(t *testing.T) string {
 }
 
 // The reply is to the version of the event the organizer sent last, which the
-// record keeps, whatever number the row has.
+// record keeps, whatever number the row has while its times are the same.
 func TestAliasAnswerToTheRecordsSequence(t *testing.T) {
 	t.Parallel()
-	for name, at := range map[string]func(*http.Request) bool{"at once": nil, "after a restart": isUpload} {
+	for name, tc := range map[string]struct {
+		record int
+		at     func(*http.Request) bool
+	}{
+		"at once":                 {7, nil},
+		"after a restart":         {7, isUpload},
+		"a higher row":            {2, nil},
+		"a higher row, a restart": {2, isUpload},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Kickoff", seq: 1}) })
+			a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Kickoff", seq: 5}) })
 			a.stop(t)
-			a.editRecord(t, func(log *store.AliasLog) { log.Events[0].Series.Sequence = 7 })
+			a.editRecord(t, func(log *store.AliasLog) { log.Events[0].Series.Sequence = tc.record })
 			a.restart(t)
 			a.untilIdle(t, 0)
-			if at == nil {
+			if tc.at == nil {
 				wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusNoContent, "")
 			} else {
-				a.killedAt(t, false, at)
+				a.killedAt(t, false, tc.at)
 				a.restart(t)
 				if d := a.idle(t); d != 0 {
 					t.Errorf("waits %v, want nothing left", d)
 				}
 			}
 			m := a.wantReply(t, 1)
-			contains(t, "the reply", []byte(m.ICS), "SEQUENCE:7\r\n")
+			contains(t, "the reply", []byte(m.ICS), fmt.Sprintf("SEQUENCE:%d\r\n", tc.record))
 			a.statusIs(t, events.StatusAccepted)
-			a.wantServed(t, "SEQUENCE:1")
+			a.wantServed(t, "SEQUENCE:5")
 		})
 	}
+}
+
+// An update's rows are at Proton and pcb could not confirm them: its record
+// is still the earlier version's. An answer to the new time carries the new
+// number, or the organizer would take it for one to the earlier time.
+func TestAliasAnswerToAnUnconfirmedUpdate(t *testing.T) {
+	t.Parallel()
+	a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Kickoff", seq: 1}) })
+	later := aliasDay.Add(2 * time.Hour)
+	a.lostWrite()
+	a.mail(invite{title: "Kickoff", start: later, seq: 2})
+	a.pass(t, 10*time.Minute) // past the email's DTSTAMP: the answer comes after it
+	a.wantStarts(t, aliasUID, icsTime(later))
+	a.tr.set(a.roundTrip)
+	a.pass(t, 10*time.Second) // the calendar is read, the email not yet again
+	a.wantServed(t, "DTSTART:"+icsTime(later), "SEQUENCE:2")
+	if ev := a.event(t, aliasUID); ev.Series == nil || ev.Series.Sequence != 1 || len(a.aliasLog(t).Retries) != 1 {
+		t.Fatalf("precondition: the record is at %+v, want the earlier version, and the email to try again", ev.Series)
+	}
+	wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusNoContent, "")
+	m := a.wantReply(t, 1)
+	contains(t, "the reply", []byte(m.ICS), "DTSTART:"+icsTime(later)+"\r\n", "SEQUENCE:2\r\n")
+	a.statusIs(t, events.StatusAccepted)
+
+	// The email's next try confirms the update and keeps the answer.
+	a.pass(t, time.Minute)
+	if ev := a.event(t, aliasUID); ev.Series.Sequence != 2 || len(a.aliasLog(t).Retries) != 0 {
+		t.Errorf("the record is at %+v, want the update confirmed", ev.Series)
+	}
+	a.statusIs(t, events.StatusAccepted)
+	a.wantReply(t, 1)
 }
 
 // An event with a record is never answered by the direct path, not even from

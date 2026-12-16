@@ -1214,10 +1214,11 @@ func (l *Local) replyNotSent(ctx context.Context, in *store.AnswerIntent, res ma
 		return outcomeUnknown()
 	}
 	hint := "answer again; pcb's log says why it was not sent"
-	if errors.Is(res.Cause, errLeaksAccount) { // again would be the same
+	final := errors.Is(res.Cause, errLeaksAccount)
+	if final {
 		hint = "do not answer again: " + answerCause(res.Cause)
 	}
-	return answerFailed(&WriteRefusal{Code: RefuseReplyNotSent, Status: http.StatusBadGateway,
+	return answerFailed(&WriteRefusal{Code: RefuseReplyNotSent, Status: http.StatusBadGateway, Final: final,
 		Reason: "the reply to the organizer could not be sent, so the answer was not recorded"}, hint)
 }
 

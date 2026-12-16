@@ -118,6 +118,9 @@ type WriteRefusal struct {
 	Status int
 	// RetryAfter is how long to wait before trying again; 0 says nothing.
 	RetryAfter time.Duration
+	// Final: the same request would be refused again, where Code alone says
+	// that another try may do.
+	Final bool
 }
 
 func (r *WriteRefusal) Error() string { return "write refused (" + r.Code + "): " + r.Reason }

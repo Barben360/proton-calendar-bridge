@@ -115,7 +115,7 @@ func toToolError(err error) *toolError {
 	case errors.Is(err, service.ErrNoAccount), errors.Is(err, service.ErrNoSuchCalendar), errors.Is(err, service.ErrNoSuchObject):
 		out.Class = classNotFound
 	case errors.As(err, &wr):
-		out.Class, out.Reason = answerClass(wr.Code), wr.Code
+		out.Class, out.Reason = answerClass(wr), wr.Code
 		if wr.RetryAfter > 0 {
 			out.RetryAfterS = int(math.Ceil(wr.RetryAfter.Seconds()))
 		}
@@ -143,9 +143,13 @@ func toToolError(err error) *toolError {
 // retry_after_s when given). Whether its email left is unknown: must-act,
 // since answering again could send a second one; pcb resolves it by itself
 // and Proton Mail's Sent folder shows it. An answer through an alias that
-// cannot leave (service.RefuseAliasesOff, RefuseAliasNoReply) is refused.
-func answerClass(code string) string {
-	switch code {
+// cannot leave (service.RefuseAliasesOff, RefuseAliasNoReply) is refused, and
+// so is one whose email would never leave however often it is tried (Final).
+func answerClass(wr *service.WriteRefusal) string {
+	if wr.Final {
+		return classRefused
+	}
+	switch wr.Code {
 	case service.RefuseReplyNotSent, service.RefuseTooManyAnswers, service.RefuseAnswerInFlight:
 		return classRetry
 	case service.RefuseReplyOutcomeUnknown:
