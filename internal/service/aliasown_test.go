@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,6 +235,38 @@ func TestAliasLogoutForgetsRecords(t *testing.T) {
 	}
 }
 
+// A logout while the records are being read for the first time: what was read
+// is the old login's, and does not come back.
+func TestAliasLogoutDuringTheFirstRead(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, nil)
+	r.signIn(t)
+	err := r.aliases().Update(t.Context(), func(l *store.AliasLog) error {
+		l.Events = []store.AliasEvent{{UID: aliasUID, Alias: aliasAddr, CalendarID: r.cal}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int32
+	r.svc.SetWriteFault(func(stage string) error {
+		if stage == "aliases-read" && reads.Add(1) == 1 {
+			if _, err := r.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	})
+	for range 2 { // the first read, and what it left
+		if r.svc.HasAlias(aliasUID) {
+			t.Error("the record of before the logout is known after it")
+		}
+	}
+	if n := reads.Load(); n != 2 {
+		t.Errorf("the log was read %d times, want again after the logout, and kept", n)
+	}
+}
+
 // A log that cannot be opened counts as no alias: the calendar still reads,
 // one line says why and names nothing, and the log is tried again later.
 func TestAliasLogUnreadableCountsAsNoAlias(t *testing.T) {
@@ -276,9 +309,7 @@ func TestAliasLogUnreadableCountsAsNoAlias(t *testing.T) {
 	}
 }
 
-// An event the person writes over CalDAV keeps the organizer's guests: pcb
-// refuses and strips nothing, known alias or not (the write path keeps the
-// account's addresses alone: answering from the alias is not built there).
+// A PUT of the event as it was served keeps its organizer and guests.
 func TestAliasEventWrittenOverCalDAVKeepsItsGuests(t *testing.T) {
 	t.Parallel()
 	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })

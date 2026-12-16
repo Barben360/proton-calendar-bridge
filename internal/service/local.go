@@ -69,11 +69,12 @@ type Local struct {
 	answers *store.Answers // answers.sealed: the answers in progress and their activity
 	aliases *store.Aliases // aliases.sealed: the alias invitations' log
 
-	// aliasMu guards aliasCopy and aliasFailed: the log's records by UID, as
-	// the last update left them (aliasFor). nil: not loaded yet.
-	aliasMu     sync.RWMutex
-	aliasCopy   map[string]store.AliasEvent
-	aliasFailed time.Time // when the log last failed to open: it is not tried again for aliasLoadRetry
+	// aliasMu guards the copy of the log's records by UID, as the last update
+	// left them (aliasFor). nil: not loaded yet.
+	aliasMu        sync.RWMutex
+	aliasCopy      map[string]store.AliasEvent
+	aliasFailed    time.Time // when the log last failed to open: it is not tried again for aliasLoadRetry
+	aliasForgotten uint64    // how many logouts dropped the copy: a read begun before one is void
 
 	// answerMu is held by the one answer to an invitation in progress
 	// (answers.go): a one-slot semaphore, so that waiting for it ends with

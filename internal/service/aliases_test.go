@@ -2219,7 +2219,8 @@ func datesRig(t *testing.T, days ...time.Time) (a *aliasRig, other string) {
 }
 
 // A date the person deleted, then has in another calendar, is recorded as
-// deleted once, however many emails come.
+// deleted once, however many emails come; one about that date, deleted and
+// nowhere else, shows nothing.
 func TestAliasDeletedDateIsRecordedOnce(t *testing.T) {
 	t.Parallel()
 	day2, day3, day4 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2), aliasDay.AddDate(0, 0, 3)
@@ -2230,6 +2231,15 @@ func TestAliasDeletedDateIsRecordedOnce(t *testing.T) {
 	want := []int64{day2.Unix()}
 	if d := a.event(t, aliasUID).DeletedDates; !slices.Equal(d, want) {
 		t.Fatalf("deleted dates %v, want %v", d, want)
+	}
+	before, opened := a.activity(t), a.opened()
+	a.mail(invite{title: "A date", rid: day2, start: day2.Add(5 * time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	if a.opened() == opened {
+		t.Fatal("the email about the deleted date was not read")
+	}
+	if got := a.activity(t); !slices.Equal(got, before) {
+		t.Errorf("activity %q, want nothing about a deleted date after %q", got, before)
 	}
 	again := a.asStored(t)
 	again.RecurrenceID, again.Start, again.End = &want[0], day2.Unix(), day2.Unix()+1800
