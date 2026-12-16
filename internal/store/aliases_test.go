@@ -35,26 +35,30 @@ func TestAliasesRoundTrip(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	want := store.AliasLog{
-		Position: at,
-		Handled:  map[string]time.Time{"msg-1": at.Add(-time.Hour), "msg-2": at},
-		Retries:  []store.AliasRetry{{MessageID: "msg-3", Attempts: 2, NextTry: at.Add(time.Minute)}},
-		Added:    []time.Time{at.Add(-time.Minute), at},
+		Position: at, Next: at.Add(-time.Second), Adopting: true,
+		Handled: map[string]time.Time{"msg-1": at.Add(-time.Hour), "msg-2": at},
+		Retries: []store.AliasRetry{{MessageID: "msg-3", UID: "secret-uid-43", Time: at.Add(-time.Minute), First: true, Attempts: 2,
+			Since: at.Add(-time.Second), NextTry: at.Add(time.Minute), OverLimit: true, Kind: store.ActivityAliasCancelled,
+			Refused: &store.ActivityEntry{At: at, Kind: store.ActivityAliasIgnored, Detail: "refused"}}},
+		Stopped: store.AliasRetry{MessageID: "msg-4", Time: at, Attempts: 1, Since: at, NextTry: at.Add(30 * time.Second)},
+		Added:   []time.Time{at.Add(-time.Minute), at},
 		Events: []store.AliasEvent{{
 			UID: "secret-uid-42", CalendarID: "cal",
 			Alias: "secret.alias@simplelogin.test", ReverseAlias: "reverse.zed@simplelogin.test", MailboxID: "addr-1",
 			Organizer: "boss@elsewhere.test", Sender: "friend@elsewhere.test",
-			Adding: true,
-			Series: &store.AliasVersion{Sequence: 3, Stamp: at, Cancelled: true, ICS: []byte("BEGIN:VEVENT\r\nEND:VEVENT\r\n")},
+			Series: &store.AliasVersion{Sequence: 3, Stamp: at, Cancelled: true, Pending: true, ICS: []byte("BEGIN:VEVENT\r\nEND:VEVENT\r\n")},
 			Dates: map[int64]store.AliasVersion{
 				1700000000: {Sequence: 1, Stamp: at, ICS: []byte("one")},
-				1700086400: {Sequence: 2, Stamp: at.Add(time.Hour), Cancelled: true, ICS: []byte("two")},
+				1700086400: {Sequence: 2, Stamp: at.Add(time.Hour), Cancelled: true, Pending: true, ICS: []byte("two")},
 			},
 			Digest:       "digest-1",
+			ChangedAt:    at.Add(-time.Minute),
 			AnsweredAt:   at.Add(time.Minute),
 			RestoreUntil: at.Add(2 * time.Minute),
 			Ends:         at.Add(24 * time.Hour),
 			Deleted:      true,
 			DeletedDates: []int64{1700000000, 1700086400},
+			Tries:        2, Since: at, NextTry: at.Add(time.Hour),
 		}},
 	}
 	setAliases(t, a, want)
@@ -63,7 +67,7 @@ func TestAliasesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"secret.alias@simplelogin.test", "secret-uid-42", "reverse.zed", "boss@elsewhere.test"} {
+	for _, s := range []string{"secret.alias@simplelogin.test", "secret-uid-42", "secret-uid-43", "reverse.zed", "boss@elsewhere.test"} {
 		if bytes.Contains(raw, []byte(s)) {
 			t.Errorf("aliases.sealed holds %q in clear", s)
 		}
@@ -187,6 +191,7 @@ func TestAliasesEachPartKeepsTheFile(t *testing.T) {
 		"position": {Position: at},
 		"handled":  {Handled: map[string]time.Time{"m": at}},
 		"retries":  {Retries: []store.AliasRetry{{MessageID: "m"}}},
+		"stopped":  {Stopped: store.AliasRetry{MessageID: "m"}},
 		"added":    {Added: []time.Time{at}},
 		"events":   {Events: []store.AliasEvent{{UID: "u"}}},
 	} {
@@ -194,6 +199,25 @@ func TestAliasesEachPartKeepsTheFile(t *testing.T) {
 		setAliases(t, a, log)
 		if _, err := os.Stat(filepath.Join(state, "aliases.sealed")); err != nil {
 			t.Errorf("%s: the file is gone: %v", name, err)
+		}
+	}
+}
+
+func TestAliasEventAdding(t *testing.T) {
+	seen, pending := store.AliasVersion{}, store.AliasVersion{Pending: true}
+	for _, tt := range []struct {
+		name string
+		e    store.AliasEvent
+		want bool
+	}{
+		{"a pending series", store.AliasEvent{Series: &pending}, true},
+		{"a written series", store.AliasEvent{Series: &seen}, false},
+		{"a pending series, a written date", store.AliasEvent{Series: &pending, Dates: map[int64]store.AliasVersion{1: pending, 2: seen}}, false},
+		{"a written series, a pending date", store.AliasEvent{Series: &seen, Dates: map[int64]store.AliasVersion{1: pending}}, false},
+		{"pending dates", store.AliasEvent{Dates: map[int64]store.AliasVersion{1: pending, 2: pending}}, true},
+	} {
+		if got := tt.e.Adding(); got != tt.want {
+			t.Errorf("%s: Adding = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

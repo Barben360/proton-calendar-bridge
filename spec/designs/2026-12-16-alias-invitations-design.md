@@ -90,7 +90,7 @@ Anyone who knows an alias can make an event appear, as anyone who knows the Prot
 
 A sealed per-account file, `aliases.sealed`, beside `answers.sealed`: the position in time, the IDs handled in the last 10 minutes before it, the emails to try again, and one record per event, written before the event is added so that a crash in between loses nothing: calendar, UID, alias, reverse alias, organizer, first sender, the person's last answer and its time, latest `SEQUENCE` and `DTSTAMP`, per occurrence too, and whether the person deleted it. A record goes 30 days after the event's last occurrence. `pcb logout` deletes the file.
 
-`pcb logout` also turns the switch off, as it does the answers switch. The first reading with no file (a first use, or after a logout) looks 30 days back, and it alone may adopt an event already in the calendar whose organizer and alias match the email's **[call]**. Known limit: what the person deleted in those 30 days comes back then, its mark being gone with the file.
+`pcb logout` also turns the switch off, as it does the answers switch. The first reading with no file (a first use, or after a logout) looks 30 days back, and it alone may adopt an event already in the calendar whose organizer and alias match the email's, and only from the organizer's own address **[call]**: any other guest holds the file too, and would receive the later answers. An event a booking tool sent is therefore not taken up again after a logout. Known limit: what the person deleted in those 30 days comes back then, its mark being gone with the file.
 
 ### 5.2 Writing
 
@@ -105,7 +105,7 @@ Through `events/sync`, as pcb's other events, into the account's default calenda
 | `CANCEL` with `RECURRENCE-ID` | the same on that occurrence, added from the series if no row holds it |
 | older or equal | nothing |
 
-**A newer `REQUEST` for a whole series**: the occurrences in the file are written; the other single occurrences already stored are kept if the series' times and recurrence did not change, removed if they did, as for a direct invitation (E20 15.7). Proton refuses an occurrence whose `SEQUENCE` is below its series', so a kept one is raised.
+**A newer `REQUEST` for a whole series**: the occurrences in the file are written; the other single occurrences already stored are kept if the series' start, end and rule did not change, removed if they did, as for a direct invitation (E20 15.7). A date the organizer excludes (`EXDATE`) is not such a change: that date goes, the others and the answer stay **[call]**. Proton refuses an occurrence whose `SEQUENCE` is below its series', so a kept one is raised.
 
 What Google sends [live]: after a change of title, the series with its `SEQUENCE` unchanged, then each changed date again; after a change of time, a `CANCEL` of each changed date, then the series with a higher `SEQUENCE`, which may be below that of the dates just cancelled. So the `SEQUENCE` is compared per occurrence, never across them.
 
@@ -115,11 +115,13 @@ What Google sends [live]: after a change of title, the series with its `SEQUENCE
 
 "Newer" is a higher `SEQUENCE`, or the same one with a later `DTSTAMP` (RFC 5546 §2.1.5).
 
-**The answer on an update [call].** The update's `PARTSTAT` for the alias is taken. When it says `NEEDS-ACTION`, an earlier answer is kept if the times and the recurrence did not change, and reset if they did, as Proton resets a direct invitation (E20 15.1). Google does the same itself: `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time [live]. An update written (`DTSTAMP`) before the person's last answer never changes that answer.
+**Emails handled late.** An email whose write failed, or whose confirmation was lost, is tried again before any later email of the same event; the other events go on **[call]**. A series has moved when it differs from what the record last confirmed, not from the row, so the retry of a move Proton did apply is still the move. Emails can also arrive out of order by themselves: the record keeps the `DTSTAMP` of the series' last move or whole cancellation: a date's email written before it is ignored, a series' email spares the dates written after it, and a date the move dropped is compared with that time only. Each version says whether it was ever seen in Proton, so one whose write failed is never taken for a deletion by the person. An email that cannot be read holds back the later ones for its first attempts, because nothing is known of its event yet **[call]**. Accepted limits: an organizer whose `DTSTAMP` does not grow from one email to the next; a first request that arrives after the series' move, or a rename that arrives before it, with a date changed in between.
 
-**An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored.
+**The answer on an update [call].** The update's `PARTSTAT` for the alias is taken. When it says `NEEDS-ACTION`, an earlier answer is kept if the start, the end and the rule did not change, and reset if they did, as Proton resets a direct invitation (E20 15.1). Google does the same itself: `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time [live]. An update written (`DTSTAMP`) before the person's last answer never changes that answer.
 
-An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). The others are not held back.
+**An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. The other calendars are read from Proton, not from the cache: a move made a moment ago counts. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored. One date moved alone, while its series stays, is left where the person put it: the organizer's later changes to that date are not applied, and the activity list says so **[call]**.
+
+An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). A failed write holds back the later emails of the same event only. What Proton refuses is not sent twice; what still fails after 7 days and 6 attempts is given up, with a line in the activity list **[call]**. The listing goes on where it stopped, at most 1,000 messages a call.
 
 ## 6. Answering
 

@@ -65,6 +65,12 @@ type AnswersRequest struct {
 	On bool `json:"on"`
 }
 
+// AliasesRequest is the body of POST /v2/accounts/{id}/aliases: the
+// account's aliases switch.
+type AliasesRequest struct {
+	On bool `json:"on"`
+}
+
 // MCPRequest is the body of POST /v2/accounts/{id}/mcp: the account's MCP
 // mode. On is the body before the read-only mode, still taken: false is
 // off, true read-write; a body gives one of them.

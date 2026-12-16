@@ -64,7 +64,8 @@ const DefaultLoginPoll = 5 * time.Second
 // is needed (that error), as WatchSync does: it holds the sync lock, opens
 // the cache once as its writer and syncs on that handle; meanwhile the read
 // API reads the same handle (ruling M3-R6). After a pass that got through,
-// it refreshes the calendars' settings when settingsRefresh has passed.
+// it refreshes the calendars' settings when settingsRefresh has passed, and
+// reads the invitations forwarded from an alias (readAliases).
 //
 // Without WaitForLogin it needs a ready login (M3). With it, Serve is ready
 // once it holds the sync lock and waits for a login (awaitLogin); a stop
@@ -246,6 +247,7 @@ func (l *Local) serveOn(ctx context.Context, o ServeOptions, interval time.Durat
 				}
 				l.refreshSettings(ctx, live)
 			}
+			l.readAliases(ctx, v)
 		}
 		return res, err
 	}, pace, stopsServe)

@@ -305,6 +305,14 @@ func ActivityText(e store.ActivityEntry) string {
 		if d := clean(e.Detail); d != "" {
 			text += ": " + d
 		}
+	case store.ActivityAliasAdded:
+		text = "Added from your alias"
+	case store.ActivityAliasUpdated:
+		text = "Updated by the organizer"
+	case store.ActivityAliasCancelled:
+		text = "Cancelled by the organizer"
+	case store.ActivityAliasIgnored:
+		text = "Ignored: " + clean(e.Detail)
 	default:
 		text = clean(string(e.Kind)) + why
 	}

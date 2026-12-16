@@ -78,6 +78,7 @@ type accountRow struct {
 	MCP      bool       `json:"mcp"`
 	MCPMode  string     `json:"mcp_mode"`
 	Answers  bool       `json:"answers"`
+	Aliases  bool       `json:"aliases"`
 	LastSync *time.Time `json:"last_sync"`
 }
 
@@ -1064,6 +1065,93 @@ func TestAccountAnswersOnExit10(t *testing.T) {
 	}
 	if list := accountList(t, r); len(list) != 1 || list[0].Answers {
 		t.Errorf("account list = %+v, want answers off", list)
+	}
+}
+
+// account aliases on|off sets the switch the same way with a daemon (its
+// Hub) and without (the in-process accounts): the same JSON, the account
+// listed with it, the answers switch untouched; a bad operand is exit 2.
+func TestAccountAliasesCommand(t *testing.T) {
+	t.Parallel()
+	// run is the command's data, less what names the account.
+	run := func(r *rig, args ...string) map[string]any {
+		t.Helper()
+		r.want(exitcode.OK, append([]string{"account", "aliases"}, args...)...)
+		if want := "Aliases of " + userA + " ("; !strings.Contains(r.out.String(), want) || !strings.HasSuffix(strings.TrimSpace(r.out.String()), args[0]+".") {
+			t.Errorf("text %q, want %q and %q", r.out.String(), want, args[0])
+		}
+		r.want(exitcode.OK, append([]string{"account", "aliases", "--json"}, args...)...)
+		var data map[string]any
+		mustUnmarshal(t, r.envelope().Data, &data)
+		delete(data, "id")
+		delete(data, "address")
+		return data
+	}
+	offline := accountsRig(t)
+	loginAs(t, offline, userA, exitcode.OK)
+	got := run(offline, "on")
+	if got["aliases"] != true || got["answers"] != false {
+		t.Fatalf("on without a daemon: %v", got)
+	}
+	if list := accountList(t, offline); len(list) != 1 || !list[0].Aliases || list[0].Answers {
+		t.Errorf("account list = %+v, want aliases on and answers off", list)
+	}
+
+	served := newRig(t, nil)
+	hub := newStubHub(&stubAPI{statusPhase: "ready"})
+	hub.accounts[0].address = userA
+	startDaemon(t, served, hub, nil)
+	noInProcess(t, served)
+	if via := run(served, "on"); !maps.Equal(via, got) {
+		t.Errorf("through the daemon %v, in process %v: want the same", via, got)
+	}
+	if calls := hub.calls(); !slices.Equal(calls, []string{"aliases 00000000 on", "aliases 00000000 on"}) {
+		t.Errorf("Hub calls = %v", calls)
+	}
+	off := run(served, "off")
+	if off["aliases"] != false {
+		t.Errorf("off: %v", off)
+	}
+	r := offline
+	r.want(exitcode.Usage, "account", "aliases", "maybe")
+	r.want(exitcode.Usage, "account", "aliases")
+}
+
+// Turning it on while Proton gives no mail is exit 10, with the reason and
+// the consequence, and the switch stays off.
+func TestAccountAliasesOnExit10(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	loginAs(t, r, userA, exitcode.OK)
+	r.f.DenyMail(true)
+	r.want(exitcode.MustAct, "account", "aliases", "on")
+	if want := "Error: Proton does not let pcb read email for this account\nHint: invitations sent to your aliases stay off\n"; r.errb.String() != want {
+		t.Errorf("stderr = %q, want %q", r.errb.String(), want)
+	}
+	if list := accountList(t, r); len(list) != 1 || list[0].Aliases {
+		t.Errorf("account list = %+v, want aliases off", list)
+	}
+}
+
+// The command is hidden: neither pcb account --help nor the root's lists it,
+// and it still runs and has its own help.
+func TestAccountAliasesHidden(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	r.want(exitcode.OK, "--help")
+	if out := r.out.String(); strings.Contains(out, "aliases") || !strings.Contains(out, "account") {
+		t.Errorf("pcb --help lists aliases, or not account:\n%s", out)
+	}
+	r.want(exitcode.OK, "account", "--help")
+	if strings.Contains(r.out.String(), "aliases") {
+		t.Errorf("pcb account --help lists aliases:\n%s", r.out.String())
+	}
+	if !strings.Contains(r.out.String(), "answers") {
+		t.Errorf("pcb account --help no longer lists answers:\n%s", r.out.String())
+	}
+	r.want(exitcode.OK, "account", "aliases", "--help")
+	if !strings.Contains(r.out.String(), "pcb account aliases on|off") {
+		t.Errorf("pcb account aliases --help:\n%s", r.out.String())
 	}
 }
 

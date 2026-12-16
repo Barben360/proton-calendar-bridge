@@ -55,7 +55,7 @@ func TestListForwardedFilters(t *testing.T) {
 	r.f.AddForwarded(r.f.Username, spam)
 	r.f.AddForwarded(r.f.Username, invite(begin.Add(-time.Minute)))
 
-	got, last, err := mail.ListForwarded(t.Context(), r.c, begin)
+	got, last, _, err := mail.ListForwarded(t.Context(), r.c, begin, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,14 +74,14 @@ func TestListForwardedFilters(t *testing.T) {
 func TestListForwardedLast(t *testing.T) {
 	r := newRig(t)
 	begin := t0.Add(-time.Hour)
-	if _, last, err := mail.ListForwarded(t.Context(), r.c, begin); err != nil || !last.Equal(begin) {
+	if _, last, _, err := mail.ListForwarded(t.Context(), r.c, begin, time.Now); err != nil || !last.Equal(begin) {
 		t.Fatalf("nothing listed: last = %v, err = %v; want begin", last, err)
 	}
 	kept := r.f.AddForwarded(r.f.Username, invite(t0))
 	filtered := invite(t0.Add(5 * time.Minute))
 	filtered.NotSimpleLogin = true
 	r.f.AddForwarded(r.f.Username, filtered)
-	got, last, err := mail.ListForwarded(t.Context(), r.c, begin)
+	got, last, _, err := mail.ListForwarded(t.Context(), r.c, begin, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestListForwardedLast(t *testing.T) {
 	// Only filtered messages: nothing kept, last still moves.
 	r2 := newRig(t)
 	r2.f.AddForwarded(r2.f.Username, filtered)
-	got, last, err = mail.ListForwarded(t.Context(), r2.c, begin)
+	got, last, _, err = mail.ListForwarded(t.Context(), r2.c, begin, time.Now)
 	if err != nil || len(got) != 0 || !last.Equal(t0.Add(5*time.Minute)) {
 		t.Fatalf("got %v, last = %v, err = %v", ids(got), last, err)
 	}
@@ -104,7 +104,7 @@ func TestListForwardedPagesOldestFirst(t *testing.T) {
 		want = append(want, r.f.AddForwarded(r.f.Username, invite(t0.Add(time.Duration(119-i)*time.Second))))
 	}
 	slices.Reverse(want)
-	got, last, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour))
+	got, last, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestListForwardedPagesExactMultiple(t *testing.T) {
 	for i := range 100 {
 		r.f.AddForwarded(r.f.Username, invite(t0.Add(time.Duration(i)*time.Second)))
 	}
-	got, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour))
+	got, _, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour), time.Now)
 	if err != nil || len(got) != 100 {
 		t.Fatalf("got %d, err = %v", len(got), err)
 	}
@@ -140,27 +140,98 @@ func TestListForwardedIgnoresATooSmallTotal(t *testing.T) {
 		r.f.AddForwarded(r.f.Username, invite(t0.Add(time.Duration(i)*time.Second)))
 	}
 	r.f.SetForwardedTotal(10)
-	got, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour))
+	got, _, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour), time.Now)
 	if err != nil || len(got) != 120 {
 		t.Fatalf("got %d, err = %v; want all 120", len(got), err)
 	}
 }
 
-// A server repeating full pages for ever ends in an error after a bounded
-// number of requests, and the caller's position is untouched.
+// One call reads 20 pages; the next one, from last, goes on to the end.
+func TestListForwardedGoesOnAfterTwentyPages(t *testing.T) {
+	r := newRig(t)
+	begin := t0.Add(-time.Hour)
+	early := r.f.AddForwarded(r.f.Username, invite(t0))
+	var other []time.Time
+	for i := range 1010 {
+		other = append(other, t0.Add(time.Duration(i+1)*time.Second))
+	}
+	r.f.AddOtherMail(r.f.Username, other...)
+	late := r.f.AddForwarded(r.f.Username, invite(t0.Add(2000*time.Second)))
+
+	got, last, more, err := mail.ListForwarded(t.Context(), r.c, begin, time.Now)
+	if err != nil || !more || !slices.Equal(ids(got), []string{early}) || !last.Equal(t0.Add(999*time.Second)) {
+		t.Fatalf("first call: %v, last %v, more %v, err %v; want %s, the 1000th message's time, more", ids(got), last, more, err, early)
+	}
+	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n != 20 {
+		t.Errorf("%d list requests in one call, want 20", n)
+	}
+	got, last, more, err = mail.ListForwarded(t.Context(), r.c, last, time.Now)
+	if err != nil || more || !slices.Equal(ids(got), []string{late}) || !last.Equal(t0.Add(2000*time.Second)) {
+		t.Fatalf("second call: %v, last %v, more %v, err %v; want %s, its time, the end", ids(got), last, more, err, late)
+	}
+}
+
+// Slow pages end a call once 10 seconds are spent, after one page at least.
+func TestListForwardedStopsWhenSlow(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		page  time.Duration
+		pages int
+	}{{"4 s a page", 4 * time.Second, 3}, {"a minute a page", time.Minute, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			var other []time.Time
+			for i := range 210 {
+				other = append(other, t0.Add(time.Duration(i)*time.Second))
+			}
+			r.f.AddOtherMail(r.f.Username, other...)
+			now := func() time.Time { return t0.Add(time.Duration(r.f.Calls(http.MethodGet, fwdIDsPath)) * tc.page) }
+			_, last, more, err := mail.ListForwarded(t.Context(), r.c, t0, now)
+			if want := t0.Add(time.Duration(50*tc.pages-1) * time.Second); err != nil || !more || !last.Equal(want) {
+				t.Fatalf("last %v, more %v, err %v; want %v, more", last, more, err, want)
+			}
+			if n := r.f.Calls(http.MethodGet, fwdIDsPath); n != tc.pages {
+				t.Errorf("%d pages, want %d", n, tc.pages)
+			}
+		})
+	}
+}
+
+// A call does not stop on time within the second it began at: the rest of
+// that second would never be listed.
+func TestListForwardedSlowWithinOneSecond(t *testing.T) {
+	r := newRig(t)
+	r.f.AddOtherMail(r.f.Username, slices.Repeat([]time.Time{t0}, 110)...)
+	id := r.f.AddForwarded(r.f.Username, invite(t0))
+	var later []time.Time
+	for i := range 100 {
+		later = append(later, t0.Add(time.Duration(i+1)*time.Second))
+	}
+	r.f.AddOtherMail(r.f.Username, later...)
+	now := func() time.Time {
+		return t0.Add(time.Duration(r.f.Calls(http.MethodGet, fwdIDsPath)) * 12 * time.Second)
+	}
+	got, last, more, err := mail.ListForwarded(t.Context(), r.c, t0, now)
+	if err != nil || !more || !slices.Equal(ids(got), []string{id}) || !last.After(t0) {
+		t.Fatalf("listed %v, last %v, more %v, err %v; want %s, a later second, more", ids(got), last, more, err, id)
+	}
+	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n != 3 {
+		t.Errorf("%d pages, want 3: the first one past the second ends the call", n)
+	}
+}
+
+// A server repeating full pages for ever ends a call after 20 of them.
 func TestListForwardedBoundsThePages(t *testing.T) {
 	r := newRig(t)
 	for i := range 50 {
 		r.f.AddForwarded(r.f.Username, invite(t0.Add(time.Duration(i)*time.Second)))
 	}
 	r.f.RepeatForwardedPage()
-	begin := t0.Add(-time.Hour)
-	got, last, err := mail.ListForwarded(t.Context(), r.c, begin)
-	if err == nil || got != nil || !last.Equal(begin) {
-		t.Fatalf("got %d, last %v, err = %v; want an error, nothing, begin", len(got), last, err)
+	if _, _, more, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour), time.Now); err != nil || !more {
+		t.Fatalf("more = %v, err = %v; want more", more, err)
 	}
-	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n < 2 || n > 500 {
-		t.Errorf("%d list requests: not bounded", n)
+	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n != 20 {
+		t.Errorf("%d list requests, want 20", n)
 	}
 }
 
@@ -178,7 +249,7 @@ func TestListForwardedIgnoresFlagged(t *testing.T) {
 	phish := invite(t0.Add(10 * time.Minute))
 	phish.Subject = "[Possible phishing attempt] Invitation: Secret title"
 	r.f.AddForwarded(r.f.Username, phish)
-	got, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour))
+	got, _, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +263,7 @@ func TestListForwardedKeepsSpamAuto(t *testing.T) {
 	m := invite(t0)
 	m.Flags = int64(gpa.MessageFlagSpamAuto)
 	id := r.f.AddForwarded(r.f.Username, m)
-	got, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour))
+	got, _, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +275,7 @@ func TestListForwardedKeepsSpamAuto(t *testing.T) {
 func TestListForwardedSendsTheQuery(t *testing.T) {
 	r := newRig(t)
 	begin := t0.Add(-time.Hour)
-	if _, _, err := mail.ListForwarded(t.Context(), r.c, begin); err != nil {
+	if _, _, _, err := mail.ListForwarded(t.Context(), r.c, begin, time.Now); err != nil {
 		t.Fatal(err)
 	}
 	q := r.tap.queries(http.MethodGet, fwdIDsPath)

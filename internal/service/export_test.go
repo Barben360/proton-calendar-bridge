@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/auth"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
@@ -70,8 +72,22 @@ func (l *Local) SetPreSendBudget(d time.Duration) { l.preSend = d }
 
 // SetWriteFault makes fn fail a write's cache steps: stage "pin" (the rows
 // Proton answered as created, before the read-back), "store" (the rows
-// read back) and "refresh" (an answer's, before it is planned); a nil return lets the step run. Set it before Serve.
+// read back), "refresh" (an answer's, before it is planned) and "aliases"
+// (any save of aliases.sealed); a nil return lets the step run. Set it
+// before Serve.
 func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
+
+// SetAliasTimer replaces the timer of a reading of the alias invitations: f
+// gets the reading's budget and what cuts it. Set it before Serve.
+func (l *Local) SetAliasTimer(f func(budget time.Duration, cut func())) {
+	l.aliasAfter = func(d time.Duration, cut func()) func() bool {
+		f(d, cut)
+		return func() bool { return true }
+	}
+}
+
+// UnpacedCalls lifts the pace of the requests to Proton. Set it before any.
+func (l *Local) UnpacedCalls() { l.pace = rate.NewLimiter(rate.Inf, 1) }
 
 // ErrorClass exposes errorClass.
 func ErrorClass(err error) string { return errorClass(err) }

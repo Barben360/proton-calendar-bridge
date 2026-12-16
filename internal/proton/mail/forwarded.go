@@ -29,9 +29,10 @@ const (
 	// almostAllMailLabel lists every message but Spam and Trash.
 	almostAllMailLabel = "15"
 	listPageSize       = 50
-	// maxListPages bounds a listing: a server that answers full pages for
-	// ever ends it with an error, not a loop.
-	maxListPages = 200
+	// One ListForwarded reads at most maxListPages pages, and starts none
+	// once listTime is spent.
+	maxListPages = 20
+	listTime     = 10 * time.Second
 	// maxCalendarSize is the largest calendar file taken.
 	maxCalendarSize = 1 << 20
 	// phishingPrefix starts the subject of an email SimpleLogin suspects.
@@ -45,6 +46,9 @@ var (
 	// it again will not change that: no alias header, no calendar file, one
 	// over 1 MiB, or one that does not decrypt.
 	ErrUnusable = errors.New("the message is not a usable invitation")
+	// ErrNoKey is the ErrUnusable of a message received at an address whose
+	// key was not given: one added to the account since, or locked.
+	ErrNoKey = fmt.Errorf("%w: no key for the receiving address", ErrUnusable)
 )
 
 // Listed is a message ListForwarded kept.
@@ -64,7 +68,7 @@ type listedMessage struct {
 }
 
 // ListForwarded lists the messages that may be invitations forwarded by
-// SimpleLogin received since begin, oldest first, every page: GET
+// SimpleLogin received since begin, oldest first: GET
 // /mail/v4/messages with LabelID=15 (all mail but Spam and Trash),
 // Attachments=1, Begin, Sort=Time, Desc=0, Page and PageSize (Limit is
 // ignored by Proton). Kept: Proton's own mark of the sender says SimpleLogin
@@ -76,24 +80,25 @@ type listedMessage struct {
 //
 // A page shorter than listPageSize ends the listing; Total is not trusted (a
 // too small one would truncate it), so an exact multiple costs one more, empty
-// page. More than maxListPages pages is an error.
+// page. more says that it stopped after maxListPages pages, or after the one
+// that spent listTime on the clock now, once last is past begin: the rest is
+// listed from last, whose second may hold messages already listed, or not
+// listed yet.
 //
 // last is the time of the newest message Proton listed, kept or left out,
 // and begin when it listed none: the caller moves its position with it. On an
 // error the list and last are not to be used: the caller keeps its position.
-func ListForwarded(ctx context.Context, c *api.Client, begin time.Time) (list []Listed, last time.Time, err error) {
+func ListForwarded(ctx context.Context, c *api.Client, begin time.Time, now func() time.Time) (list []Listed, last time.Time, more bool, err error) {
 	last = begin
-	for page := 0; ; page++ {
-		if page >= maxListPages {
-			return nil, begin, fmt.Errorf("listing the mailbox: more than %d pages", maxListPages)
-		}
+	start := now()
+	for page := range maxListPages {
 		var out struct{ Messages []listedMessage }
 		q := url.Values{
 			"LabelID": {almostAllMailLabel}, "Attachments": {"1"}, "Begin": {strconv.FormatInt(begin.Unix(), 10)},
 			"Sort": {"Time"}, "Desc": {"0"}, "Page": {strconv.Itoa(page)}, "PageSize": {strconv.Itoa(listPageSize)},
 		}
 		if err := c.Get(ctx, "/mail/v4/messages", q, &out); err != nil {
-			return nil, begin, fmt.Errorf("listing the mailbox: %w", err)
+			return nil, begin, false, fmt.Errorf("listing the mailbox: %w", err)
 		}
 		for _, m := range out.Messages {
 			t := time.Unix(m.Time, 0)
@@ -105,9 +110,13 @@ func ListForwarded(ctx context.Context, c *api.Client, begin time.Time) (list []
 			}
 		}
 		if len(out.Messages) < listPageSize {
-			return list, last, nil
+			return list, last, false, nil
+		}
+		if last.After(begin) && now().Sub(start) >= listTime {
+			break
 		}
 	}
+	return list, last, true, nil
 }
 
 // invitation reports whether a listed message passes ListForwarded's filter.
@@ -212,7 +221,7 @@ func ReadForwarded(ctx context.Context, c *api.Client, id string, keys map[strin
 	}
 	kr := keys[m.AddressID]
 	if kr == nil {
-		return Forwarded{}, fmt.Errorf("%w: no key for the receiving address", ErrUnusable)
+		return Forwarded{}, ErrNoKey
 	}
 	keyPacket, err := base64.StdEncoding.DecodeString(att.KeyPackets)
 	if err != nil {

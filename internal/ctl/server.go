@@ -44,6 +44,7 @@ type Hub interface {
 	SetCalDAV(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
 	SetMCP(ctx context.Context, selector string, mode service.MCPMode) (service.AccountInfo, error)
 	SetAnswers(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
+	SetAliases(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
 	Answers(ctx context.Context, selector string) (service.AnswersView, error)
 	Restart(ctx context.Context, selector string) (service.AccountInfo, error)
 	Health(ctx context.Context, selector string) (service.Health, error)
@@ -109,6 +110,7 @@ var routes = []route{
 	{"/v2/accounts/{id}/mcp", http.MethodPost, "account mcp", (*Server).setMCP},
 	{"/v2/accounts/{id}/answers", http.MethodGet, "account answers", (*Server).answers},
 	{"/v2/accounts/{id}/answers", http.MethodPost, "account answers", (*Server).setAnswers},
+	{"/v2/accounts/{id}/aliases", http.MethodPost, "account aliases", (*Server).setAliases},
 	{"/v2/accounts/{id}/restart", http.MethodPost, "account restart", (*Server).restart},
 }
 
@@ -513,6 +515,16 @@ func (s *Server) setAnswers(ctx context.Context, id string, body []byte) (any, e
 		return nil, err
 	}
 	return s.Hub.SetAnswers(ctx, id, on)
+}
+
+// setAliases is POST /v2/accounts/{id}/aliases: Hub.SetAliases on the
+// body's "on", which must be given.
+func (s *Server) setAliases(ctx context.Context, id string, body []byte) (any, error) {
+	on, err := switchBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return s.Hub.SetAliases(ctx, id, on)
 }
 
 // setMCP is POST /v2/accounts/{id}/mcp: Hub.SetMCP on the body's "mode"

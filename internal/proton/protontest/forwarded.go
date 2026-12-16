@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -70,7 +71,8 @@ func (f *Fake) AddForwarded(username string, m ForwardedMail) (id string) {
 	if m.At.IsZero() {
 		m.At = f.o.Now()
 	}
-	kr, err := signer()
+	addr := f.firstAddress(username)
+	kr, err := publicRing(addr)
 	if err != nil {
 		f.t.Fatalf("protontest: address key: %v", err)
 	}
@@ -79,7 +81,7 @@ func (f *Fake) AddForwarded(username string, m ForwardedMail) (id string) {
 		f.t.Fatalf("protontest: sealing a forwarded email: %v", err)
 	}
 	rec := &forwardedRec{
-		addrID: f.firstAddressID(username), at: m.At.Truncate(time.Second), m: m,
+		addrID: addr.ID, at: m.At.Truncate(time.Second), m: m,
 		header: forwardedHeader(m), keyPacket: enc.KeyPacket, data: enc.DataPacket,
 	}
 	f.mu.Lock()
@@ -93,8 +95,28 @@ func (f *Fake) AddForwarded(username string, m ForwardedMail) (id string) {
 	return rec.id
 }
 
-// firstAddressID is the ID of username's address of the lowest order.
-func (f *Fake) firstAddressID(username string) string {
+// AddOtherMail delivers to username an email with a PDF from anyone, at each
+// of the times at: what a listing holds beside the invitations. It cannot be
+// read.
+func (f *Fake) AddOtherMail(username string, at ...time.Time) {
+	f.t.Helper()
+	addrID := f.firstAddress(username).ID
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mail.forwarded == nil {
+		f.mail.forwarded = map[string][]*forwardedRec{}
+	}
+	for _, t := range at {
+		n := len(f.mail.forwarded[username])
+		f.mail.forwarded[username] = append(f.mail.forwarded[username], &forwardedRec{
+			id: "other-" + strconv.Itoa(n), attID: "other-att-" + strconv.Itoa(n), addrID: addrID, at: t.Truncate(time.Second),
+			m: ForwardedMail{NotSimpleLogin: true, MIMEType: "application/pdf"}, data: []byte{0},
+		})
+	}
+}
+
+// firstAddress is username's address of the lowest order.
+func (f *Fake) firstAddress(username string) gpa.Address {
 	f.t.Helper()
 	tok := f.Login(f.t, username)
 	m := gpa.New(gpa.WithHostURL(f.backend.GetHostURL()), gpa.WithAppVersion(appVersion), gpa.WithRetryCount(0))
@@ -107,7 +129,24 @@ func (f *Fake) firstAddressID(username string) string {
 	if err != nil || len(addrs) == 0 {
 		f.t.Fatalf("protontest: addresses of %q: %v", username, err)
 	}
-	return slices.MinFunc(addrs, func(a, b gpa.Address) int { return a.Order - b.Order }).ID
+	return slices.MinFunc(addrs, func(a, b gpa.Address) int { return a.Order - b.Order })
+}
+
+// publicRing is the public primary key of addr.
+func publicRing(addr gpa.Address) (*crypto.KeyRing, error) {
+	i := slices.IndexFunc(addr.Keys, func(k gpa.Key) bool { return bool(k.Primary) })
+	if i < 0 {
+		return nil, errors.New("no primary key")
+	}
+	locked, err := crypto.NewKey(addr.Keys[i].PrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	public, err := locked.ToPublic()
+	if err != nil {
+		return nil, err
+	}
+	return crypto.NewKeyRing(public)
 }
 
 func forwardedHeader(m ForwardedMail) string {

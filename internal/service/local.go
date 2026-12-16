@@ -12,6 +12,7 @@ import (
 	"time"
 
 	gpa "github.com/ProtonMail/go-proton-api"
+	"golang.org/x/time/rate"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/access"
 	"github.com/Barben360/proton-calendar-bridge/internal/atomicfile"
@@ -157,6 +158,11 @@ type Local struct {
 	wipeHook      func()                                 // runs in Logout just before the wipe
 	serveHook     func()                                 // runs between a ready login check and serveOn
 	pollHook      func(d time.Duration) <-chan time.Time // replaces the login poll's timer
+
+	// Tests only: aliasAfter replaces the timer of an alias reading's budget,
+	// pace the request limiter of the sessions' clients (api's default).
+	aliasAfter func(time.Duration, func()) func() bool
+	pace       *rate.Limiter
 
 	// skipRelogin replaces an unattended relogin's SRP step when set.
 	skipRelogin func(username string) (*auth.Pending, error)
@@ -328,6 +334,7 @@ func (l *Local) newClient(tokens api.Tokens, refresh func(context.Context, api.T
 		BaseURL:    l.o.Config.Proton.BaseURL,
 		AppVersion: l.o.Config.Proton.AppVersion,
 		HTTP:       l.o.HTTP,
+		Limiter:    l.pace,
 		Sleep:      l.o.Sleep,
 		Refresh:    refresh,
 		Logger:     l.log(),

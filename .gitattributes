@@ -1,0 +1,2 @@
+# The tests read and edit these calendar files by line: no CRLF on Windows.
+internal/service/testdata/alias/*.ics text eol=lf

@@ -26,6 +26,7 @@ type stubAccount struct {
 	mcpOff      bool
 	mcpReadOnly bool
 	answers     bool
+	aliases     bool
 	view        service.AnswersView // what Answers shows, its switch aside
 	viewErr     error
 }
@@ -77,7 +78,7 @@ func (h *stubHub) info(a *stubAccount) service.AccountInfo {
 		address = st.Address
 	}
 	info := service.AccountInfo{ID: a.id, Address: address, Phase: st.Phase, Pending: a.pending, CalDAV: !a.caldavOff, MCP: !a.mcpOff,
-		Answers: a.answers, MCPMode: service.MCPReadWrite}
+		Answers: a.answers, Aliases: a.aliases, MCPMode: service.MCPReadWrite}
 	switch {
 	case a.mcpOff:
 		info.MCPMode = service.MCPOff
@@ -236,6 +237,18 @@ func (h *stubHub) SetAnswers(_ context.Context, sel string, on bool) (service.Ac
 	h.record("answers " + a.id + " " + map[bool]string{true: "on", false: "off"}[on])
 	h.mu.Lock()
 	a.answers = on
+	h.mu.Unlock()
+	return h.info(a), nil
+}
+
+func (h *stubHub) SetAliases(_ context.Context, sel string, on bool) (service.AccountInfo, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return service.AccountInfo{}, err
+	}
+	h.record("aliases " + a.id + " " + map[bool]string{true: "on", false: "off"}[on])
+	h.mu.Lock()
+	a.aliases = on
 	h.mu.Unlock()
 	return h.info(a), nil
 }
