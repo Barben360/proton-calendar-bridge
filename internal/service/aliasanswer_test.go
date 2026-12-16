@@ -377,6 +377,20 @@ func TestAliasAnswerSealedForTheReverseAlias(t *testing.T) {
 	}
 }
 
+// The organizer's email asked for no reply address, as Outlook's: SimpleLogin
+// adds none, and the reverse alias is the sender it put in the organizer's
+// place.
+func TestAliasAnswerWithoutReplyTo(t *testing.T) {
+	t.Parallel()
+	a := answeringRig(t, func(a *aliasRig) {
+		a.f.AddForwarded(a.f.Username, protontest.ForwardedMail{Alias: aliasAddr, Sender: aliasOrganizer, From: `"Organizer - organizer at example.org" <` + aliasReverse + ">",
+			ICS: a.ics(invite{title: "Kickoff"})})
+	})
+	wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusNoContent, "")
+	a.wantReply(t, 1)
+	a.statusIs(t, events.StatusAccepted)
+}
+
 // What cannot be answered is refused before anything is written, to a
 // calendar app and to an agent, whose preview says so before anyone is asked.
 func TestAliasAnswerRefusals(t *testing.T) {
@@ -385,9 +399,9 @@ func TestAliasAnswerRefusals(t *testing.T) {
 		off     = "this alias's invitations are no longer kept up to date: turn them on again to answer"
 		noReply = "this invitation can only be answered from its email"
 	)
-	forwarded := func(reverse, sender string) func(a *aliasRig) {
+	forwarded := func(reverse, sender string, from ...string) func(a *aliasRig) {
 		return func(a *aliasRig) {
-			a.f.AddForwarded(a.f.Username, protontest.ForwardedMail{Alias: aliasAddr, ReverseAlias: reverse, Sender: sender, ICS: a.ics(invite{title: "Kickoff"})})
+			a.f.AddForwarded(a.f.Username, protontest.ForwardedMail{Alias: aliasAddr, ReverseAlias: reverse, Sender: sender, From: strings.Join(from, ""), ICS: a.ics(invite{title: "Kickoff"})})
 		}
 	}
 	const helper = "assistant@example.org"
@@ -398,7 +412,10 @@ func TestAliasAnswerRefusals(t *testing.T) {
 		code, reason string
 	}{
 		{"aliases off", forwarded(aliasReverse, aliasOrganizer), func(t *testing.T, a *aliasRig) { a.setSwitch(t, false) }, "aliases-off", off},
-		{"no Reply-To", forwarded("", aliasOrganizer), nil, "alias-no-reply", noReply},
+		{"no Reply-To, From is the sender", forwarded("", aliasOrganizer, "Organizer <Organizer@example.org>"), nil, "alias-no-reply", noReply},
+		{"no Reply-To, From is the organizer", forwarded("", helper, "Organizer <Organizer@example.org>"), nil, "alias-no-reply", noReply},
+		{"no Reply-To, no original sender", forwarded("", "", "forwarder@simplelogin.example.org"), nil, "alias-no-reply", noReply},
+		{"Reply-To is two addresses", forwarded("one@example.net, two@example.net", aliasOrganizer, aliasReverse), nil, "alias-no-reply", noReply},
 		{"Reply-To is the organizer", forwarded("Organizer@example.org", aliasOrganizer), nil, "alias-no-reply", noReply},
 		{"Reply-To is the sender", forwarded(helper, helper), nil, "alias-no-reply", noReply},
 	} {

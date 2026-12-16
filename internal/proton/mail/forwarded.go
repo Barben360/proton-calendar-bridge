@@ -7,6 +7,7 @@ package mail
 // (titles, subjects, addresses) appears in an error text.
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -179,7 +180,7 @@ func pickCalendar(atts []attachment) (attachment, bool) {
 
 // Forwarded is an invitation read from a forwarded email. Alias is the
 // address the invitation was sent to (X-SimpleLogin-Envelope-To),
-// ReverseAlias where an answer goes (Reply-To), Sender who sent it
+// ReverseAlias where an answer goes (Reply-To, else From), Sender who sent it
 // (X-SimpleLogin-Original-From, else From): bare addresses, "" when absent.
 // ICS is the calendar file.
 type Forwarded struct {
@@ -256,6 +257,11 @@ func isGone(err error) bool {
 // service wrote is then not known. SimpleLogin, by its published source, drops
 // what a sender puts under these names before it writes its own, so no genuine
 // email should have two; this is a safeguard, should that ever change.
+//
+// SimpleLogin always puts the reverse alias in From in the sender's place, and
+// writes a Reply-To only for a sender who set one (Outlook seems not to).
+// Without that header, reverse is thus the From address, but only when the
+// original sender is known and is another one: From could else be theirs.
 func parseForwardedHeader(raw string) (alias, reverse, sender string) {
 	msg, err := netmail.ReadMessage(strings.NewReader(raw))
 	if err != nil {
@@ -277,9 +283,10 @@ func parseForwardedHeader(raw string) (alias, reverse, sender string) {
 		}
 		return a.Address
 	}
-	sender = addr(originalFrom)
-	if sender == "" {
-		sender = addr(from)
+	original, writer := addr(originalFrom), addr(from)
+	reverse = addr(replyTo)
+	if _, asked := msg.Header[replyTo]; !asked && original != "" && !strings.EqualFold(writer, original) {
+		reverse = writer
 	}
-	return addr(envelopeTo), addr(replyTo), sender
+	return addr(envelopeTo), reverse, cmp.Or(original, writer)
 }
