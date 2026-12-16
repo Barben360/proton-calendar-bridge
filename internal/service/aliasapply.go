@@ -207,7 +207,7 @@ func (l *Local) aliasEntry(ics []byte, kind store.ActivityKind, detail string) *
 		if it.Comp != nil && strings.EqualFold(it.Comp.Name, "VEVENT") {
 			title, _ := it.Comp.Get("SUMMARY")
 			organizer, _ := it.Comp.Get("ORGANIZER")
-			e.Title, e.Counterparty = ical.UnescapeText(title.Value), calAddress(organizer.Value)
+			e.Title, e.Counterparty = cut(ical.UnescapeText(title.Value), maxKept), cut(calAddress(organizer.Value), maxKept)
 			break
 		}
 	}

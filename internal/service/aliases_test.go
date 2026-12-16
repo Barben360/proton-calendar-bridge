@@ -665,6 +665,30 @@ func TestAliasGoneAndUnusableEmails(t *testing.T) {
 	}
 }
 
+// Anybody who knows an alias can send a title as long as a calendar file may
+// be. The activity, which is served whole, keeps the start of it, and of the
+// organizer's address; a title of 300 characters is whole.
+func TestAliasActivityKeepsTheStartOfATitle(t *testing.T) {
+	t.Parallel()
+	const reason = "the alias is not among the guests"
+	whole, name := strings.Repeat("é", 300), strings.Repeat("o", 400)+"@example.org"
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		for _, title := range []string{strings.Repeat("é", 400_000), whole} {
+			ics := strings.ReplaceAll(a.ics(invite{title: title}), aliasAddr, "someone@example.org")
+			a.forward(strings.ReplaceAll(ics, aliasOrganizer, name))
+		}
+	})
+	got := a.answerLog(t).Activity
+	if len(got) != 2 {
+		t.Fatalf("%d lines of activity, want 2", len(got))
+	}
+	for i, title := range []string{whole + "…", whole} {
+		if e := got[i]; e.Title != title || e.Counterparty != name[:300]+"…" || e.Detail != reason {
+			t.Errorf("line %d: a title of %d bytes, from %q, %q; want %d bytes, the address cut, %q", i, len(e.Title), e.Counterparty, e.Detail, len(title), reason)
+		}
+	}
+}
+
 // The rate limit's wait is kept: nothing is asked of Proton for the aliases
 // before its end, and nothing is lost.
 func TestAliasRetryAfterHonoured(t *testing.T) {

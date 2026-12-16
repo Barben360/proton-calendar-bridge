@@ -57,6 +57,28 @@ func wantTexts(t *testing.T, v service.AnswersView, want ...string) {
 	}
 }
 
+// The organizer's title may be of any length: the activity and the unfinished
+// answers, which are served whole, keep the start of it.
+func TestAnswersViewKeepsTheStartOfATitle(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", 100_000)
+	a := newAnswerRig(t, seedInvitation(nil, func(e *protontest.Event) { e.Card = strings.Replace(e.Card, "Board review", long, 1) }))
+	a.pendingStatus(t, nil)
+	want := strings.Repeat("é", 300) + "…"
+	if p := a.pending(t); len(p) != 1 || p[0].Title != want {
+		t.Errorf("unfinished answers: %d, want one whose title is cut at 300 characters", len(p))
+	}
+	log := a.answerLog(t).Activity
+	if len(log) != 2 {
+		t.Fatalf("%d lines of activity, want 2", len(log))
+	}
+	for _, e := range log {
+		if e.Title != want || e.Counterparty != answerBoss {
+			t.Errorf("%s: a title of %d bytes, to %q; want it cut at 300 characters, to %s", e.Kind, len(e.Title), e.Counterparty, answerBoss)
+		}
+	}
+}
+
 // An answer whose status Proton refuses is pending (its email left); the
 // activity says so, newest first, and all of it ends once Proton holds it.
 func TestAnswersViewFollowsAnAnswerToItsEnd(t *testing.T) {

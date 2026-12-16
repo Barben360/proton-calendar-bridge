@@ -669,7 +669,7 @@ func (l *Local) alarmsReplaced(ctx context.Context, calID, uid string, writes []
 }
 
 func (l *Local) activity(in store.AnswerIntent, kind store.ActivityKind, detail string) *store.ActivityEntry {
-	return &store.ActivityEntry{At: l.o.Now(), Kind: kind, Title: in.Title, Counterparty: in.To, Detail: detail, Answer: in.Answer, Emailed: !in.NoReply,
+	return &store.ActivityEntry{At: l.o.Now(), Kind: kind, Title: cut(in.Title, maxKept), Counterparty: cut(in.To, maxKept), Detail: detail, Answer: in.Answer, Emailed: !in.NoReply,
 		Held: heldOf(in)}
 }
 
