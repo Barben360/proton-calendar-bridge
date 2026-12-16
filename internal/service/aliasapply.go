@@ -148,7 +148,8 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 	if kind != "" {
 		entry = l.aliasEntry(f.ICS, kind, ap.Reason)
 	}
-	if elsewhere.see(&ap.Event, m, ap.Skipped) && kind != store.ActivityAliasIgnored {
+	moved := func(rid int64) bool { return slices.Contains(elsewhere, rid) }
+	if kind != store.ActivityAliasIgnored && slices.ContainsFunc(ap.Skipped, moved) {
 		skipped = l.aliasEntry(f.ICS, store.ActivityAliasIgnored, reasonAliasMovedDate)
 	}
 	return kind, l.aliasDone(ctx, e, func(log *store.AliasLog) {
@@ -404,34 +405,8 @@ func (e datesElsewhere) without(rec *store.AliasEvent) *store.AliasEvent {
 // keep undoes without on ev, what was planned of the record rec.
 func (e datesElsewhere) keep(ev *store.AliasEvent, rec store.AliasEvent) {
 	ev.DeletedDates = slices.DeleteFunc(ev.DeletedDates, func(rid int64) bool {
-		if !slices.Contains(e, rid) || slices.Contains(rec.DeletedDates, rid) {
-			return false
-		}
-		if v, ok := ev.Dates[rid]; ok {
-			v.ICS = rec.Dates[rid].ICS
-			ev.Dates[rid] = v
-		}
-		return true
+		return slices.Contains(e, rid) && !slices.Contains(rec.DeletedDates, rid)
 	})
-}
-
-// see records on ev that the email m changed dates of e among skipped, which
-// were left alone, so that the same email again says nothing. It reports
-// whether there is one.
-func (e datesElsewhere) see(ev *store.AliasEvent, m aliasMail, skipped []int64) bool {
-	found := false
-	for _, rid := range skipped {
-		if !slices.Contains(e, rid) {
-			continue
-		}
-		found = true
-		if v, ok := ev.Dates[rid]; ok {
-			seen := versionOf(m.In.Exceptions[rid].Comp, v.Cancelled)
-			v.Sequence, v.Stamp = seen.Sequence, seen.Stamp
-			ev.Dates[rid] = v
-		}
-	}
-	return found
 }
 
 // cachedPlaces are the calendars of cals that hold rows of uid, as the last

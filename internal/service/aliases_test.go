@@ -2033,8 +2033,7 @@ func TestAliasMovedDateChangeIsSaid(t *testing.T) {
 	before = a.activity(t)
 
 	// The moved date: not applied, said once.
-	second := a.ics(invite{title: "Second", rid: day2, start: day2.Add(2 * time.Hour), seq: 3})
-	a.forward(second)
+	a.mail(invite{title: "Second", rid: day2, start: day2.Add(2 * time.Hour), seq: 3})
 	a.pass(t, time.Minute)
 	if got, want := since(), []string{"Second: " + said}; !slices.Equal(got, want) {
 		t.Fatalf("activity %q, want %q", got, want)
@@ -2049,11 +2048,10 @@ func TestAliasMovedDateChangeIsSaid(t *testing.T) {
 		t.Errorf("activity %q after the passes, want the one", got)
 	}
 	// Nor do emails that change nothing of that date: an older SEQUENCE, the
-	// recorded version, the change already said.
+	// version applied.
 	for name, ics := range map[string]string{
-		"older":    a.ics(invite{title: "Older", rid: day2, start: day2.Add(4 * time.Hour), seq: 1}),
-		"recorded": first,
-		"said":     second,
+		"older":   a.ics(invite{title: "Older", rid: day2, start: day2.Add(4 * time.Hour), seq: 1}),
+		"applied": first,
 	} {
 		opened := a.opened()
 		a.forward(ics)
@@ -2068,18 +2066,64 @@ func TestAliasMovedDateChangeIsSaid(t *testing.T) {
 	before = a.activity(t)
 
 	// One email: the series and the moved date.
-	inner := strings.Split(strings.TrimSpace(a.ics(invite{title: "Both", rid: day2, start: day2.Add(3 * time.Hour), seq: 4})), "\r\n")
-	var vevent []string
-	for _, l := range inner[slices.Index(inner, "BEGIN:VEVENT"):] {
-		if l == "END:VEVENT" {
-			break
-		}
-		vevent = append(vevent, l)
-	}
-	a.mail(invite{title: "Both", rule: "FREQ=DAILY;COUNT=4", seq: 4, extra: append([]string{"END:VEVENT"}, vevent...)})
+	date := a.ics(invite{title: "Both", rid: day2, start: day2.Add(3 * time.Hour), seq: 4})
+	a.mail(invite{title: "Both", rule: "FREQ=DAILY;COUNT=4", seq: 4, extra: beside(date)})
 	a.pass(t, time.Minute)
 	if got, want := since(), []string{"Both: Updated by the organizer", "Both: " + said}; !slices.Equal(got, want) {
 		t.Fatalf("activity %q, want %q", got, want)
+	}
+}
+
+// beside is the extra of an invite whose file also holds the VEVENT of ics.
+func beside(ics string) []string {
+	lines := strings.Split(ics, "\r\n")
+	return append([]string{"END:VEVENT"}, lines[slices.Index(lines, "BEGIN:VEVENT"):slices.Index(lines, "END:VEVENT")]...)
+}
+
+// The change ignored while a date was in another calendar is not the one
+// applied: once the date is there no more, an email of the series that holds
+// it, unchanged, applies it.
+func TestAliasIgnoredChangeIsAppliedLater(t *testing.T) {
+	t.Parallel()
+	day2, day3 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2) // day3 keeps the event at home
+	at := func(day time.Time, hours int) string {
+		return icsTime(day) + " at " + icsTime(day.Add(time.Duration(hours)*time.Hour))
+	}
+	for name, method := range map[string]string{"moved": "REQUEST", "cancelled": "CANCEL"} {
+		for _, back := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, back %v", name, back), func(t *testing.T) {
+				t.Parallel()
+				a, other := datesRig(t, day2, day3)
+				home := a.cal
+				a.moveDate(t, other, day2, day2.Add(time.Hour))
+				a.mail(invite{title: "Daily", rule: "FREQ=DAILY;COUNT=4", seq: 1})
+				a.pass(t, time.Minute)
+				change := a.ics(invite{title: "A date", method: method, rid: day2, start: day2.Add(5 * time.Hour), seq: 3})
+				a.forward(change)
+				a.pass(t, time.Minute)
+				if got := a.activity(t); got[len(got)-1] != "A date: Ignored: you moved this date to another calendar" {
+					t.Fatalf("activity %q; the scenario needs the change ignored", got)
+				}
+				a.wantStarts(t, aliasUID, icsTime(aliasDay), at(day3, 1))
+
+				a.cal = other
+				if back {
+					a.moveDate(t, home, day2, day2.Add(time.Hour))
+				} else {
+					a.deleteDate(t, day2)
+				}
+				a.cal = home
+				a.mail(invite{title: "Daily renamed", rule: "FREQ=DAILY;COUNT=4", seq: 1, extra: beside(change)})
+				a.pass(t, time.Minute)
+				if method == "REQUEST" {
+					a.wantStarts(t, aliasUID, icsTime(aliasDay), at(day2, 5), at(day3, 1))
+				}
+				want := strings.Count(change, "STATUS:CANCELLED")
+				if n := strings.Count(a.dav(t, home, aliasUID), "STATUS:CANCELLED"); n != want {
+					t.Errorf("%d cancelled dates served, want %d", n, want)
+				}
+			})
+		}
 	}
 }
 
