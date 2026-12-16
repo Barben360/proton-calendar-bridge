@@ -51,6 +51,6 @@ func CalendarAccess(ctx context.Context, s *session.Session, rec *record.Recorde
 	} else {
 		out = append(out, Access{Path: "/calendar/v1/{first}/bootstrap", Skipped: "no calendar in the list"})
 	}
-	_, err = step("settings-calendar", "/settings/calendar")
+	_, err = step("settings-calendar", "/calendar/v1/user-settings")
 	return out, err
 }

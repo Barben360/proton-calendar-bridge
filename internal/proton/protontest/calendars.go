@@ -448,7 +448,7 @@ func (f *Fake) serveCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case path == "/settings/calendar":
+	case path == "/calendar/v1/user-settings":
 		set := map[string]any{"DefaultCalendarID": u.defaultID}
 		if u.autoImport != nil {
 			set["AutoImportInvite"] = *u.autoImport

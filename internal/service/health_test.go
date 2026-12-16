@@ -495,21 +495,21 @@ func TestHealthCarriesProtonAddsInvitations(t *testing.T) {
 		t.Fatalf("after the refresh: %v, want true", got)
 	}
 	e.f.SetAutoImportInvite(ptr(0))
-	e.f.FailNext(http.MethodGet, "/settings/calendar", http.StatusBadRequest, 2000, 0)
+	e.f.FailNext(http.MethodGet, "/calendar/v1/user-settings", http.StatusBadRequest, 2000, 0)
 	e.clk.advance(10*time.Minute + time.Second)
-	calls := e.f.Calls(http.MethodGet, "/settings/calendar")
+	calls := e.f.Calls(http.MethodGet, "/calendar/v1/user-settings")
 	s.next(t, false)
 	if got := e.health(t).ProtonAddsInvitations; got == nil || !*got {
 		t.Errorf("after a failed read: %v, want the last value (true)", got)
 	}
-	if n := e.f.Calls(http.MethodGet, "/settings/calendar"); n == calls {
+	if n := e.f.Calls(http.MethodGet, "/calendar/v1/user-settings"); n == calls {
 		t.Fatal("the failed pass made no settings call")
 	}
 	// Within settingsRefresh of the failure, no pass reads again.
-	calls = e.f.Calls(http.MethodGet, "/settings/calendar")
+	calls = e.f.Calls(http.MethodGet, "/calendar/v1/user-settings")
 	e.clk.advance(time.Minute)
 	s.next(t, false)
-	if n := e.f.Calls(http.MethodGet, "/settings/calendar"); n != calls {
+	if n := e.f.Calls(http.MethodGet, "/calendar/v1/user-settings"); n != calls {
 		t.Errorf("a pass within settingsRefresh of a failure made %d settings calls", n-calls)
 	}
 	if got := e.health(t).ProtonAddsInvitations; got == nil || !*got {
