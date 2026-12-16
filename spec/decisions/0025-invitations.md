@@ -31,8 +31,8 @@ Deviations, chosen:
 
 Not done:
 - Organising meetings with attendees from a calendar app (invitations, updates, cancellations, CalDAV scheduling): phase 3, its own design (https://github.com/Barben360/proton-calendar-bridge/issues/125). The live check of `SCHEDULE-AGENT=CLIENT` on organised meetings moves there (E21 F3).
-- Answering one occurrence; delegation; counter-proposals; invitations forwarded from another address.
-- Reading the mailbox: Proton applies organizers' updates and attendees' replies itself (E20 15.5), so design §6.6 is not built.
+- Answering one occurrence; delegation; counter-proposals; invitations forwarded from another address (since built for SimpleLogin aliases, decision 0027).
+- Reading the mailbox: Proton applies organizers' updates and attendees' replies itself (E20 15.5), so design §6.6 is not built. Decision 0027 amends this: with the aliases switch on, pcb reads the calendar emails SimpleLogin forwards, which Proton does not apply.
 - Keeping an invitation's alarms when its organizer updates it: Proton drops them (E20 F1, https://github.com/Barben360/proton-calendar-bridge/issues/132, the author's decision).
 - The `Comment` in the attendees PUT (its shape is unmeasured), a PGP/MIME organizer live, and Thunderbird itself answering a Google invitation (the external organizer end to end passed through MCP and a CalDAV save, E21 "Google organizer"; Proton adds the test account's Google invitations unreliably): `spec/OPEN.md`.
 

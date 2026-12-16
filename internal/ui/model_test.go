@@ -283,7 +283,8 @@ func TestNotifyCodes(t *testing.T) {
 		ctl.CodeNeedsLogin: true, ctl.CodeNeedsCaptcha: true, ctl.CodeHumanVerification: true,
 		ctl.CodeKeyringLocked: true, ctl.CodeKeyringUnavailable: true, ctl.CodeKeyUnavailable: true,
 		ctl.CodeAnswerOutcomeUnknown: true, ctl.CodeAnswerNotRecorded: true, ctl.CodeMailScopeMissing: true,
-		ctl.CodeAccountStopped: false, ctl.CodeTLSExpired: false, ctl.CodeClientsUnreadable: false,
+		ctl.CodeAliasMailUnread: true,
+		ctl.CodeAccountStopped:  false, ctl.CodeTLSExpired: false, ctl.CodeClientsUnreadable: false,
 	} {
 		var n ui.Notifier
 		a := ready("a", time.Minute, 300)
@@ -591,6 +592,39 @@ func TestSetAnswersTellsTheSwitchAsItStands(t *testing.T) {
 	}
 }
 
+// The window's aliases switch is the account's: the action sets it, a refusal
+// leaves it off with Proton's reason, and the view shows what another program
+// (pcb account aliases) set.
+func TestAliasesSwitchIsTheAccounts(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	act := ui.NewActions(b)
+	shown := func() bool { t.Helper(); return b.View(t.Context(), time.Now()).Accounts[0].Aliases }
+	if shown() {
+		t.Fatal("the switch is on by default")
+	}
+	l.f.DenyMail(true)
+	if err := act.SetAliases(t.Context(), id, true); err == nil || !strings.Contains(err.Error(), "Proton does not let pcb read email for this account") {
+		t.Errorf("SetAliases(on) without mail = %v, want Proton's refusal", err)
+	}
+	if shown() {
+		t.Error("the switch shows on after a refusal")
+	}
+	l.f.DenyMail(false)
+	if err := act.SetAliases(t.Context(), id, true); err != nil || !shown() || b.Hub().Accounts()[0].Answers {
+		t.Errorf("SetAliases(on) = %v, shown on = %t; want on, and the answers switch left off", err, shown())
+	}
+	for _, on := range []bool{false, true} { // as pcb account aliases does
+		if _, err := b.Hub().SetAliases(t.Context(), id, on); err != nil || shown() != on {
+			t.Errorf("set to %t elsewhere (%v): shown on = %t", on, err, shown())
+		}
+	}
+	if err := act.SetAliases(t.Context(), id, false); err != nil || b.Hub().Accounts()[0].Aliases {
+		t.Errorf("SetAliases(off) = %v, want the account's switch off", err)
+	}
+}
+
 func TestActionsRefuseWhenTheBridgeIsNotRunning(t *testing.T) {
 	l := newLab(t)
 	never := l.bridge(t, nil)
@@ -644,6 +678,7 @@ func refused(t *testing.T, act ui.Actions) {
 		"SetCalDAV":   act.SetCalDAV(context.Background(), "a", true),
 		"SetMCP":      act.SetMCP(context.Background(), "a", service.MCPReadWrite),
 		"SetAnswers":  func() error { _, err := act.SetAnswers(context.Background(), "a", true); return err }(),
+		"SetAliases":  act.SetAliases(context.Background(), "a", true),
 		"Password":    func() error { _, err := act.Password(context.Background(), "a"); return err }(),
 		"NewPassword": func() error { _, err := act.NewPassword(context.Background(), "a"); return err }(),
 	} {

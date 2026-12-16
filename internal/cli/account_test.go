@@ -374,8 +374,8 @@ func TestAccountListShowsBothSwitches(t *testing.T) {
 	}
 	r.want(exitcode.OK, "account", "list")
 	lines := strings.Split(strings.TrimSpace(r.out.String()), "\n")
-	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "ID ADDRESS PHASE CALDAV MCP ANSWERS LAST SYNC" {
-		t.Fatalf("account list:\n%s\nwant a header ID ADDRESS PHASE CALDAV MCP ANSWERS LAST SYNC and two rows", r.out.String())
+	if len(lines) != 3 || strings.Join(strings.Fields(lines[0]), " ") != "ID ADDRESS PHASE CALDAV MCP ANSWERS ALIASES LAST SYNC" {
+		t.Fatalf("account list:\n%s\nwant a header ID ADDRESS PHASE CALDAV MCP ANSWERS ALIASES LAST SYNC and two rows", r.out.String())
 	}
 	for i, want := range []string{"on off", "off read-write"} {
 		f := strings.Fields(lines[i+1])
@@ -1133,21 +1133,15 @@ func TestAccountAliasesOnExit10(t *testing.T) {
 	}
 }
 
-// The command is hidden: neither pcb account --help nor the root's lists it,
-// and it still runs and has its own help.
-func TestAccountAliasesHidden(t *testing.T) {
+// pcb account --help lists the command with what it is for, beside the answers
+// switch, and the command has its own help.
+func TestAccountAliasesListed(t *testing.T) {
 	t.Parallel()
 	r := accountsRig(t)
-	r.want(exitcode.OK, "--help")
-	if out := r.out.String(); strings.Contains(out, "aliases") || !strings.Contains(out, "account") {
-		t.Errorf("pcb --help lists aliases, or not account:\n%s", out)
-	}
 	r.want(exitcode.OK, "account", "--help")
-	if strings.Contains(r.out.String(), "aliases") {
-		t.Errorf("pcb account --help lists aliases:\n%s", r.out.String())
-	}
-	if !strings.Contains(r.out.String(), "answers") {
-		t.Errorf("pcb account --help no longer lists answers:\n%s", r.out.String())
+	line := regexp.MustCompile(`(?m)^ +aliases +(.+)$`).FindStringSubmatch(r.out.String())
+	if line == nil || !strings.Contains(line[1], "SimpleLogin") {
+		t.Errorf("pcb account --help does not say what aliases is for:\n%s", r.out.String())
 	}
 	r.want(exitcode.OK, "account", "aliases", "--help")
 	if !strings.Contains(r.out.String(), "pcb account aliases on|off") {
@@ -1174,6 +1168,29 @@ func TestAccountListAnswersColumn(t *testing.T) {
 		f := strings.Fields(tc.line)
 		if len(f) <= col || f[col] != tc.want {
 			t.Errorf("row %q: ANSWERS = %v, want %s", tc.line, f, tc.want)
+		}
+	}
+}
+
+// Its ALIASES column is the aliases switch's, not the answers switch's.
+func TestAccountListAliasesColumn(t *testing.T) {
+	t.Parallel()
+	r := twoAccounts(t)
+	r.want(exitcode.OK, "account", "answers", "on", "--account", userA)
+	r.want(exitcode.OK, "account", "aliases", "on", "--account", userB)
+	r.want(exitcode.OK, "account", "list")
+	lines := strings.Split(strings.TrimSpace(r.out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("account list:\n%s", r.out.String())
+	}
+	header := strings.Fields(lines[0])
+	col := slices.Index(header, "ALIASES")
+	if col < 0 || col != slices.Index(header, "ANSWERS")+1 {
+		t.Fatalf("header = %v, want ALIASES after ANSWERS", header)
+	}
+	for _, tc := range []struct{ line, want string }{{lines[1], "off"}, {lines[2], "on"}} {
+		if f := strings.Fields(tc.line); len(f) <= col || f[col] != tc.want {
+			t.Errorf("row %q: ALIASES = %v, want %s", tc.line, f, tc.want)
 		}
 	}
 }

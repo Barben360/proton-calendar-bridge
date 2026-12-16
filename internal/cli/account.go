@@ -37,7 +37,7 @@ type accountListData struct {
 func (a *app) newAccountList() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List the accounts: local ID, address, phase, CalDAV, MCP and answers on or off, last sync",
+		Short: "List the accounts: local ID, address, phase, CalDAV, MCP, answers and aliases on or off, last sync",
 		Long: "List the accounts, pending adds included, sorted by address: the running daemon's view when one " +
 			"answers (a stopped account shows stopped), else the files'.",
 		Args: NoArgs,
@@ -121,7 +121,7 @@ func accountTable(list []accountEntry) string {
 	}
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tADDRESS\tPHASE\tCALDAV\tMCP\tANSWERS\tLAST SYNC")
+	fmt.Fprintln(w, "ID\tADDRESS\tPHASE\tCALDAV\tMCP\tANSWERS\tALIASES\tLAST SYNC")
 	for _, e := range list {
 		phase := e.Phase
 		switch {
@@ -138,7 +138,7 @@ func accountTable(list []accountEntry) string {
 		if address == "" {
 			address = "-"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, address, phase, onOff(e.CalDAV), mcpWord(e.AccountInfo), onOff(e.Answers), synced)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, address, phase, onOff(e.CalDAV), mcpWord(e.AccountInfo), onOff(e.Answers), onOff(e.Aliases), synced)
 	}
 	_ = w.Flush() // a strings.Builder does not fail
 	return strings.TrimSuffix(b.String(), "\n")
@@ -305,15 +305,12 @@ func parseOnOff(arg string,
 	}, arg, nil
 }
 
-// newAccountAliases is pcb account aliases on|off, hidden until the switch
-// is shown everywhere: it turns on the events of the invitations that
-// SimpleLogin forwards from an email alias.
+// newAccountAliases is pcb account aliases on|off: it turns on the events of
+// the invitations that SimpleLogin forwards from an email alias.
 func (a *app) newAccountAliases() *cobra.Command {
-	c := a.adapterSwitch("aliases", "Aliases", "on|off", "on or off",
-		"Turn on or off the invitations sent to the account's email aliases (SimpleLogin): on, they appear in the calendar "+
-			"(needs Proton to allow mail for the account; off by default)", parseAliases)
-	c.Hidden = true
-	return c
+	return a.adapterSwitch("aliases", "Aliases", "on|off", "on or off",
+		"Turn on or off the invitations sent to the account's email aliases (SimpleLogin): on, pcb adds them to the calendar and "+
+			"keeps them up to date (needs Proton to allow mail for the account; off by default)", parseAliases)
 }
 
 // accountAnswers reads the account's answers view: from the daemon when one

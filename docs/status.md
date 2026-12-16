@@ -2,7 +2,7 @@
 
 What is built, how each part was tested, and which checks against a real Proton account have run. Everything described in these docs is built; the sections below say how each part was checked.
 
-**This is still an early version.** On Linux its author uses it with their own Proton account, and every feature works there; the scripted live checks below run on a test account.
+**This is still an early version.** On Linux its author uses it with their own Proton account, and every feature works there except the aliases switch, which has not been checked live yet; the scripted live checks below run on a test account.
 
 ## What pcb is made of
 
@@ -130,12 +130,12 @@ What is built, how each part was tested, and which checks against a real Proton 
 
 | | |
 |---|---|
-| Built | Invitations served as invitations (your answer, cancelled ones, the organizer), reminders on them; with the per-account answers switch on (`pcb account answers on`, or the switch in `pcb-ui`), accepting, answering maybe or declining from a calendar app or through an agent (`invitations_list`, `invitation_respond`): pcb emails the organizer from the invited address, then records your answer in Proton ([calendar apps](thunderbird.md#answering-invitations-from-thunderbird), [agents](agents.md#invitations), [commands](commands.md)) |
+| Built | Invitations served as invitations (your answer, cancelled ones, the organizer), reminders on them; with the per-account answers switch on (`pcb account answers on`, or the switch in `pcb-ui`), accepting, answering maybe or declining from a calendar app or through an agent (`invitations_list`, `invitation_respond`): pcb emails the organizer from the invited address, then records your answer in Proton ([calendar apps](thunderbird.md#answering-invitations-from-thunderbird), [agents](agents.md#invitations), [commands](commands.md)); with the per-account aliases switch on, the invitations SimpleLogin forwards from an alias are added to the calendar, kept up to date and answered as the alias ([aliases](thunderbird.md#invitations-sent-to-a-simplelogin-alias)) |
 | Tested | against the fake Proton, crash and restart at every step of an answer included (an answer's email is never sent twice) |
-| Live | 2026-12-09: what Proton does with invitations by itself ([write-up](../spec/experiments/E20-invitations-live.md)); 2026-12-10 to 13: the reply's transport, then answers end to end through an agent and from Thunderbird to a Proton organizer, and through an agent and a CalDAV save to a Google Calendar organizer, whose guest list showed each answer within seconds ([write-up](../spec/experiments/E21-answer-transport-live.md)) |
+| Live | 2026-12-09: what Proton does with invitations by itself ([write-up](../spec/experiments/E20-invitations-live.md)); 2026-12-10 to 13: the reply's transport, then answers end to end through an agent and from Thunderbird to a Proton organizer, and through an agent and a CalDAV save to a Google Calendar organizer, whose guest list showed each answer within seconds ([write-up](../spec/experiments/E21-answer-transport-live.md)). Invitations sent to an alias: not yet, see below |
 | Fixed | the three defects the live run found (a decline from Thunderbird refused, a cancelled invitation answered, a misleading hint) |
 | Not yet | organising meetings with attendees (sending invitations); answering a single occurrence of a recurring invitation |
-| Design | [the decision](../spec/decisions/0025-invitations.md) |
+| Design | [the decision](../spec/decisions/0025-invitations.md); [for the aliases](../spec/decisions/0027-alias-invitations.md) |
 
 ### Update check
 
@@ -165,5 +165,5 @@ Fixes from a review of the code, merged after v0.3.0:
 - **Windows:** Thunderbird for Windows on the bridge (skipped in the live check; CalDAV itself was checked with `curl`); the installer's SmartScreen prompt on a real browser download ([above](#the-windows-installer)).
 - **Session lifetime:** a 14-day probe of one Proton session, running until 2026-11-26 (so far: the access token lasts 24 hours and both tokens change on every refresh).
 - **Two-password accounts:** the live check in [HUMAN-CHECKS.md](../spec/HUMAN-CHECKS.md) has not run; its write-up will be added under `spec/experiments/`.
-- **Invitations:** keeping your reminders on an invitation when its organizer changes it (Proton drops them: https://github.com/Barben360/proton-calendar-bridge/issues/132); an answer to a cancelled invitation, refused, checked against the fake Proton only.
+- **Invitations:** keeping your reminders on an invitation when its organizer changes it (Proton drops them: https://github.com/Barben360/proton-calendar-bridge/issues/132); an answer to a cancelled invitation, refused, checked against the fake Proton only; the aliases switch as a whole, checked against the fake Proton only.
 - **Write-ups** of the 2026-11-13 sessions other than the daemon one (login, sync, Thunderbird).

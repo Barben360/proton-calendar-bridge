@@ -57,6 +57,7 @@ Only `pcb login` offers it. `pcb-ui` and the login page an AI agent opens never 
 - If another process is syncing, the logout finishes and tells you to run it again once that process stops.
 - `pcb logout` keeps the CalDAV clients and the key; `pcb uninstall --delete-data` removes them.
 - `pcb logout` also deletes the answers to invitations pcb has not finished and their activity, and turns the account's answers switch off: an answer given under one session is never emailed from a later one. When it drops unfinished answers it says so, one line per kind: those that may or may not have been emailed (check Proton Mail's Sent folder; one not sent is left in Drafts), those that left by email (or needed none) but that your Proton calendar does not hold yet, and those dropped before any email left (answer them again once signed in). Signing out in pcb-ui says the same.
+- It also turns the aliases switch off and deletes what pcb kept about the invitations sent to your aliases (`aliases.sealed`). Their events stay in your calendar.
 
 ## The sealing key
 
@@ -184,14 +185,26 @@ Full rules (renewal, hostnames, your own certificate): [Thunderbird](thunderbird
 
 ## Email sent for your answers
 
-pcb sends email in one case only: with an account's **answers** switch on (`pcb account answers on`, off by default), it emails the organizer of an invitation when you answer it from a calendar app. The email leaves from your Proton address that was invited, at most 20 an hour for each account. pcb keeps that count in memory only, so restarting it starts the count again from zero.
+pcb sends email in one case only: with an account's **answers** switch on (`pcb account answers on`, off by default), it emails the organizer of an invitation when you answer it from a calendar app or through an agent. The email leaves from your Proton address that was invited, at most 20 an hour for each account. pcb keeps that count in memory only, so restarting it starts the count again from zero.
 
 - **Encryption.** pcb asks Proton for the organizer's keys, as Proton Mail does: the email is end-to-end encrypted to a Proton address, or to another address Proton knows a key for. Otherwise it leaves unencrypted, as a reply from Proton's apps would.
 - **Your Proton contacts are not read.** A key you pinned for an organizer there, or an "encrypt" or "sign" setting, is not applied: a reply Proton Mail would have encrypted with such a key can leave unencrypted.
 - **Proton Mail's "sign external messages" setting is not read** either.
-- **Your mailbox.** pcb reads no message but the reply it wrote itself, to learn whether it left. The one change it makes besides sending is deleting its own draft when that draft was not sent, or when the answer is given up before it was (you turned the switch off, or the organizer changed the event). A draft Proton may still be sending is left alone for 15 minutes. The sent reply stays in your Sent folder.
+- **An invitation sent to an alias** is answered through SimpleLogin: the email goes from the Proton address that received the invitation to the address SimpleLogin gave for the reply, and SimpleLogin passes it on as the alias. pcb asks Proton for the keys of that address, not the organizer's: without one the email leaves unencrypted, and SimpleLogin can read it. pcb leaves your display name out, and sends nothing when the subject, the text or the calendar file holds one of the account's addresses. That check does not know other spellings of them, such as `name+tag@` or the same name on another Proton domain.
+- **Your mailbox.** To send your answers, pcb reads no message but the reply it wrote itself, to learn whether it left. The one change it makes besides sending is deleting its own draft when that draft was not sent, or when the answer is given up before it was (you turned the switch off, or the organizer changed the event). A draft Proton may still be sending is left alone for 15 minutes. The sent reply stays in your Sent folder.
 - **Each answer is sent once.** pcb writes down every step of an answer, sealed, in the account's `answers.sealed` before taking it, and never sends an email that may already have left. `pcb serve` finishes after a restart what was left unfinished, from these steps: an email not sent yet leaves then, one that may have left is only looked up. This does not hold if you restore an older copy of `answers.sealed` (a backup of the state directory, a snapshot): pcb then no longer knows what it sent since.
 - The log never names the organizer or the event.
+
+## Email read for your aliases
+
+pcb reads email you received in one case only: with an account's **aliases** switch on (`pcb account aliases on`, off by default), it looks for the invitations SimpleLogin forwards from your aliases ([what it does with them](thunderbird.md#invitations-sent-to-a-simplelogin-alias)).
+
+- **What it looks at.** pcb asks Proton for the list of the emails with attachments received since the last time (30 days back the first time), outside Spam and Trash. It keeps those that Proton itself marks as coming from SimpleLogin and that have a calendar file. Of the others it logs nothing and keeps nothing but the time up to which it has read the list.
+- **What it opens.** Of the emails kept, the header and the calendar file (at most 1 MiB), which it decrypts. The body comes with them, encrypted, and pcb never decrypts it. It marks, moves and deletes nothing in your mailbox.
+- **What it keeps.** In the account's `aliases.sealed`, sealed as the session is: for each event, the alias, the address to reply to, the organizer, the sender, the times and the content of dates changed on their own. An event's entry goes 30 days after its last date, and `pcb logout` deletes the file. Titles and addresses are never logged; the activity shows them to you.
+- **Who can add an event.** Anyone who knows an alias, as anyone who knows your Proton address can. An email Proton flags as phishing or as failing the sender's DMARC check is left out, and so is one SimpleLogin marks as possible phishing.
+- **Who can change one.** Only an email from the organizer's own address, or from the address that sent the first invitation. Another guest, who holds the same file, cannot.
+- **Accepted limit: forged senders.** pcb relies on those checks by Proton and SimpleLogin to know who sent an email. When the organizer's domain publishes no DMARC policy, a forged change cannot be told from a real one: someone who knows the event and the alias could move or cancel it in your calendar.
 
 ## The update check
 

@@ -119,6 +119,8 @@ With `pcb serve` running, `pcb status` shows its live state: the listener, each 
 
 `account-stopped`, `account-unreadable`, `needs-login`, `needs-captcha`, `human-verification`, `sync-stalled`, `calendar-keys-failed`, `write-gate-undecided`, `clients-file-unreadable`, `tls-certificate-expiring`, `tls-certificate-expired`.
 
+The alerts about invitations (`answer-outcome-unknown`, `answer-not-recorded`, `mail-scope-missing`, `alias-mail-unread`) are in [troubleshooting](troubleshooting.md#index).
+
 The keyring alerts `keyring-locked` and `keyring-unavailable` are in [security](security.md#the-desktop-keyring-secret-service); on Windows, `key-unavailable` (the sealing key cannot be unprotected in this session) is in [security](security.md#on-windows-dpapi).
 
 ## Writes from Thunderbird
@@ -167,7 +169,7 @@ An invitation is an event someone else organises with attendees: its organizer i
 - Thunderbird's own lines (its stamps and `X-MOZ-*` properties) are ignored, and the save is answered as done (204). So is your participation status, unless the account's answers switch is on ([below](#answering-invitations-from-thunderbird)): with it off, answer in the Proton web app.
 - Any other change (title, time, description, attendees, an occurrence moved or deleted) is refused (403 `pcb:invitation`), and so is deleting the invitation: decline it instead, in Thunderbird with the answers switch on or in the Proton web app.
 - Thunderbird's acknowledgement of a reminder (`X-MOZ-LASTACK`) is not kept on an invitation (storing it would mean writing the organizer's event), so a reminder you dismissed in Thunderbird may show again after the next sync.
-- **When the organizer changes the meeting (moves it, edits it), Proton drops the reminders you set on it**, and Thunderbird shows it without them after the next sync. Set them again after each change. pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132.
+- **When the organizer changes the meeting (moves it, edits it), Proton drops the reminders you set on it** (not on the events pcb adds for [an alias](#invitations-sent-to-a-simplelogin-alias)), and Thunderbird shows it without them after the next sync. Set them again after each change. pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132.
 
 ### Answering invitations from Thunderbird
 
@@ -188,7 +190,9 @@ When an answer fails, pcb says which part did:
 
 | Answer to the calendar app | What happened | What to do |
 |---|---|---|
-| 502 `pcb:reply-not-sent` | the email did not leave; nothing was recorded | answer again |
+| 502 `pcb:reply-not-sent` | the email did not leave; nothing was recorded | answer again, unless the activity says `the reply would have shown one of your own addresses to the organizer` (only for an invitation sent to [an alias](#invitations-sent-to-a-simplelogin-alias)): answering again cannot work, so reply to the email in Proton Mail instead |
+| 403 `pcb:aliases-off` | the invitation was sent to an alias and the aliases switch is off, so its time may be out of date; nothing was sent | turn the [aliases switch](#invitations-sent-to-a-simplelogin-alias) on again, then answer |
+| 403 `pcb:alias-no-reply` | pcb has no address to answer through that would hide yours from the organizer; nothing was sent | answer from the email, in Proton Mail: with a link in it if there is one, since a reply could show the organizer your Proton address |
 | 504 `pcb:reply-outcome-unknown` | Proton did not say whether the email left; nothing was recorded yet, and pcb never sends it again by itself | nothing: pcb keeps checking. If it finds the email sent, it records your answer; if Proton still has not sent it after 15 minutes, pcb deletes the draft and records nothing: answer again |
 | 429 `pcb:too-many-answers` | the account sent 20 answers within the hour | wait for the time in `Retry-After` |
 | 503 `pcb:answer-in-flight` | an earlier answer to this invitation is not finished, and pcb could not finish it now | wait for the time in `Retry-After` |
@@ -205,6 +209,43 @@ When the email left but Proton did not record your answer, the save is answered 
 If Proton records your answer but refuses the reminders saved with it, pcb does not try them again: its log says `Proton refused an answer's reminders`, and the event keeps the reminders it had.
 
 Reminders you save while an answer is unfinished are the ones kept. Reminders you change in Proton's apps in that time are not seen: the ones saved with the answer replace them.
+
+### Invitations sent to a SimpleLogin alias
+
+When someone invites a SimpleLogin alias that forwards to your Proton mailbox, the email arrives but Proton does not add the event to your calendar: your Proton address is not among the guests. With the account's **aliases** switch on, pcb adds these events itself and keeps them up to date:
+
+```sh
+pcb account aliases on      # or "Add invitations sent to my SimpleLogin aliases" in pcb-ui
+```
+
+It is off by default and needs Proton to allow mail for the account. Which emails pcb reads, and what it trusts: [security](security.md#email-read-for-your-aliases).
+
+- **New invitations.** While it serves the account, pcb looks for new ones after a sync, at most once a minute. It adds them to your default calendar (or the first one it can write to), with that calendar's default reminders. The first time, it looks 30 days back. An event that is already over is not added.
+- **Changes.** When the organizer moves, edits or cancels the event, pcb applies it. Your reminders and the event's colour stay. Your answer stays too, unless the event's times or repetition changed or the organizer's email carries another one. A cancelled event stays in the calendar, marked cancelled.
+- **Who can change it.** Only an email from the organizer's own address, or from the address that sent the first invitation. Any other is ignored.
+- **Deleting and moving.** An event you delete in Proton's apps stays deleted, and one you move to another calendar is followed there. If you move a single date of a series alone, the organizer's later changes to that date are not applied.
+- **The activity** (`pcb account answers`, or RECENT ACTIVITY in `pcb-ui`) lists the events added, updated and cancelled, and the emails ignored, with the reason.
+
+**Answering** works as for any invitation, from your calendar app or [an agent](agents.md#answering-an-invitation), and needs the **answers** switch on as well. Proton's web app shows no answer buttons on these events.
+
+- The organizer sees the alias, not your Proton address: the email goes through SimpleLogin, which passes it on as the alias.
+- pcb sends nothing if the reply would show one of the account's addresses, for example in the event's title or place, or in a comment an agent adds (`pcb:reply-not-sent`). Answering again does not help: take the address out of the comment, or reply to the email in Proton Mail. An address that merely contains yours there is refused too, such as `jean-marc@example.org` when yours is `marc@example.org`. pcb does not recognise other spellings of yours: `marc+work@example.org`, or the same name on another Proton domain.
+- If Thunderbird does not offer to answer, restart it: it may not know yet that this alias is you.
+- An answer given with a link in the email goes to the organizer, not to pcb: your calendar shows it with the organizer's next update at best.
+
+Limits:
+
+- Only emails forwarded by SimpleLogin's own service, which Proton marks as such: no other forwarding service, and no SimpleLogin you host yourself.
+- An email in Spam or Trash is not read, nor one that Proton flags as phishing or as failing the sender's DMARC check, nor one whose subject SimpleLogin starts with `[Possible phishing attempt]`. The activity does not list them. If SimpleLogin encrypts what it forwards with your PGP key, pcb does not see the invitation.
+- At most 20 new events an hour for each account; the others are added later.
+- An email pcb fails to read or apply is tried again after 30 seconds, 2 minutes, 10 minutes, then every hour, and given up after 7 days. A change Proton refuses for good is given up at once. The activity says so.
+- An invitation is left out when your Proton address is invited too (Proton adds that one), when the event was already in your calendar, or when Proton cannot store how it repeats.
+- An invitation to a single date of a series is shown but cannot be answered (`pcb:invitation-occurrence`).
+- When the organizer changes a series, Proton may remove the dates changed on their own; pcb puts those that still hold back at its next syncs.
+
+**Turning it off** (`pcb account aliases off`) stops the reading at once. The events stay but are no longer updated, so answering them is refused (`pcb:aliases-off`); an answer already begun finishes. Turned on again, pcb goes on from where it stopped.
+
+**Signing out** turns the switch off and forgets these events. If you turn it on again after a new login, pcb looks 30 days back, as the first time: it takes up an event again only if the organizer's own address sent its invitation in that time. The others stay in your calendar, without updates and without a way to answer them, and an event you had deleted can come back.
 
 ### When Thunderbird disables a calendar
 

@@ -114,8 +114,11 @@ type accountPane struct {
 	answers            *toggle
 	answersLock        *lockable // keeps the switch disabled for its reason, whatever enables the controls
 	answersHint        *widget.Label
+	aliases            *toggle
+	aliasesLock        *lockable // as answersLock
+	aliasesHint        *widget.Label
 	invProton          *fyne.Container // Proton's own setting and its sentence, shown once signed in
-	activity           *fyne.Container // RECENT ACTIVITY, shown while the switch is on or entries exist
+	activity           *fyne.Container // RECENT ACTIVITY, shown while the answers switch is on or entries exist
 	activityRows       *fyne.Container
 	drawnActivity      []string        // what activityRows draws
 	mcp                *widget.Select  // off, read-only, read-write (mcpChoices)
@@ -181,6 +184,10 @@ func newAccountPane(w *Window) *accountPane {
 	p.answersHint = wrapped("")
 	p.answersHint.Importance = widget.LowImportance
 	p.answersHint.SizeName = theme.SizeNameCaptionText
+	p.aliases = newToggle("Add invitations sent to my SimpleLogin aliases", p.setAliases)
+	p.aliasesHint = wrapped("")
+	p.aliasesHint.Importance = widget.LowImportance
+	p.aliasesHint.SizeName = theme.SizeNameCaptionText
 	agentCmd := mono(agentCommand)
 	p.agentCopy = w.copyOf(agentCmd)
 	p.agentHint = wrapped("")
@@ -197,7 +204,8 @@ func newAccountPane(w *Window) *accountPane {
 	p.newPw.Alignment = widget.ButtonAlignLeading
 	p.newPw.Importance = widget.LowImportance
 	p.answersLock = &lockable{Disableable: p.answers}
-	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.answersLock, p.newPw, p.pw.showBtn, p.pw.copyBtn)
+	p.aliasesLock = &lockable{Disableable: p.aliases}
+	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.aliasesLock, p.answersLock, p.newPw, p.pw.showBtn, p.pw.copyBtn)
 	p.pw.b = p.b
 	p.calendars, p.alertBox = vbox(0), vbox(8)
 	p.progBar, p.progWait = widget.NewProgressBar(), widget.NewProgressBarInfinite()
@@ -225,6 +233,8 @@ func newAccountPane(w *Window) *accountPane {
 	)
 	p.invites = group("INVITATIONS",
 		p.invProton,
+		divided(groupRow(key(p.aliases.Label), 0, nil, vcenter(p.aliases))),
+		pad(0, 6, 4, 8, p.aliasesHint),
 		divided(groupRow(key(p.answers.Label), 0, nil, vcenter(p.answers))),
 		pad(0, 6, 4, 8, p.answersHint),
 	)
@@ -272,6 +282,7 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	p.mcp.SetSelected(mcpLabel(av.MCPMode))
 	p.mcpSilent = false
 	p.showAgentHint(av.MCPMode)
+	p.showAliases(av)
 	p.showAnswers(av)
 	p.url.SetText(av.URL)
 	p.user.SetText(av.Username)
@@ -409,12 +420,9 @@ func (p *accountPane) drawCalendars(av ui.AccountView) {
 	}
 }
 
-func (p *accountPane) setCalDAV(on bool) {
-	p.flip(p.caldav, func(ctx context.Context, id string, on bool) (bool, error) {
-		err := p.w.act.SetCalDAV(ctx, id, on)
-		return on == (err == nil), err
-	}, on)
-}
+func (p *accountPane) setCalDAV(on bool) { p.flip(p.caldav, allOrNothing(p.w.act.SetCalDAV), on) }
+
+func (p *accountPane) setAliases(on bool) { p.flip(p.aliases, allOrNothing(p.w.act.SetAliases), on) }
 
 func (p *accountPane) setAnswers(on bool) { p.flip(p.answers, p.w.act.SetAnswers, on) }
 
@@ -446,18 +454,49 @@ func answersState(av ui.AccountView) (line string, usable bool) {
 	return "Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from the address you were invited on (usually " + from + ").", true
 }
 
+// aliasesState is the aliases switch's sub-line and whether it can be used,
+// by the rules of answersState.
+func aliasesState(av ui.AccountView) (line string, usable bool) {
+	mailRefused := av.MailAvailable != nil && !*av.MailAvailable
+	switch {
+	case !av.SignedIn && av.Aliases:
+		return "Signed out: these events are not kept up to date until you sign in again.", true
+	case !av.SignedIn:
+		return "Sign in to add the invitations sent to your aliases.", false
+	case mailRefused && av.Aliases:
+		return "Proton no longer lets pcb read email for this account: these events are not kept up to date until it does.", true
+	case mailRefused:
+		return "Proton does not let pcb read email for this account.", false
+	}
+	return "pcb reads the calendar emails SimpleLogin forwards to you, and no other, to add these events and keep them up to date.", true
+}
+
+// showAliases draws the aliases switch and its sub-line.
+func (p *accountPane) showAliases(av ui.AccountView) {
+	line, usable := aliasesState(av)
+	p.aliases.SetOn(av.Aliases)
+	p.allow(p.aliasesLock, usable)
+	p.aliasesHint.SetText(line)
+}
+
 // showAnswers draws the answers switch, its sub-line and the activity.
 func (p *accountPane) showAnswers(av ui.AccountView) {
 	line, usable := answersState(av)
 	p.answers.SetOn(av.Answers)
-	p.answersLock.locked = !usable
-	if usable && !p.b.on {
-		p.answers.Enable()
-	} else if !usable {
-		p.answers.Disable()
-	}
+	p.allow(p.answersLock, usable)
 	p.answersHint.SetText(line)
 	p.showActivity(av)
+}
+
+// allow locks the switch of l unless usable; a usable one is enabled, at the
+// end of the call that runs when there is one.
+func (p *accountPane) allow(l *lockable, usable bool) {
+	l.locked = !usable
+	if usable && !p.b.on {
+		l.Enable()
+	} else if !usable {
+		l.Disable()
+	}
 }
 
 // showActivity draws the last entries of the activity, newest first, unless
@@ -613,6 +652,15 @@ func (p *accountPane) flip(sw *toggle, set func(ctx context.Context, id string, 
 			}
 		}
 	})
+}
+
+// allOrNothing is set as flip takes it, for a switch a failure leaves as it
+// was.
+func allOrNothing(set func(ctx context.Context, id string, on bool) error) func(context.Context, string, bool) (bool, error) {
+	return func(ctx context.Context, id string, on bool) (bool, error) {
+		err := set(ctx, id, on)
+		return on == (err == nil), err
+	}
 }
 
 func (p *accountPane) signInOut() {
