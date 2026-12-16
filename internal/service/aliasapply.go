@@ -148,7 +148,7 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 	if kind != "" {
 		entry = l.aliasEntry(f.ICS, kind, ap.Reason)
 	}
-	if kind != store.ActivityAliasIgnored && elsewhere.changedBy(m, rec) {
+	if elsewhere.see(&ap.Event, m, ap.Skipped) && kind != store.ActivityAliasIgnored {
 		skipped = l.aliasEntry(f.ICS, store.ActivityAliasIgnored, reasonAliasMovedDate)
 	}
 	return kind, l.aliasDone(ctx, e, func(log *store.AliasLog) {
@@ -386,29 +386,6 @@ func elsewhereThan(calID string, places []aliasPlace, rec *store.AliasEvent) dat
 	return out
 }
 
-// changedBy reports whether the email m changes a date of e: it is not
-// applied, the person having moved it alone (an older one, or the same
-// again, changes nothing).
-func (e datesElsewhere) changedBy(m aliasMail, rec *store.AliasEvent) bool {
-	if rec == nil {
-		return false
-	}
-	for _, rid := range e {
-		we, ok := m.In.Exceptions[rid]
-		if !ok {
-			continue
-		}
-		var have *store.AliasVersion
-		if v, ok := rec.Dates[rid]; ok {
-			have = &v
-		}
-		if newerAlias(have, we, nil) {
-			return true
-		}
-	}
-	return false
-}
-
 // without is rec as the planner is to see it, which leaves the dates of
 // DeletedDates alone.
 func (e datesElsewhere) without(rec *store.AliasEvent) *store.AliasEvent {
@@ -416,7 +393,11 @@ func (e datesElsewhere) without(rec *store.AliasEvent) *store.AliasEvent {
 		return rec
 	}
 	ev := cloneAliasEvent(*rec)
-	ev.DeletedDates = append(ev.DeletedDates, e...)
+	for _, rid := range e {
+		if !slices.Contains(ev.DeletedDates, rid) {
+			ev.DeletedDates = append(ev.DeletedDates, rid)
+		}
+	}
 	return &ev
 }
 
@@ -432,6 +413,25 @@ func (e datesElsewhere) keep(ev *store.AliasEvent, rec store.AliasEvent) {
 		}
 		return true
 	})
+}
+
+// see records on ev that the email m changed dates of e among skipped, which
+// were left alone, so that the same email again says nothing. It reports
+// whether there is one.
+func (e datesElsewhere) see(ev *store.AliasEvent, m aliasMail, skipped []int64) bool {
+	found := false
+	for _, rid := range skipped {
+		if !slices.Contains(e, rid) {
+			continue
+		}
+		found = true
+		if v, ok := ev.Dates[rid]; ok {
+			seen := versionOf(m.In.Exceptions[rid].Comp, v.Cancelled)
+			v.Sequence, v.Stamp = seen.Sequence, seen.Stamp
+			ev.Dates[rid] = v
+		}
+	}
+	return found
 }
 
 // cachedPlaces are the calendars of cals that hold rows of uid, as the last

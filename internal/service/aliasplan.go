@@ -181,13 +181,15 @@ func attendeeToken(uid, email string) string {
 // record to save before Write is sent and to keep until it is confirmed:
 // the one known, or for a new event the planned one, all Pending.
 // Their CalendarID is the record's: the caller sets it on a new one. Kind
-// and Reason are the activity to show, Kind empty for none.
+// and Reason are the activity to show, Kind empty for none. Skipped are the
+// dates the email would change were they not in DeletedDates.
 type aliasPlan struct {
-	Write  WritePlan
-	Before store.AliasEvent
-	Event  store.AliasEvent
-	Kind   store.ActivityKind
-	Reason string
+	Write   WritePlan
+	Before  store.AliasEvent
+	Event   store.AliasEvent
+	Kind    store.ActivityKind
+	Reason  string
+	Skipped []int64
 }
 
 // aliasPlanner plans one email over an event.
@@ -269,7 +271,7 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 	deleted := pl.deleted()
 	whole := !deleted && m.In.Master != nil && newerAlias(pl.ev.Series, *m.In.Master, pl.master)
 	added := !known || pl.ev.Adding()
-	var rids []int64
+	var rids, skipped []int64
 	for _, rid := range sortedKeys(m.In.Exceptions) {
 		we, v := m.In.Exceptions[rid], pl.ev.Dates[rid]
 		var have *store.AliasVersion
@@ -277,7 +279,11 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 			have = &v
 		}
 		// The dates of the series' own file are part of what it changes.
-		if slices.Contains(pl.ev.DeletedDates, rid) || !whole && pl.stale(rid, stampOf(we.Comp)) || !newerAlias(have, we, pl.dates[rid]) {
+		if !whole && pl.stale(rid, stampOf(we.Comp)) || !newerAlias(have, we, pl.dates[rid]) {
+			continue
+		}
+		if slices.Contains(pl.ev.DeletedDates, rid) {
+			skipped = append(skipped, rid)
 			continue
 		}
 		rids = append(rids, rid)
@@ -285,6 +291,7 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 	if rec != nil || known { // kept whatever the email does
 		out.Event = cloneAliasEvent(pl.ev)
 	}
+	out.Skipped = skipped
 	if deleted {
 		return out, nil
 	}
@@ -315,6 +322,7 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 	}
 	before := out.Event
 	out = pl.plan()
+	out.Skipped = skipped
 	if len(out.Write.Ops) == 0 {
 		return out, nil
 	}
@@ -484,7 +492,7 @@ func (pl *aliasPlanner) deleted() bool {
 	default:
 		for _, rid := range sortedKeys(pl.ev.Dates) {
 			v := pl.ev.Dates[rid]
-			if pl.dates[rid] == nil && len(v.ICS) > 0 && !v.Pending {
+			if pl.dates[rid] == nil && len(v.ICS) > 0 && !v.Pending && !slices.Contains(pl.ev.DeletedDates, rid) {
 				v.ICS = nil
 				pl.ev.Dates[rid] = v
 				pl.ev.DeletedDates = append(pl.ev.DeletedDates, rid)

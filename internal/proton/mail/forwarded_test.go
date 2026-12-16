@@ -197,6 +197,29 @@ func TestListForwardedStopsWhenSlow(t *testing.T) {
 	}
 }
 
+// A call does not stop on time within the second it began at: the rest of
+// that second would never be listed.
+func TestListForwardedSlowWithinOneSecond(t *testing.T) {
+	r := newRig(t)
+	r.f.AddOtherMail(r.f.Username, slices.Repeat([]time.Time{t0}, 110)...)
+	id := r.f.AddForwarded(r.f.Username, invite(t0))
+	var later []time.Time
+	for i := range 100 {
+		later = append(later, t0.Add(time.Duration(i+1)*time.Second))
+	}
+	r.f.AddOtherMail(r.f.Username, later...)
+	now := func() time.Time {
+		return t0.Add(time.Duration(r.f.Calls(http.MethodGet, fwdIDsPath)) * 12 * time.Second)
+	}
+	got, last, more, err := mail.ListForwarded(t.Context(), r.c, t0, now)
+	if err != nil || !more || !slices.Equal(ids(got), []string{id}) || !last.After(t0) {
+		t.Fatalf("listed %v, last %v, more %v, err %v; want %s, a later second, more", ids(got), last, more, err, id)
+	}
+	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n != 3 {
+		t.Errorf("%d pages, want 3: the first one past the second ends the call", n)
+	}
+}
+
 // A server repeating full pages for ever ends a call after 20 of them.
 func TestListForwardedBoundsThePages(t *testing.T) {
 	r := newRig(t)

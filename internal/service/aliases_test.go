@@ -135,6 +135,11 @@ func (a *aliasRig) mailAt(i invite, at time.Time) string {
 		Subject: "Invitation: " + i.title, ICS: a.ics(i), At: at})
 }
 
+// forward delivers ics now, from the organizer.
+func (a *aliasRig) forward(ics string) {
+	a.f.AddForwarded(a.f.Username, protontest.ForwardedMail{Alias: aliasAddr, ReverseAlias: aliasReverse, Sender: aliasOrganizer, ICS: ics})
+}
+
 func (a *aliasRig) aliasLog(t *testing.T) store.AliasLog {
 	t.Helper()
 	log, err := a.aliases().Load()
@@ -1982,8 +1987,6 @@ func TestAliasLeftRecordIsReadWithDelays(t *testing.T) {
 	}
 }
 
-// A single date the person moved alone to another calendar is not put back
-// beside the series the organizer then invites to, nor by its next email.
 // activity is the activity's lines, oldest first.
 func (a *aliasRig) activity(t *testing.T) []string {
 	t.Helper()
@@ -2001,10 +2004,11 @@ func TestAliasMovedDateChangeIsSaid(t *testing.T) {
 	t.Parallel()
 	day2, day3 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2)
 	at := func(day time.Time) string { return icsTime(day) + " at " + icsTime(day.Add(time.Hour)) }
-	var other string
+	var other, first string
 	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
 		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
-		a.mail(invite{title: "A date", rid: day2, start: day2.Add(time.Hour)})
+		first = a.ics(invite{title: "A date", rid: day2, start: day2.Add(time.Hour), seq: 2})
+		a.forward(first)
 	})
 	same := a.asStored(t)
 	same.Start, same.End = day2.Add(time.Hour).Unix(), day2.Add(90*time.Minute).Unix()
@@ -2029,7 +2033,8 @@ func TestAliasMovedDateChangeIsSaid(t *testing.T) {
 	before = a.activity(t)
 
 	// The moved date: not applied, said once.
-	a.mail(invite{title: "Second", rid: day2, start: day2.Add(2 * time.Hour), seq: 3})
+	second := a.ics(invite{title: "Second", rid: day2, start: day2.Add(2 * time.Hour), seq: 3})
+	a.forward(second)
 	a.pass(t, time.Minute)
 	if got, want := since(), []string{"Second: " + said}; !slices.Equal(got, want) {
 		t.Fatalf("activity %q, want %q", got, want)
@@ -2042,6 +2047,23 @@ func TestAliasMovedDateChangeIsSaid(t *testing.T) {
 	a.pass(t, 11*time.Minute)
 	if got := since(); len(got) != 1 {
 		t.Errorf("activity %q after the passes, want the one", got)
+	}
+	// Nor do emails that change nothing of that date: an older SEQUENCE, the
+	// recorded version, the change already said.
+	for name, ics := range map[string]string{
+		"older":    a.ics(invite{title: "Older", rid: day2, start: day2.Add(4 * time.Hour), seq: 1}),
+		"recorded": first,
+		"said":     second,
+	} {
+		opened := a.opened()
+		a.forward(ics)
+		a.pass(t, time.Minute)
+		if a.opened() != opened+1 {
+			t.Fatalf("%s: the email was not read", name)
+		}
+		if got := since(); len(got) != 1 {
+			t.Errorf("%s: activity %q, want the one", name, got)
+		}
 	}
 	before = a.activity(t)
 
@@ -2061,6 +2083,8 @@ func TestAliasMovedDateChangeIsSaid(t *testing.T) {
 	}
 }
 
+// A single date the person moved alone to another calendar is not put back
+// beside the series the organizer then invites to, nor by its next email.
 func TestAliasDateElsewhereIsNotRestored(t *testing.T) {
 	t.Parallel()
 	day2, day3 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2)
@@ -2088,6 +2112,9 @@ func TestAliasDateElsewhereIsNotRestored(t *testing.T) {
 	a.dropDate(t)
 	a.pass(t, 10*time.Second)
 	a.wantStarts(t, aliasUID, want...)
+	if d := a.event(t, aliasUID).DeletedDates; len(d) != 0 {
+		t.Errorf("the restore took dates as deleted: %v", d)
+	}
 	a.mail(invite{title: "Daily renamed", rule: "FREQ=DAILY;COUNT=4", seq: 2})
 	a.pass(t, time.Minute)
 	a.wantStarts(t, aliasUID, want...)
@@ -2109,4 +2136,212 @@ func TestAliasDateElsewhereIsNotRestored(t *testing.T) {
 	a.wantStarts(t, aliasUID, want...)
 	a.cal = other
 	a.wantStarts(t, aliasUID, at(day2))
+}
+
+// moveDate makes the person's move of the single date rid, whose row starts
+// at start, to the calendar cal.
+func (a *aliasRig) moveDate(t *testing.T, cal string, rid, start time.Time) {
+	t.Helper()
+	same := a.asStored(t)
+	id := rid.Unix()
+	same.RecurrenceID, same.Start, same.End = &id, start.Unix(), start.Add(30*time.Minute).Unix()
+	a.deleteDate(t, rid)
+	a.f.AddEvent(cal, same)
+}
+
+// deleteDate deletes the row of the single date rid.
+func (a *aliasRig) deleteDate(t *testing.T, rid time.Time) {
+	t.Helper()
+	for _, r := range a.proton(t, aliasUID) {
+		if r.RecurrenceID != nil && *r.RecurrenceID == rid.Unix() {
+			a.f.DeleteEvent(a.cal, r.ID)
+			return
+		}
+	}
+	t.Fatalf("no row of the date %v", rid)
+}
+
+// datesRig has an event of the single dates days alone, each moved by an
+// hour, and another calendar.
+func datesRig(t *testing.T, days ...time.Time) (a *aliasRig, other string) {
+	t.Helper()
+	a = newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		for _, d := range days {
+			a.mail(invite{title: "A date", rid: d, start: d.Add(time.Hour)})
+		}
+	})
+	return a, other
+}
+
+// A date the person deleted, then has in another calendar, is recorded as
+// deleted once, however many emails come.
+func TestAliasDeletedDateIsRecordedOnce(t *testing.T) {
+	t.Parallel()
+	day2, day3, day4 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2), aliasDay.AddDate(0, 0, 3)
+	a, other := datesRig(t, day2, day3, day4)
+	a.deleteDate(t, day2)
+	a.mail(invite{title: "A date", rid: day4, start: day4.Add(2 * time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	want := []int64{day2.Unix()}
+	if d := a.event(t, aliasUID).DeletedDates; !slices.Equal(d, want) {
+		t.Fatalf("deleted dates %v, want %v", d, want)
+	}
+	again := a.asStored(t)
+	again.RecurrenceID, again.Start, again.End = &want[0], day2.Unix(), day2.Unix()+1800
+	a.f.AddEvent(other, again)
+	a.moveDate(t, other, day3, day3.Add(time.Hour)) // what makes pcb look there
+	for seq := 2; seq <= 3; seq++ {
+		a.mail(invite{title: "A date", rid: day4, start: day4.Add(time.Duration(seq+1) * time.Hour), seq: seq})
+		a.pass(t, time.Minute)
+	}
+	if d := a.event(t, aliasUID).DeletedDates; !slices.Equal(d, want) {
+		t.Errorf("deleted dates %v, want %v", d, want)
+	}
+}
+
+// The record lasts as long as the latest date, be it in another calendar.
+func TestAliasRecordLastsAsItsDateElsewhere(t *testing.T) {
+	t.Parallel()
+	day2, far := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 60)
+	a, other := datesRig(t, day2, far)
+	a.moveDate(t, other, far, far.Add(time.Hour))
+	a.mail(invite{title: "A date", rid: day2, start: day2.Add(2 * time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	if got, want := a.event(t, aliasUID).Ends, far.Add(90*time.Minute); !got.Equal(want) {
+		t.Errorf("the record ends %v, want %v", got, want)
+	}
+	a.pass(t, day2.AddDate(0, 0, 40).Sub(a.clk.Now())) // past the 30 days of the first one
+	a.mail(invite{title: "A date", rid: far, start: far.Add(3 * time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	a.cal = other
+	a.wantStarts(t, aliasUID, icsTime(far)+" at "+icsTime(far.Add(3*time.Hour)))
+}
+
+// A late email about a moved date, older than the cancellation of the whole
+// series, changes nothing: there is nothing to say.
+func TestAliasStaleEmailOfAMovedDateIsSilent(t *testing.T) {
+	t.Parallel()
+	day2 := aliasDay.AddDate(0, 0, 1)
+	day3 := aliasDay.AddDate(0, 0, 2)
+	a, other := datesRig(t, day2, day3)
+	a.moveDate(t, other, day2, day2.Add(time.Hour))
+	a.mail(invite{title: "Daily", rule: "FREQ=DAILY;COUNT=4", seq: 1})
+	a.pass(t, time.Minute)
+	late := a.ics(invite{title: "A date", rid: day2, start: day2.Add(4 * time.Hour), seq: 2})
+	a.mail(invite{title: "Daily", rule: "FREQ=DAILY;COUNT=4", seq: 3, method: "CANCEL"})
+	a.pass(t, time.Minute)
+	if ev := a.event(t, aliasUID); ev.Series == nil || !ev.Series.Cancelled || len(ev.Dates) != 2 {
+		t.Fatalf("series %+v, %d dates; the scenario needs it cancelled with both dates known", ev.Series, len(ev.Dates))
+	}
+	before, opened := a.activity(t), a.opened()
+	a.forward(late)
+	a.pass(t, time.Minute)
+	if a.opened() != opened+1 {
+		t.Fatal("the late email was not read")
+	}
+	if got := a.activity(t); !slices.Equal(got, before) {
+		t.Errorf("activity %q, want nothing after %q", got, before)
+	}
+}
+
+// lostWrite makes the writes land without pcb seeing it: their answers and
+// their read-backs are lost.
+func (a *aliasRig) lostWrite() {
+	var lost atomic.Bool
+	a.tr.set(func(r *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		if a.isSync(r) {
+			if res, err := send(); err == nil {
+				_ = res.Body.Close()
+			}
+			lost.Store(true)
+			return nil, errReset
+		}
+		if lost.Load() && a.isReadBack(r) {
+			return nil, errReset
+		}
+		return send()
+	})
+}
+
+// mailGone makes Proton answer that every message is gone.
+func mailGone(r *http.Request) *http.Response {
+	if strings.HasPrefix(r.URL.Path, "/mail/v4/messages/") {
+		return protonSays(r, http.StatusUnprocessableEntity, 2501)
+	}
+	return nil
+}
+
+// Settled at last, a record keeps nothing of the tries that failed: the
+// restore of its dates would wait for them.
+func TestAliasSettledRecordForgetsItsFailures(t *testing.T) {
+	t.Parallel()
+	var other string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		a.mail(invite{title: "Kickoff"})
+		a.lostWrite()
+	})
+	a.unreadableByUID(other, mailGone)
+	a.pass(t, time.Minute)
+	if ev := a.event(t, aliasUID); !ev.Adding() || ev.Tries != 1 || ev.NextTry.IsZero() || ev.Since.IsZero() {
+		t.Fatalf("adding %v, tries %d; the scenario needs a record that could not be settled", ev.Adding(), ev.Tries)
+	}
+	a.tr.set(nil)
+	a.pass(t, time.Minute)
+	if ev := a.event(t, aliasUID); ev.Adding() || ev.Tries != 0 || !ev.NextTry.IsZero() || !ev.Since.IsZero() {
+		t.Errorf("adding %v, tries %d since %v, next %v; want it settled, and none", ev.Adding(), ev.Tries, ev.Since, ev.NextTry)
+	}
+}
+
+// A date Proton refused is not sent by the restore while the record still
+// waits to be settled.
+func TestAliasUnsettledRecordRestoresNothing(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, refuseEntry(2), func(a *aliasRig) {
+		a.seriesWithDate()
+		a.lostWrite()
+	})
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.tr.set(func(r *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		if res := mailGone(r); res != nil {
+			return res, nil
+		}
+		return send()
+	})
+	// The email is done with; the next listing, at the minute, settles.
+	a.pass(t, 30*time.Second)
+	if ev := a.event(t, aliasUID); ev.RestoreUntil.IsZero() || len(a.aliasLog(t).Retries) != 0 {
+		t.Fatalf("restore until %v, to try again %v; the scenario needs a record left with dates", ev.RestoreUntil, a.aliasLog(t).Retries)
+	}
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.pass(t, 30*time.Second)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	if ev := a.event(t, aliasUID); ev.Adding() || len(ev.Dates) != 0 {
+		t.Errorf("adding %v, dates %v; want the series alone", ev.Adding(), ev.Dates)
+	}
+}
+
+// A listing to go on whose first call fails is asked again a minute later,
+// not at the next pass.
+func TestAliasUnfinishedListingFailsWithSpacing(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		at := t0.AddDate(0, 0, -1)
+		if err := a.aliases().Update(t.Context(), func(l *store.AliasLog) error { l.Position, l.Next = at, at; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		a.hook(nil, failing(http.StatusServiceUnavailable, func(r *http.Request) bool { return r.URL.Path == "/mail/v4/messages" }))
+		a.mail(invite{title: "Kickoff"})
+	})
+	if a.health(t).AliasMailFailingSince == nil {
+		t.Fatal("the scenario needs a listing that failed")
+	}
+	a.hook(nil, nil)
+	a.pass(t, 59*time.Second)
+	if n := a.listings(); n != 0 {
+		t.Errorf("the mailbox is listed again within a minute, %d times", n)
+	}
+	a.pass(t, time.Second)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
 }

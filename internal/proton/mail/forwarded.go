@@ -81,8 +81,9 @@ type listedMessage struct {
 // A page shorter than listPageSize ends the listing; Total is not trusted (a
 // too small one would truncate it), so an exact multiple costs one more, empty
 // page. more says that it stopped after maxListPages pages, or after the one
-// that spent listTime on the clock now: the rest is listed from last, whose
-// second may hold messages already listed, or not listed yet.
+// that spent listTime on the clock now, once last is past begin: the rest is
+// listed from last, whose second may hold messages already listed, or not
+// listed yet.
 //
 // last is the time of the newest message Proton listed, kept or left out,
 // and begin when it listed none: the caller moves its position with it. On an
@@ -111,7 +112,7 @@ func ListForwarded(ctx context.Context, c *api.Client, begin time.Time, now func
 		if len(out.Messages) < listPageSize {
 			return list, last, false, nil
 		}
-		if now().Sub(start) >= listTime {
+		if last.After(begin) && now().Sub(start) >= listTime {
 			break
 		}
 	}

@@ -1855,27 +1855,36 @@ func TestSetAliasesOnAndOff(t *testing.T) {
 	}
 }
 
-// A signed-out account cannot turn the switch on (it has no session to ask
-// Proton with); the refusal says to log in and writes nothing.
-func TestSetAnswersSignedOutRefused(t *testing.T) {
+// A signed-out account cannot turn the answers or the aliases switch on (it
+// has no session to ask Proton with); the refusal says to log in and writes
+// nothing.
+func TestSetSwitchSignedOutRefused(t *testing.T) {
 	t.Parallel()
-	e := newHubEnv(t)
-	h := e.open(t)
-	e.skip(t, h)
-	ra := e.mustLogin(t, h, userA)
-	if _, err := h.SignOut(t.Context(), ra.Account, service.LogoutRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := h.SetAnswers(t.Context(), userA, true)
-	if exitcode.From(err) != exitcode.MustAct || exitcode.HintOf(err) != "run pcb login" {
-		t.Fatalf("SetAnswers(on) signed out = %v (hint %q), want exit 10, run pcb login", err, exitcode.HintOf(err))
-	}
-	if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, "answers") || st.Answers {
-		t.Errorf("state.json after the refusal: %s", raw)
-	}
-	// Off is still allowed signed out.
-	if info, err := h.SetAnswers(t.Context(), userA, false); err != nil || info.Answers {
-		t.Errorf("SetAnswers(off) signed out = %+v, %v", info, err)
+	for name, set := range map[string]func(*service.Hub, context.Context, string, bool) (service.AccountInfo, error){
+		"answers": (*service.Hub).SetAnswers,
+		"aliases": (*service.Hub).SetAliases,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newHubEnv(t)
+			h := e.open(t)
+			e.skip(t, h)
+			ra := e.mustLogin(t, h, userA)
+			if _, err := h.SignOut(t.Context(), ra.Account, service.LogoutRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := set(h, t.Context(), userA, true)
+			if exitcode.From(err) != exitcode.MustAct || exitcode.HintOf(err) != "run pcb login" {
+				t.Fatalf("on, signed out = %v (hint %q), want exit 10, run pcb login", err, exitcode.HintOf(err))
+			}
+			if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, name) || st.Answers || st.Aliases {
+				t.Errorf("state.json after the refusal: %s", raw)
+			}
+			// Off is still allowed signed out.
+			if info, err := set(h, t.Context(), userA, false); err != nil || info.Answers || info.Aliases {
+				t.Errorf("off, signed out = %+v, %v", info, err)
+			}
+		})
 	}
 }
 

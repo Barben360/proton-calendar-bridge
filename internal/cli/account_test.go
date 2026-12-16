@@ -1138,6 +1138,10 @@ func TestAccountAliasesOnExit10(t *testing.T) {
 func TestAccountAliasesHidden(t *testing.T) {
 	t.Parallel()
 	r := accountsRig(t)
+	r.want(exitcode.OK, "--help")
+	if out := r.out.String(); strings.Contains(out, "aliases") || !strings.Contains(out, "account") {
+		t.Errorf("pcb --help lists aliases, or not account:\n%s", out)
+	}
 	r.want(exitcode.OK, "account", "--help")
 	if strings.Contains(r.out.String(), "aliases") {
 		t.Errorf("pcb account --help lists aliases:\n%s", r.out.String())
