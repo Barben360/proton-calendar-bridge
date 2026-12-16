@@ -186,6 +186,7 @@ Older or equal, a deleted event and a `CANCEL` of an unknown event are handled s
   - `TestAliasWhoMayChange`: the first sender and the `ORGANIZER`'s address are accepted; another guest is ignored and the stored reverse alias is unchanged.
   - `TestAliasIgnoredReasons`: one case per row of the table above.
   - `TestAliasUnwritableRecurrenceIgnored`, `TestAliasOutlookFile`.
+  - `TestAliasProtonFile`: a Proton organizer's file. No stored part holds `X-PM-SESSION-KEY`, and the guest has one `X-PM-TOKEN`, pcb's own.
   - `TestAliasRestore`: a missing date comes back; not when in `EXDATE` or `DeletedDates`.
   - `TestAliasAdopt`: a row without a record is adopted only with `adopt`, the same organizer and the alias among its guests.
 - [ ] **Step 2: Run** `go test ./internal/service/ -run TestAlias`. Expected: FAIL.
@@ -330,6 +331,7 @@ On the test account, with the real `pcb serve`, the kept alias, Google and Thund
 - [ ] Switch on: an earlier invitation and a new one appear.
 - [ ] In Google: rename, move, change one date, cancel one date, cancel all. Each reaches Thunderbird.
 - [ ] Answer from Thunderbird, then through MCP: Google shows the alias's answer, and the received email shows the alias only.
-- [ ] A Proton organizer (the second test account) invites the alias.
+- [ ] A Proton organizer (the second test account) invites the alias, sees its answer, then moves and cancels the event.
+- [ ] A forged sender, if one can be staged from a domain of the author's: note what SimpleLogin and pcb do.
 - [ ] The author looks at a cancelled alias event in Proton's web app.
 - [ ] Record it in `spec/experiments/E22-alias-invitations-live.md` without addresses or IDs, clean up, mark PR 4 ready, close https://github.com/Barben360/proton-calendar-bridge/issues/153 on merge.
