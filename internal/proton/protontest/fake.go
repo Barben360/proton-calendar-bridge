@@ -676,7 +676,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, api.CodeRefreshInvalid, "Invalid refresh token")
 	case route == "POST /auth/v4" && f.challenged(r, user):
 		WriteChallenge(w, f.captchaToken(user), f.o.CaptchaMethods)
-	case strings.HasPrefix(r.URL.Path, "/calendar/") || route == "GET /settings/calendar":
+	case strings.HasPrefix(r.URL.Path, "/calendar/"):
 		f.serveCalendar(w, r)
 	case strings.HasPrefix(r.URL.Path, "/mail/") || route == "GET /core/v4/keys":
 		f.serveMail(w, r)

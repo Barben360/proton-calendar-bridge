@@ -50,8 +50,8 @@ func run(t *testing.T, args ...string) (exitcode.Code, map[string]any) {
 
 func TestProbeCalendarAccessPrintsCodesAndRecords(t *testing.T) {
 	f := labtest.NewFront(t, &labtest.Front{Replies: map[string]labtest.Reply{
-		"GET /calendar/v1":       labtest.R(403, `{"Code":9100,"Error":"insufficient scope"}`),
-		"GET /settings/calendar": labtest.R(200, `{"Code":1000}`),
+		"GET /calendar/v1":               labtest.R(403, `{"Code":9100,"Error":"insufficient scope"}`),
+		"GET /calendar/v1/user-settings": labtest.R(200, `{"Code":1000}`),
 	}})
 	dir := labEnv(t, f, "external-drive-x@1.0.0")
 	rec := t.TempDir()
@@ -59,7 +59,7 @@ func TestProbeCalendarAccessPrintsCodesAndRecords(t *testing.T) {
 	if code != exitcode.Blocked || env["ok"] != false {
 		t.Fatalf("code %d, envelope %v; want Blocked: the calendar list was refused", code, env)
 	}
-	if msg := env["error"].(map[string]any)["message"].(string); !strings.Contains(msg, "/calendar/v1") || strings.Contains(msg, "/settings/calendar") {
+	if msg := env["error"].(map[string]any)["message"].(string); !strings.Contains(msg, "/calendar/v1") || strings.Contains(msg, "/calendar/v1/user-settings") {
 		t.Errorf("error message = %q, want it to name the failed endpoints only", msg)
 	}
 	data := env["data"].(map[string]any)
@@ -143,9 +143,9 @@ func TestTimerUnitsMatchTheProtocol(t *testing.T) {
 
 func TestProbeCalendarAccessSucceedsWhenAllEndpointsAnswer(t *testing.T) {
 	f := labtest.NewFront(t, &labtest.Front{Replies: map[string]labtest.Reply{
-		"GET /calendar/v1":              labtest.R(200, `{"Code":1000,"Calendars":[{"ID":"c1"}]}`),
-		"GET /calendar/v1/c1/bootstrap": labtest.R(200, `{"Code":1000}`),
-		"GET /settings/calendar":        labtest.R(200, `{"Code":1000}`),
+		"GET /calendar/v1":               labtest.R(200, `{"Code":1000,"Calendars":[{"ID":"c1"}]}`),
+		"GET /calendar/v1/c1/bootstrap":  labtest.R(200, `{"Code":1000}`),
+		"GET /calendar/v1/user-settings": labtest.R(200, `{"Code":1000}`),
 	}})
 	dir := labEnv(t, f, "")
 	if code, env := run(t, "probe", "calendar-access", "--state-dir", dir); code != exitcode.OK || env["ok"] != true {
@@ -254,11 +254,11 @@ func TestProbeMailAccessAndRowsNeedStateDir(t *testing.T) {
 
 func TestProbeMailAccessJSON(t *testing.T) {
 	f := labtest.NewFront(t, &labtest.Front{Replies: map[string]labtest.Reply{
-		"GET /mail/v4/messages":      labtest.R(403, `{"Code":9101,"Error":"scope"}`),
-		"GET /core/v4/events/latest": labtest.R(200, `{"Code":1000,"EventID":"ev1"}`),
-		"GET /core/v4/events/ev1":    labtest.R(200, `{"Code":1000}`),
-		"GET /settings/calendar":     labtest.R(200, `{"Code":1000,"CalendarUserSettings":{"AutoImportInvite":0}}`),
-		"GET /core/v4/auth/scopes":   labtest.R(200, `{"Code":1000,"Scopes":["self","mail"]}`),
+		"GET /mail/v4/messages":          labtest.R(403, `{"Code":9101,"Error":"scope"}`),
+		"GET /core/v4/events/latest":     labtest.R(200, `{"Code":1000,"EventID":"ev1"}`),
+		"GET /core/v4/events/ev1":        labtest.R(200, `{"Code":1000}`),
+		"GET /calendar/v1/user-settings": labtest.R(200, `{"Code":1000,"CalendarUserSettings":{"AutoImportInvite":0}}`),
+		"GET /core/v4/auth/scopes":       labtest.R(200, `{"Code":1000,"Scopes":["self","mail"]}`),
 	}})
 	dir := labEnv(t, f, "web-calendar@5.0.1")
 	rec := t.TempDir()

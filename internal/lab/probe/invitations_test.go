@@ -29,10 +29,10 @@ func okMail() map[string]labtest.Reply {
 	return map[string]labtest.Reply{
 		"GET /mail/v4/messages": labtest.R(200, `{"Code":1000,"Total":1,"Messages":[{"ID":"m1","Subject":"secret subject",
 			"AttachmentInfo":{"text/calendar":{"attachment":1}},"Sender":{"Address":"x@y","Name":"n","IsProton":1}}]}`),
-		"GET /core/v4/events/latest": labtest.R(200, `{"Code":1000,"EventID":"ev1"}`),
-		"GET /core/v4/events/ev1":    labtest.R(200, `{"Code":1000,"EventID":"ev2","Messages":[{"ID":"m1"}]}`),
-		"GET /settings/calendar":     labtest.R(200, `{"Code":1000,"CalendarUserSettings":{"AutoImportInvite":1}}`),
-		"GET /core/v4/auth/scopes":   labtest.R(200, `{"Code":1000,"Scopes":["self","user","mail","calendar"]}`),
+		"GET /core/v4/events/latest":     labtest.R(200, `{"Code":1000,"EventID":"ev1"}`),
+		"GET /core/v4/events/ev1":        labtest.R(200, `{"Code":1000,"EventID":"ev2","Messages":[{"ID":"m1"}]}`),
+		"GET /calendar/v1/user-settings": labtest.R(200, `{"Code":1000,"CalendarUserSettings":{"AutoImportInvite":1}}`),
+		"GET /core/v4/auth/scopes":       labtest.R(200, `{"Code":1000,"Scopes":["self","user","mail","calendar"]}`),
 	}
 }
 
@@ -189,7 +189,7 @@ func TestMailAccessAutoImportInvite(t *testing.T) {
 	}
 
 	r := okMail()
-	r["GET /settings/calendar"] = labtest.R(200, `{"Code":1000,"CalendarUserSettings":{}}`)
+	r["GET /calendar/v1/user-settings"] = labtest.R(200, `{"Code":1000,"CalendarUserSettings":{}}`)
 	f = labtest.NewFront(t, &labtest.Front{Replies: r})
 	res, err = probe.MailAccess(t.Context(), resumed(t, f), nil)
 	if err != nil {

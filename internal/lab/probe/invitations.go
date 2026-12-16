@@ -166,7 +166,7 @@ func MailAccess(ctx context.Context, s *session.Session, rec *record.Recorder) (
 
 	// The calendar user settings.
 	var set json.RawMessage
-	res.Settings, set, err = probeGet(ctx, c, st, rec, "settings-calendar", "/settings/calendar", nil, nil)
+	res.Settings, set, err = probeGet(ctx, c, st, rec, "settings-calendar", "/calendar/v1/user-settings", nil, nil)
 	if err != nil {
 		return res, err
 	}

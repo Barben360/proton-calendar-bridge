@@ -122,7 +122,8 @@ type AccountSettings struct {
 	AutoImportInvite *bool
 }
 
-// UserSettings reads the account's calendar settings.
+// UserSettings reads the account's calendar settings. Proton dropped their
+// former path, /settings/calendar, which answers 404 since December 2026.
 func UserSettings(ctx context.Context, c *api.Client) (AccountSettings, error) {
 	var out struct {
 		CalendarUserSettings struct {
@@ -130,7 +131,7 @@ func UserSettings(ctx context.Context, c *api.Client) (AccountSettings, error) {
 			AutoImportInvite  *int
 		}
 	}
-	if err := c.Get(ctx, "/settings/calendar", nil, &out); err != nil {
+	if err := c.Get(ctx, "/calendar/v1/user-settings", nil, &out); err != nil {
 		return AccountSettings{}, fmt.Errorf("fetching the calendar settings: %w", err)
 	}
 	s := AccountSettings{DefaultCalendarID: out.CalendarUserSettings.DefaultCalendarID}

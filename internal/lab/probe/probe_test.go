@@ -49,7 +49,7 @@ func TestCalendarAccessProbesTheThreeEndpointsAndReportsCodes(t *testing.T) {
 	f := labtest.NewFront(t, &labtest.Front{Replies: map[string]labtest.Reply{
 		"GET /calendar/v1":                labtest.R(200, `{"Code":1000,"Calendars":[{"ID":"calA"},{"ID":"calB"}]}`),
 		"GET /calendar/v1/calA/bootstrap": labtest.R(403, `{"Code":9100,"Error":"Access token does not have sufficient scope"}`),
-		"GET /settings/calendar":          labtest.R(200, `{"Code":1000,"CalendarUserSettings":{}}`),
+		"GET /calendar/v1/user-settings":  labtest.R(200, `{"Code":1000,"CalendarUserSettings":{}}`),
 	}})
 	o := loggedIn(t, f, "web-calendar@5.0.1")
 	s, err := session.Resume(t.Context(), o)
@@ -66,7 +66,7 @@ func TestCalendarAccessProbesTheThreeEndpointsAndReportsCodes(t *testing.T) {
 	want := []probe.Access{
 		{Path: "/calendar/v1", Status: 200, Code: 1000},
 		{Path: "/calendar/v1/calA/bootstrap", Status: 403, Code: 9100},
-		{Path: "/settings/calendar", Status: 200, Code: 1000},
+		{Path: "/calendar/v1/user-settings", Status: 200, Code: 1000},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("results = %+v, want %+v", got, want)
@@ -76,7 +76,7 @@ func TestCalendarAccessProbesTheThreeEndpointsAndReportsCodes(t *testing.T) {
 			t.Errorf("result %d = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	if p := strings.Join(paths(f, mark), ","); p != "GET /calendar/v1,GET /calendar/v1/calA/bootstrap,GET /settings/calendar" {
+	if p := strings.Join(paths(f, mark), ","); p != "GET /calendar/v1,GET /calendar/v1/calA/bootstrap,GET /calendar/v1/user-settings" {
 		t.Errorf("requests = %s", p)
 	}
 	for _, s := range f.Log[mark:] {
@@ -89,8 +89,8 @@ func TestCalendarAccessProbesTheThreeEndpointsAndReportsCodes(t *testing.T) {
 func TestCalendarAccessWithoutScopeSkipsBootstrapButKeepsGoing(t *testing.T) {
 	t.Parallel()
 	f := labtest.NewFront(t, &labtest.Front{Replies: map[string]labtest.Reply{
-		"GET /calendar/v1":       labtest.R(403, `{"Code":9100,"Error":"Access token does not have sufficient scope"}`),
-		"GET /settings/calendar": labtest.R(200, `{"Code":1000}`),
+		"GET /calendar/v1":               labtest.R(403, `{"Code":9100,"Error":"Access token does not have sufficient scope"}`),
+		"GET /calendar/v1/user-settings": labtest.R(200, `{"Code":1000}`),
 	}})
 	o := loggedIn(t, f, "")
 	s, err := session.Resume(t.Context(), o)
@@ -107,7 +107,7 @@ func TestCalendarAccessWithoutScopeSkipsBootstrapButKeepsGoing(t *testing.T) {
 	if len(got) != 3 || got[0].Code != 9100 || got[1].Skipped == "" || got[1].Status != 0 || got[2].Code != 1000 {
 		t.Fatalf("results = %+v", got)
 	}
-	if p := strings.Join(paths(f, mark), ","); p != "GET /calendar/v1,GET /settings/calendar" {
+	if p := strings.Join(paths(f, mark), ","); p != "GET /calendar/v1,GET /calendar/v1/user-settings" {
 		t.Errorf("requests = %s (no bootstrap without a calendar)", p)
 	}
 	if !got[0].Failed() || got[2].Failed() {
@@ -120,7 +120,7 @@ func TestCalendarAccessRecordsEachAnswerRedacted(t *testing.T) {
 	f := labtest.NewFront(t, &labtest.Front{Replies: map[string]labtest.Reply{
 		"GET /calendar/v1":                labtest.R(200, `{"Code":1000,"Calendars":[{"ID":"calA"}],"Token":"SECRETSECRETSECRETSECRETSECRET"}`),
 		"GET /calendar/v1/calA/bootstrap": labtest.R(200, `{"Code":1000}`),
-		"GET /settings/calendar":          labtest.R(200, `{"Code":1000}`),
+		"GET /calendar/v1/user-settings":  labtest.R(200, `{"Code":1000}`),
 	}})
 	o := loggedIn(t, f, "")
 	dir := t.TempDir()
