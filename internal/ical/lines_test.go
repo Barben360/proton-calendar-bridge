@@ -234,3 +234,17 @@ func TestPropertyParam(t *testing.T) {
 		t.Error("a line without parameters has one")
 	}
 }
+
+// WithParam changes one parameter, in place, or adds it last.
+func TestPropertyWithParam(t *testing.T) {
+	p := Property{Name: "ATTENDEE", Params: `;partstat=ACCEPTED;CN="Doe; Jane"`, Value: "mailto:jane@x.test"}
+	if got, want := p.WithParam("PARTSTAT", "DECLINED").Line(), `ATTENDEE;partstat=DECLINED;CN="Doe; Jane":mailto:jane@x.test`; got != want {
+		t.Errorf("replaced: %s, want %s", got, want)
+	}
+	if got, want := p.WithParam("X-PM-TOKEN", "tok").Line(), `ATTENDEE;partstat=ACCEPTED;CN="Doe; Jane";X-PM-TOKEN=tok:mailto:jane@x.test`; got != want {
+		t.Errorf("added: %s, want %s", got, want)
+	}
+	if got, want := (Property{Name: "DTSTART", Value: "x"}).WithParam("TZID", "Europe/Paris").Line(), "DTSTART;TZID=Europe/Paris:x"; got != want {
+		t.Errorf("the first: %s, want %s", got, want)
+	}
+}

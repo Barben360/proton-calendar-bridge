@@ -81,6 +81,11 @@ const (
 	ActivityStatusPending       ActivityKind = "status-pending"
 	ActivityStatusRecorded      ActivityKind = "status-recorded"
 	ActivityAnswerDropped       ActivityKind = "answer-dropped"
+	// The emails forwarded from an alias.
+	ActivityAliasAdded     ActivityKind = "alias-added"
+	ActivityAliasUpdated   ActivityKind = "alias-updated"
+	ActivityAliasCancelled ActivityKind = "alias-cancelled"
+	ActivityAliasIgnored   ActivityKind = "alias-ignored"
 )
 
 // ActivityEntry is one line of the answers' activity log.

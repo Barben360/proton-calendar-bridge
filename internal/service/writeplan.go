@@ -438,13 +438,13 @@ func checkGroup(g Group, own func(string) bool) ([]*row, bool, error) {
 			switch {
 			case inv && p.Kind == cards.Personal:
 				continue // neither compared nor sent: PUT …/personal replaces the alarms
-			case inv:
-			case !p.Own:
-				return nil, false, refused(RefuseNotOurs, "a part of the event is authored by an address that is not ours")
-			case !p.Signed || !p.Verified:
-				return nil, false, refused(RefuseUnverified, "a part of the event is unsigned or its signature does not verify")
-			case p.Kind == cards.Personal:
-				return nil, false, refused(RefusePersonalPart, "this event has per-user data pcb cannot rewrite yet")
+			case !inv:
+				if err := resignable(p); err != nil {
+					return nil, false, err
+				}
+				if p.Kind == cards.Personal {
+					return nil, false, refused(RefusePersonalPart, "this event has per-user data pcb cannot rewrite yet")
+				}
 			}
 			k := ical.PartKind(p.Kind)
 			if _, dup := r.parts[k]; dup {
@@ -466,6 +466,19 @@ func checkGroup(g Group, own func(string) bool) ([]*row, bool, error) {
 		out[i] = r
 	}
 	return out, inv, nil
+}
+
+// resignable refuses a part pcb may not sign again: one authored by an
+// address that is not ours, or ours but unsigned or not verified (rulings
+// M4-R18, M4-R19).
+func resignable(p cards.Part) error {
+	switch {
+	case !p.Own:
+		return refused(RefuseNotOurs, "a part of the event is authored by an address that is not ours")
+	case !p.Signed || !p.Verified:
+		return refused(RefuseUnverified, "a part of the event is unsigned or its signature does not verify")
+	}
+	return nil
 }
 
 // PlanDelete plans the DELETE of the whole object: every row of the group,
@@ -903,9 +916,14 @@ func isMaster(c ical.Component) bool {
 // setSequence makes c's SEQUENCE the bare value n (research A.4: a
 // parameter on it is a 500), in place, or appended.
 func setSequence(c *ical.Component, n int) {
-	p := ical.Property{Name: "SEQUENCE", Value: strconv.Itoa(n)}
+	setProperty(c, ical.Property{Name: "SEQUENCE", Value: strconv.Itoa(n)})
+}
+
+// setProperty replaces c's property of p's name with p, in place, or
+// appends it.
+func setProperty(c *ical.Component, p ical.Property) {
 	for i, it := range c.Items {
-		if it.Comp == nil && strings.EqualFold(it.Prop.Name, "SEQUENCE") {
+		if it.Comp == nil && strings.EqualFold(it.Prop.Name, p.Name) {
 			c.Items[i].Prop = p
 			return
 		}
@@ -1081,16 +1099,9 @@ func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence b
 			return seq, nil, nil // SEQUENCE:0 alone: not worth a write
 		}
 	}
-	shared, calendar, err := r.Event.SessionKeys()
+	sealed, err := pl.reseal(r, parts)
 	if err != nil {
-		return 0, nil, refused(RefuseUntrustedKey, "the event's session key is not proven ours")
-	}
-	sealed, err := cards.Seal(parts, cards.SealKeys{Signer: pl.d.Signer, Shared: shared, Calendar: calendar, Update: true})
-	if err != nil {
-		return 0, nil, asRefusal(err)
-	}
-	if sealed.SharedKeyPacket != "" || sealed.CalendarKeyPacket != "" { // Seal never makes one on an update
-		return 0, nil, errors.New("planning a write: an update would carry a key packet")
+		return 0, nil, err
 	}
 	attendees, isOrganizer, err := r.rowFields()
 	if err != nil {
@@ -1101,6 +1112,23 @@ func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence b
 		IsOrganizer: isOrganizer,
 	}
 	return seq, &events.Op{Update: &events.Update{ID: r.ID, Body: body}}, nil
+}
+
+// reseal seals parts, the new content of row r, under the row's own session
+// keys.
+func (pl *planner) reseal(r *row, parts map[ical.PartKind][]byte) (events.WireEvent, error) {
+	shared, calendar, err := r.Event.SessionKeys()
+	if err != nil {
+		return events.WireEvent{}, refused(RefuseUntrustedKey, "the event's session key is not proven ours")
+	}
+	sealed, err := cards.Seal(parts, cards.SealKeys{Signer: pl.d.Signer, Shared: shared, Calendar: calendar, Update: true})
+	if err != nil {
+		return events.WireEvent{}, asRefusal(err)
+	}
+	if sealed.SharedKeyPacket != "" || sealed.CalendarKeyPacket != "" { // Seal never makes one on an update
+		return events.WireEvent{}, errors.New("planning a write: an update would carry a key packet")
+	}
+	return sealed, nil
 }
 
 // rowFields are the row's fields an update re-sends, and a new exception
@@ -1188,23 +1216,9 @@ func (pl *planner) notificationList(r *row, list []ical.Notification) (events.No
 // value (keep), when list means the device part of r's set; else the new
 // list.
 func (pl *planner) notificationsAgainst(r *row, list []ical.Notification) (events.NotificationList, events.Optional[events.NotificationList], bool, error) {
-	raw := strings.TrimSpace(string(r.Event.Notifications))
-	var effective []ical.Notification
-	var keep events.Optional[events.NotificationList]
-	switch raw {
-	case "":
-		// Never absent: Proton would reset the row to null. Send the parts'
-		// VALARMs as the list they mean ([] when none).
-		effective, _ = ical.NotificationsFromAlarms(r.stored.Subs("VALARM"), r.FullDay)
-		keep = events.Value(wireNotifications(effective))
-	case "null":
-		effective, keep = pl.d.notifications(r.FullDay), events.Null[events.NotificationList]()
-	default:
-		// OpenGroup read it with ical.Alarms: a list of {Type, Trigger}.
-		if err := json.Unmarshal(r.Event.Notifications, &effective); err != nil {
-			return nil, events.Optional[events.NotificationList]{}, false, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
-		}
-		keep = events.Value(wireNotifications(effective))
+	effective, keep, err := pl.storedNotifications(r)
+	if err != nil {
+		return nil, events.Optional[events.NotificationList]{}, false, err
 	}
 	device, email := ical.SplitEmail(effective)
 	if ical.SameNotifications(list, device) {
@@ -1215,6 +1229,29 @@ func (pl *planner) notificationsAgainst(r *row, list []ical.Notification) (event
 		pl.note(noteAlarms)
 	}
 	return wireNotifications(append(list, email...)), events.Optional[events.NotificationList]{}, false, nil
+}
+
+// storedNotifications are the notifications r has: the set that applies
+// (the calendar's defaults when r's Notifications are null, the parts'
+// VALARMs when the row lacks the field), and the value that keeps it as it
+// is when re-sent.
+func (pl *planner) storedNotifications(r *row) (effective []ical.Notification, keep events.Optional[events.NotificationList], err error) {
+	switch strings.TrimSpace(string(r.Event.Notifications)) {
+	case "":
+		// Never absent: Proton would reset the row to null. Send the parts'
+		// VALARMs as the list they mean ([] when none).
+		effective, _ = ical.NotificationsFromAlarms(r.stored.Subs("VALARM"), r.FullDay)
+		keep = events.Value(wireNotifications(effective))
+	case "null":
+		effective, keep = pl.d.notifications(r.FullDay), events.Null[events.NotificationList]()
+	default:
+		// OpenGroup read it with ical.Alarms: a list of {Type, Trigger}.
+		if err := json.Unmarshal(r.Event.Notifications, &effective); err != nil {
+			return nil, keep, refused(RefusePlaceholder, "the event does not decrypt or cannot be read")
+		}
+		keep = events.Value(wireNotifications(effective))
+	}
+	return effective, keep, nil
 }
 
 func wireNotifications(list []ical.Notification) events.NotificationList {

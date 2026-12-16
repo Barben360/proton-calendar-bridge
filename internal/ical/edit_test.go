@@ -1050,3 +1050,58 @@ func TestApplyEditAlarmsAloneKeepsSequence(t *testing.T) {
 		})
 	}
 }
+
+// OccurrenceAt and Excludes name an occurrence by Unix seconds, midnight
+// UTC for a DATE.
+func TestOccurrenceAt(t *testing.T) {
+	master := func(lines ...string) Component {
+		ev := Component{Name: "VEVENT"}
+		for _, l := range lines {
+			p, ok := splitLine(l)
+			if !ok {
+				t.Fatalf("line %q", l)
+			}
+			ev.add(p)
+		}
+		return ev
+	}
+	at := func(y int, m time.Month, d, h int) int64 { return time.Date(y, m, d, h, 0, 0, 0, time.UTC).Unix() }
+	timed := master("UID:u", "DTSTART;TZID=Europe/Paris:20261019T100000", "DTEND;TZID=Europe/Paris:20261019T113000",
+		"RRULE:FREQ=WEEKLY;COUNT=4", "EXDATE;TZID=Europe/Paris:20261102T100000", "SUMMARY:s")
+	allDay := master("UID:u", "DTSTART;VALUE=DATE:20261019", "DTEND;VALUE=DATE:20261021", "RRULE:FREQ=DAILY;INTERVAL=3;COUNT=4", "EXDATE;VALUE=DATE:20261025")
+	for _, tt := range []struct {
+		name   string
+		master Component
+		rid    int64
+		want   []string // nil: no occurrence there
+	}{
+		{"timed, after the clocks change", timed, at(2026, 10, 26, 9), []string{"UID:u", "RECURRENCE-ID;TZID=Europe/Paris:20261026T100000",
+			"DTSTART;TZID=Europe/Paris:20261026T100000", "DTEND;TZID=Europe/Paris:20261026T113000", "SUMMARY:s"}},
+		{"off the rule", timed, at(2026, 10, 26, 8), nil},
+		{"excluded", timed, at(2026, 11, 2, 9), nil},
+		{"all-day", allDay, at(2026, 10, 22, 0), []string{"UID:u", "RECURRENCE-ID;VALUE=DATE:20261022", "DTSTART;VALUE=DATE:20261022", "DTEND;VALUE=DATE:20261024"}},
+		{"all-day, excluded", allDay, at(2026, 10, 25, 0), nil},
+		{"not recurring", master("UID:u", "DTSTART:20261019T100000Z"), at(2026, 10, 19, 10), nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := string(tt.master.Bytes())
+			got, ok := OccurrenceAt(tt.master, tt.rid)
+			if ok != (tt.want != nil) {
+				t.Fatalf("ok = %v", ok)
+			}
+			var lines []string
+			for _, p := range got.Props() {
+				lines = append(lines, p.Line())
+			}
+			if !slices.Equal(lines, tt.want) {
+				t.Errorf("got %q\nwant %q", lines, tt.want)
+			}
+			if string(tt.master.Bytes()) != before {
+				t.Error("the master changed")
+			}
+			if excluded := strings.Contains(tt.name, "excluded"); Excludes(tt.master, tt.rid) != excluded {
+				t.Errorf("Excludes = %v", !excluded)
+			}
+		})
+	}
+}

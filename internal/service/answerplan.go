@@ -432,7 +432,13 @@ func answerEnds(master *row, exceptions map[int64]*row) time.Time {
 	for _, rid := range sortedKeys(exceptions) {
 		overrides = append(overrides, exceptions[rid].stored)
 	}
-	occ, truncated, err := ical.Expand(master.stored, overrides, beginning, farFuture, time.UTC, MaxSeriesOccurrences)
+	return lastEnd(master.stored, overrides)
+}
+
+// lastEnd is answerEnds on VEVENTs: a series, or a single event, and its
+// changed dates; a zero master stands for changed dates alone.
+func lastEnd(master ical.Component, overrides []ical.Component) time.Time {
+	occ, truncated, err := ical.Expand(master, overrides, beginning, farFuture, time.UTC, MaxSeriesOccurrences)
 	if err != nil || truncated {
 		return time.Time{}
 	}

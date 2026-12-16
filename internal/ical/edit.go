@@ -434,6 +434,36 @@ func overrideAt(cal *Component, rid Time) (*Component, *Refusal) {
 	return &ov, nil
 }
 
+// OccurrenceAt is the VEVENT of master's occurrence at rid, as a new
+// changed date of the series that changes nothing yet: master's content at
+// that RECURRENCE-ID (Unix seconds, midnight UTC for a DATE, as
+// Incoming.Exceptions keys them). ok is false when master has no
+// occurrence there: it does not recur, or its rule or an EXDATE says so.
+func OccurrenceAt(master Component, rid int64) (Component, bool) {
+	cal := Component{Name: "VCALENDAR", Items: []Item{{Comp: new(master.Clone())}}}
+	ov, r := overrideAt(&cal, ridOf(master, rid))
+	if r != nil {
+		return Component{}, false
+	}
+	return *ov, true
+}
+
+// Excludes reports whether an EXDATE of master names rid (as
+// OccurrenceAt's).
+func Excludes(master Component, rid int64) bool { return hasExdate(master, ridOf(master, rid)) }
+
+// ridOf is rid in the value type of master's DTSTART: a date or an
+// instant.
+func ridOf(master Component, rid int64) Time {
+	at := time.Unix(rid, 0).UTC()
+	if p, ok := master.Get("DTSTART"); ok {
+		if start, err := decodeTime(p, p.Value); err == nil && start.Date != "" {
+			return Time{Date: at.Format(time.DateOnly)}
+		}
+	}
+	return Time{At: at}
+}
+
 // exceptionCount is how many EXDATE values and overrides the series has.
 func exceptionCount(cal *Component, master *Component) int {
 	n := len(storedOverrides(cal))

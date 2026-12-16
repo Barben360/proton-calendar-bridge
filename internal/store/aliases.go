@@ -49,7 +49,9 @@ type AliasVersion struct {
 	Sequence  int
 	Stamp     time.Time
 	Cancelled bool
-	ICS       []byte // the VEVENT as the organizer sent it; dates only
+	// ICS is the VEVENT to write again should Proton delete the row; dates
+	// only. Empty: no row is expected (a date the series' move dropped).
+	ICS []byte
 }
 
 // Aliases is the sealed store of the alias invitations' log. Like Answers it
