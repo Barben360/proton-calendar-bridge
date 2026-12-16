@@ -79,7 +79,7 @@ A missing `Reply-To`, or one equal to the organizer's or the original sender's a
 Anyone who knows an alias can make an event appear, as anyone who knows the Proton address can today. They can do no more:
 - an update or cancellation is applied only to an event pcb added itself, for the same `ORGANIZER` and the same alias, **and from a known sender**: the one whose email added the event, or the `ORGANIZER`'s own address **[call]**. `ORGANIZER` alone proves nothing, as any other guest holds the file and could move the meeting. The first sender counts because a shared calendar or a booking tool does not send from the `ORGANIZER`'s address. An update from anyone else (an assistant, say) is ignored and shown in the activity list;
 - the stored reverse alias is replaced only by an email that passes this check, so a forged update cannot redirect the answers;
-- a message Proton flags as phishing, suspicious or failing DMARC is ignored, and so is one whose subject SimpleLogin starts with `[Possible phishing attempt]`;
+- a message Proton flags as phishing or failing DMARC is ignored. Its automatic **spam** flag does not count while the message is outside Spam: a genuine Google cancellation carried it in the inbox [live]. Also ignored: one whose subject SimpleLogin starts with `[Possible phishing attempt]`;
 - **accepted limit [author]**: SimpleLogin quarantines or marks a forged sender whose domain publishes a DMARC policy, and forwards the others unmarked [source]. A forged change from a domain without DMARC therefore cannot be told from a real one. `docs/security.md` says so;
 - an email whose UID is already in the calendar without pcb having added it changes nothing;
 - at most 20 new events an hour per account **[call]**; the rest wait for the next hour.
@@ -88,7 +88,7 @@ Anyone who knows an alias can make an event appear, as anyone who knows the Prot
 
 ### 5.1 The record
 
-A sealed per-account file, `aliases.sealed`, beside `answers.sealed`: the position in time, the IDs handled in the last 10 minutes before it, and one record per event: calendar, UID, alias, reverse alias, organizer, first sender, the person's last answer and its time, latest `SEQUENCE` and `DTSTAMP`, per occurrence too, and whether the person deleted it. A record goes 30 days after the event's last occurrence. `pcb logout` deletes the file.
+A sealed per-account file, `aliases.sealed`, beside `answers.sealed`: the position in time, the IDs handled in the last 10 minutes before it, the emails to try again, and one record per event, written before the event is added so that a crash in between loses nothing: calendar, UID, alias, reverse alias, organizer, first sender, the person's last answer and its time, latest `SEQUENCE` and `DTSTAMP`, per occurrence too, and whether the person deleted it. A record goes 30 days after the event's last occurrence. `pcb logout` deletes the file.
 
 `pcb logout` also turns the switch off, as it does the answers switch. The first reading with no file (a first use, or after a logout) looks 30 days back, and it alone may adopt an event already in the calendar whose organizer and alias match the email's **[call]**. Known limit: what the person deleted in those 30 days comes back then, its mark being gone with the file.
 
