@@ -137,7 +137,5 @@ func TestRelayAuthBehindTheHandler(t *testing.T) {
 	if !slices.Contains(names, "events_list") || slices.Contains(names, "event_create") {
 		t.Errorf("relay read-only tools = %v", names)
 	}
-	if got := srv.LiveSessions(); got[mcp.EntryRelay] != 1 {
-		t.Errorf("live sessions = %v, want one relay", got)
-	}
+	wantSessions(t, srv, mcp.EntryRelay, 1)
 }

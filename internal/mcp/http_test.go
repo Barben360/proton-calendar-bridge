@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -366,19 +367,11 @@ func TestRemoteMCPServesReadTools(t *testing.T) {
 	if out := mustCall(t, cs, "status", nil); len(accountsOf(out)) != 2 {
 		t.Errorf("status accounts = %v, want both", accountsOf(out))
 	}
-	if got := r.srv.LiveSessions(); got[mcp.EntryRemote] != 1 || got[mcp.EntryRelay] != 0 || got[mcp.EntryStdio] != 0 {
-		t.Errorf("live sessions = %v, want one remote", got)
-	}
+	wantSessions(t, r.srv, mcp.EntryRemote, 1)
 	if err := cs.Close(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second) // a hang guard, not a deadline
-	for r.srv.LiveSessions()[mcp.EntryRemote] != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("live sessions after close = %v, want none", r.srv.LiveSessions())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	wantSessions(t, r.srv, mcp.EntryRemote, 0)
 	// A token for one account sees that one only.
 	one := r.client(t, r.add(t, access.Token{Name: "bob-only", Caps: []string{"freebusy"}, Accounts: []string{"bob@example.com"}}))
 	if out := mustCall(t, one, "status", nil); !slices.Equal(accountsOf(out), []string{"bob@example.com"}) {
@@ -516,6 +509,22 @@ func TestRemoteMCPKeepsTheTokenFromTools(t *testing.T) {
 	}
 }
 
+// wantSessions waits until srv has n live sessions, all of entry. The SDK's
+// client probes the server before it connects, and the server closes that
+// probe's own session only after answering it: for a moment there is one more.
+func wantSessions(t *testing.T, srv *mcp.Server, entry mcp.Entry, n int) {
+	t.Helper()
+	want := map[mcp.Entry]int{mcp.EntryRemote: 0, mcp.EntryRelay: 0, mcp.EntryStdio: 0}
+	want[entry] = n
+	deadline := time.Now().Add(30 * time.Second) // a hang guard, not a deadline
+	for !maps.Equal(srv.LiveSessions(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("live sessions = %v, want %v", srv.LiveSessions(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // An Auth that admits a request without any Authorization header (the
 // control socket's, Task 12) is served.
 func TestHTTPHandlerServesAnAuthWithoutBearer(t *testing.T) {
@@ -534,7 +543,5 @@ func TestHTTPHandlerServesAnAuthWithoutBearer(t *testing.T) {
 	if out := mustCall(t, cs, "status", nil); len(accountsOf(out)) != 2 {
 		t.Errorf("status accounts = %v", accountsOf(out))
 	}
-	if got := srv.LiveSessions(); got[mcp.EntryRelay] != 1 || got[mcp.EntryRemote] != 0 {
-		t.Errorf("live sessions = %v, want one relay", got)
-	}
+	wantSessions(t, srv, mcp.EntryRelay, 1)
 }
