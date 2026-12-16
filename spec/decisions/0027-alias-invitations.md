@@ -12,7 +12,7 @@ Design: `spec/designs/2026-12-16-alias-invitations-design.md`, whose §9 holds w
 - **Who may change an event.** The organizer's own address, or the sender whose email added the event.
 - **Answering.** With the answers switch on too, by the paths and the exactly-once steps of decision 0025. The email goes from the mailbox's address to SimpleLogin's reverse alias, and the status is recorded by writing the event again.
 - **Refusals.** Aliases switch off: `pcb:aliases-off`. No usable reverse alias: `pcb:alias-no-reply`. A reply that holds one of the account's addresses: `pcb:reply-not-sent`, final, nothing sent.
-- **Alert.** `alias-mail-unread`, a warning after an hour without being able to read the mail, or `aliases.sealed`; `pcb-ui` notifies it.
+- **Alert.** `alias-mail-unread`, a warning after an hour without being able to read the mail, or to read or write `aliases.sealed`; `pcb-ui` notifies it. Its fix is the cause's: a logout, which deletes the unfinished answers, the activity and the records, is named for a damaged file only.
 
 Why:
 - Automatic, rather than a file to import or an agent to ask: Proton never moves these events, so anything else leaves a meeting at its old time.

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"slices"
@@ -1076,6 +1077,138 @@ func (a *aliasRig) aliasAlerts(t *testing.T) []ctl.Alert {
 	h := a.health(t)
 	return slices.DeleteFunc(ctl.Alerts(ctl.AlertInput{Account: "acc", Login: service.Status{Phase: "ready"}, Health: &h, Now: a.clk.Now()}),
 		func(al ctl.Alert) bool { return al.Code != ctl.CodeAliasMailUnread })
+}
+
+// aliasFix is the way out the alert names, "" without an alert.
+func (a *aliasRig) aliasFix(t *testing.T) string {
+	t.Helper()
+	switch got := a.aliasAlerts(t); len(got) {
+	case 0:
+		return ""
+	case 1:
+		return got[0].Fix
+	default:
+		t.Fatalf("alerts %+v, want one", got)
+		return ""
+	}
+}
+
+// What the alert says to do, by cause.
+const (
+	aliasMailFix   = "run pcb login; if it stays, wait, as pcb tries again by itself, or run pcb account aliases off"
+	aliasDamageFix = "the file aliases.sealed is damaged: restore it from a backup, or run pcb logout, pcb login, then pcb account aliases on (the logout also turns the answers switch off and deletes the unfinished answers, the activity and what pcb kept of these events)"
+)
+
+// The alert names the way out of its cause. A logout, which deletes the
+// unfinished answers, the activity and the records, cures a damaged
+// aliases.sealed alone.
+func TestAliasAlertNamesTheWayOut(t *testing.T) {
+	t.Parallel()
+	inFile := func(content string) func(*testing.T, *aliasRig) {
+		return func(t *testing.T, a *aliasRig) {
+			if err := os.WriteFile(a.aliases().Path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		fail func(t *testing.T, a *aliasRig)
+		want func(fix string) bool
+	}{
+		"mail refused": {func(_ *testing.T, a *aliasRig) { a.f.DenyMail(true) }, func(fix string) bool { return fix == aliasMailFix }},
+		"mail limited": {func(_ *testing.T, a *aliasRig) {
+			a.hook(nil, failing(http.StatusTooManyRequests, func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/mail/") }))
+		}, func(fix string) bool { return fix == aliasMailFix }},
+		"damaged": {inFile("garbage"), func(fix string) bool { return fix == aliasDamageFix }},
+		"newer":   {inFile(`{"version":99}`), func(fix string) bool { return fix == "upgrade pcb" }},
+		"not readable": {func(t *testing.T, a *aliasRig) { // a directory: root reads any file
+			if err := errors.Join(os.Remove(a.aliases().Path), os.Mkdir(a.aliases().Path, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}, func(fix string) bool { return strings.Contains(fix, "check the permissions of the state directory") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+			tc.fail(t, a)
+			a.pass(t, time.Minute)
+			a.pass(t, time.Hour)
+			fix := a.aliasFix(t)
+			if !tc.want(fix) {
+				t.Errorf("fix = %q", fix)
+			}
+			if strings.Contains(fix, "logout") != (name == "damaged") {
+				t.Errorf("fix = %q: a logout is the way out of a damaged file alone", fix)
+			}
+		})
+	}
+}
+
+// The way out follows the last reading, the failing time stays the first
+// one's: also when the file opens again but an email that could not be read
+// is not due.
+func TestAliasAlertFollowsTheLastReading(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		id := a.mail(invite{title: "Kickoff"})
+		a.hook(nil, failing(http.StatusServiceUnavailable, isRead(id)))
+	})
+	since := a.clk.Now()
+	want := func(when, fix string) {
+		t.Helper()
+		if got := a.aliasFix(t); got != fix {
+			t.Errorf("%s: fix = %q, want %q", when, got, fix)
+		}
+		if s := a.health(t).AliasMailFailingSince; s == nil || !s.Equal(since) {
+			t.Errorf("%s: failing since %v, want %v", when, s, since)
+		}
+	}
+	a.pass(t, time.Hour)
+	want("an email that cannot be read", aliasMailFix)
+	path := a.aliases().Path
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.pass(t, 30*time.Second)
+	want("then the file damaged", aliasDamageFix)
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := a.opened()
+	a.pass(t, 30*time.Second)
+	if a.opened() != opened {
+		t.Fatal("the email was tried: this is not the case to check")
+	}
+	want("then the file back", aliasMailFix)
+}
+
+// A file that reads but cannot be written fails when there is something to
+// write alone: the passes in between, which list nothing, do not change what
+// the alert says.
+func TestAliasAlertStaysBetweenTwoListings(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, nil)
+	a.svc.SetWriteFault(func(stage string) error {
+		if stage == "aliases" {
+			return &fs.PathError{Op: "open", Path: "aliases.sealed", Err: fs.ErrPermission}
+		}
+		return nil
+	})
+	a.mail(invite{title: "Kickoff"})
+	a.pass(t, time.Minute)
+	a.pass(t, time.Hour)
+	for _, d := range []time.Duration{0, 30 * time.Second, 30 * time.Second} {
+		if d > 0 {
+			a.pass(t, d)
+		}
+		if fix := a.aliasFix(t); !strings.Contains(fix, "check the permissions of the state directory") {
+			t.Errorf("fix = %q, want the permissions named", fix)
+		}
+	}
 }
 
 // aliases.sealed that cannot be opened stops the reading: after an hour the

@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/config"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
+	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
 )
 
 // A reading that ends with an error is a failure, but for one that Serve's
@@ -38,5 +42,16 @@ func TestReadAliasesErrorIsAFailureButServesEnd(t *testing.T) {
 	l.readAliases(t.Context(), v)
 	if v.aliasesFailing == nil || !v.aliasesFailing.Equal(now) {
 		t.Errorf("failing since %v, want %v", v.aliasesFailing, now)
+	}
+}
+
+// The lock of aliases.sealed held past its timeout has a fix that says so:
+// "run the command again" (mapError) means nothing in an alert.
+func TestAliasFileLockHeldFix(t *testing.T) {
+	t.Parallel()
+	l := &Local{o: Options{Sealer: &seal.KeyFile{Path: "secrets.key"}}}
+	file, ok := errors.AsType[*aliasFileError](l.aliasFileFail(fmt.Errorf("locking: %w", context.DeadlineExceeded)))
+	if !ok || !strings.Contains(file.fix, "stuck pcb process") {
+		t.Errorf("fix = %+v, want the stuck process named", file)
 	}
 }

@@ -114,6 +114,9 @@ type Health struct {
 	// read the emails of the aliases, or its own log of them (aliases.sealed);
 	// nil while it can, or with the switch off.
 	AliasMailFailingSince *time.Time `json:"alias_mail_failing_since,omitempty"`
+	// AliasFileFix is set when what the last failed reading could not read or
+	// write is aliases.sealed, not the mail: what a person does about it.
+	AliasFileFix string `json:"alias_file_fix,omitempty"`
 }
 
 // PassHealth is the last sync pass. OK is true for a pass that got through
@@ -288,9 +291,11 @@ type live struct {
 	// aliasesAt is when the mailbox was last read for the aliases'
 	// invitations, aliasesWait until when Proton asked to wait (zero: it did
 	// not), aliasesFailing since when that mail, or aliases.sealed, cannot be
-	// read (nil: both can).
+	// read (nil: both can), aliasesFileFix the way out when it is the file,
+	// "" when it is the mail.
 	aliasesAt, aliasesWait time.Time
 	aliasesFailing         *time.Time
+	aliasesFileFix         string
 }
 
 func newLive(now time.Time, active time.Duration) *live {
@@ -465,13 +470,16 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 		ok := *v.mailOK
 		h.MailAvailable = &ok
 	}
-	failing := v.aliasesFailing // replaced whole, never written again
+	failing, fileFix := v.aliasesFailing, v.aliasesFileFix // the time is replaced whole, never written again
 	v.mu.Unlock()
 
 	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
 		h.AnswersOn, h.AliasesOn = st.Answers, st.Aliases
 		if st.Aliases {
 			h.AliasMailFailingSince = failing
+			if failing != nil {
+				h.AliasFileFix = fileFix
+			}
 		}
 	}
 	if log, err := l.answers.Load(); err == nil {

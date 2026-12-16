@@ -157,7 +157,7 @@ Where the answer does not show: Proton's web app still says the address is not a
 ```
 
 - Recent activity: added, updated, cancelled, ignored with its reason. Titles are shown there, never logged.
-- An alert, `alias-mail-unread`, a warning when the mail could not be read, or `aliases.sealed` opened, for an hour, because events may be out of date. pcb-ui notifies it.
+- An alert, `alias-mail-unread`, a warning when the mail could not be read, or `aliases.sealed` read or written, for an hour, because events may be out of date. One alert, whose fix follows the last reading: for the mail, log in, then wait or turn the switch off; for the file, upgrade pcb, repair the permissions or, for a damaged file only, restore it or log out, log in and turn the switch on again. pcb-ui notifies it.
 - `docs/security.md` says which emails are read; `docs/commands.md`, `docs/desktop.md` and `docs/thunderbird.md` say what works and what does not.
 
 Turning the switch off stops reading at once. The events stay, no longer updated; the records are kept, so that turning it on again resumes **[call]**.

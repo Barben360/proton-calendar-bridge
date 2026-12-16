@@ -18,11 +18,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
+	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
 )
 
 const (
@@ -65,7 +67,8 @@ type aliasReading struct {
 // at most once a minute, the new ones, oldest first, then the dates Proton
 // deleted by itself. It never fails the pass: what went wrong is in the log,
 // in aliases.sealed and in Health, which counts an error of the reading, such
-// as aliases.sealed that cannot be opened, as mail that cannot be read.
+// as aliases.sealed that cannot be opened, as mail that cannot be read, and
+// says which of the two the last one was.
 func (l *Local) readAliases(ctx context.Context, v *live) {
 	on, now := l.aliasesOn(), l.o.Now()
 	v.mu.Lock()
@@ -82,9 +85,12 @@ func (l *Local) readAliases(ctx context.Context, v *live) {
 	ctx, cancel := l.aliasContext(ctx)
 	defer cancel()
 	err := serveGuarded(l.serveLog(), "reading the alias invitations", func() error { return r.run(ctx, due) })
-	failed := r.unread
+	failed, fix := r.unread, ""
 	if err != nil && !r.stopping() {
 		failed = err
+		if file, ok := errors.AsType[*aliasFileError](err); ok {
+			fix = file.fix
+		}
 		l.serveLog().Warn("the alias invitations could not be read", "error_class", errorClass(err), "cause", answerCause(err), "error", unclassified(err))
 	}
 	log, err := l.loadAliases()
@@ -106,7 +112,40 @@ func (l *Local) readAliases(ctx context.Context, v *live) {
 	case failed == nil && r.listed && !stopped:
 		v.aliasesFailing = nil
 	}
+	// A reading without failure that listed nothing says nothing new, unless an
+	// email that could not be read waits for its next try: that is the mail.
+	if failed != nil || r.listed || log.Stopped.MessageID != "" {
+		v.aliasesFileFix = fix
+	}
 }
+
+// aliasFileError is a failure to read or write aliases.sealed, as storeError
+// maps it. fix is what a person does about it, as the alert says it.
+type aliasFileError struct {
+	error
+	fix string
+}
+
+func (e *aliasFileError) Unwrap() error { return e.error }
+
+// aliasFileFail is err, a failure of aliases.sealed, mapped. Its fix is
+// storeError's, but for a damaged file, where it names what the logout
+// deletes. A missing or foreign key, the other failures storeError answers
+// with a logout, fails the pass before any reading.
+func (l *Local) aliasFileFail(err error) error {
+	mapped := storeError(err, l.keyFile())
+	fix := exitcode.HintOf(mapped)
+	switch {
+	case errors.Is(err, seal.ErrCorrupt):
+		fix = aliasDamagedFix
+	case errors.Is(err, context.DeadlineExceeded): // its lock
+		fix = "look for a stuck pcb process: it holds the lock of aliases.sealed"
+	}
+	return &aliasFileError{mapped, fix}
+}
+
+const aliasDamagedFix = "the file aliases.sealed is damaged: restore it from a backup, or run pcb logout, pcb login, then pcb account aliases on " +
+	"(the logout also turns the answers switch off and deletes the unfinished answers, the activity and what pcb kept of these events)"
 
 // aliasContext is ctx, ended once the reading's budget is spent. It has no
 // deadline, as preSendContext.
@@ -573,7 +612,7 @@ func retried(log store.AliasLog, uid string) bool {
 func (l *Local) loadAliases() (store.AliasLog, error) {
 	log, err := l.aliases.Load()
 	if err != nil {
-		return log, storeError(err, l.keyFile())
+		return log, l.aliasFileFail(err)
 	}
 	return log, nil
 }
@@ -582,7 +621,7 @@ func (l *Local) loadAliases() (store.AliasLog, error) {
 // answers': even when ctx is cancelled, and only during Serve.
 func (l *Local) updateAliases(ctx context.Context, fn func(*store.AliasLog)) error {
 	if err := l.fault("aliases"); err != nil {
-		return storeError(err, l.keyFile())
+		return l.aliasFileFail(err)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
 	defer cancel()
@@ -594,7 +633,7 @@ func (l *Local) updateAliases(ctx context.Context, fn func(*store.AliasLog)) err
 			return nil
 		})
 		if err != nil {
-			return storeError(err, l.keyFile())
+			return l.aliasFileFail(err)
 		}
 		l.aliasMu.Lock()
 		l.aliasCopy, l.aliasFailed = records, time.Time{}
