@@ -501,14 +501,14 @@ func (l *Local) occurrences(ctx context.Context, req OccurrencesRequest, keep ke
 		}
 		rendered[cal] = objs
 	}
-	own := l.ownAddresses()
+	account := l.ownAddresses() // once: it reads state.json
 	var items []AgendaOccurrence
 	for _, cal := range order {
 		for _, obj := range rendered[cal] {
 			if obj.Missing {
 				continue
 			}
-			got, last, err := expandObject(cal, types[cal], obj, q, own)
+			got, last, err := expandObject(cal, types[cal], obj, q, l.ownWith(account, obj.UID))
 			if err != nil {
 				page.Skipped++
 				page.skipped = append(page.skipped, cal+"\x00"+obj.UID)
@@ -627,19 +627,29 @@ func (l *Local) candidates(ctx context.Context, calendars []string, q agendaQuer
 }
 
 // Addresses is the account's enabled addresses, by Order (the primary
-// first), from the unlocked keys. It loads the account's keys when they are
-// not loaded yet, as a calendar read does (ensureAccountKeys), even while no
-// calendar has synced.
+// first), from the unlocked keys, then the aliases of the events pcb added for
+// them while the aliases switch is on (the records that are not deleted). It
+// loads the account's keys when they are not loaded yet, as a calendar read
+// does (ensureAccountKeys), even while no calendar has synced.
 func (l *Local) Addresses(ctx context.Context) ([]string, error) {
 	if _, err := l.ensureAccountKeys(ctx, false); err != nil {
 		return nil, err
 	}
 	l.r.kmu.RLock()
-	defer l.r.kmu.RUnlock()
 	if l.r.ks == nil {
+		l.r.kmu.RUnlock()
 		return nil, errKeysDropped()
 	}
-	return enabledAddresses(l.r.ks.u.Addresses), nil
+	out := enabledAddresses(l.r.ks.u.Addresses)
+	l.r.kmu.RUnlock()
+	// The aliases of the events pcb added for them, so that a client
+	// recognises the person among the guests (design §6).
+	for _, alias := range l.aliasAddresses() {
+		if !slices.ContainsFunc(out, func(a string) bool { return strings.EqualFold(a, alias) }) {
+			out = append(out, alias)
+		}
+	}
+	return out, nil
 }
 
 // enabledAddresses is the emails of the enabled addresses of addrs, by Order.
@@ -899,7 +909,7 @@ func (l *Local) Event(ctx context.Context, ref EventRef) (EventDetail, error) {
 	if err != nil {
 		return EventDetail{}, unreadable(err)
 	}
-	own := l.ownAddresses()
+	own := l.ownFor(ref.UID)
 	d := EventDetail{Ref: ref, ETag: obj.ETag, ReadOnly: true, Data: data, Own: own,
 		ExternalOrganizer: data.Organizer != nil && !own(data.Organizer.Email),
 		Invitation:        invitationOf(data, data, own)}
