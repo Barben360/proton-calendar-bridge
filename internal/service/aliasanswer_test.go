@@ -878,7 +878,7 @@ func TestAliasDirectAnswerResumed(t *testing.T) {
 	t.Run("stopped before the email", func(t *testing.T) {
 		t.Parallel()
 		a := adopted(t, nil, meAttendee("NEEDS-ACTION"))
-		a.guest.line = func(partstat string) string { return "PARTSTAT=" + partstat + ":mailto:" + answerMe }
+		a.line = func(partstat string) string { return "PARTSTAT=" + partstat + ":mailto:" + answerMe }
 		a.killedAt(t, false, isUpload)
 		a.restart(t)
 		if d := a.idle(t); d != 0 {
