@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,8 +11,10 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
-// Emails applied late: a failed write goes to the retries and the next
-// emails go on, so an email can meet a calendar that newer ones changed.
+// Emails applied twice or late. A write that fails, or whose confirmation
+// is lost, is planned again before the event's next emails (the caller holds
+// them back), unless it is refused for good; and emails may arrive out of
+// order by themselves.
 
 // fail plans the file name and loses the write: the record stays as it is
 // saved before one.
@@ -23,6 +24,18 @@ func (a *aliasCal) fail(name string, edits ...swap) {
 	if len(p.Write.Ops) == 0 {
 		a.t.Fatalf("precondition: %s writes nothing, so nothing can fail", name)
 	}
+	a.rec = &p.Before
+}
+
+// unconfirmed applies the file name, but pcb never knows: the record stays
+// as it is saved before the write.
+func (a *aliasCal) unconfirmed(name string, edits ...swap) {
+	a.t.Helper()
+	p := a.plan(forwarded(a.t, name, edits...), false)
+	if len(p.Write.Ops) == 0 {
+		a.t.Fatalf("precondition: %s writes nothing, so nothing can be lost", name)
+	}
+	a.apply(p)
 	a.rec = &p.Before
 }
 
@@ -80,42 +93,40 @@ var longer = swap{"DTSTART;TZID=Europe/Paris:20261221T100000", "DTSTART;TZID=Eur
 
 const exdate24 = "RRULE:FREQ=DAILY;COUNT=4\nEXDATE;TZID=Europe/Paris:20261224T090000"
 
-// An event's first write fails and something else of the event is written
-// before the retry: the retry still adds what was never there.
+// An event's first email is refused for good: what comes next of the event
+// is not read as following the person's deletion.
 func TestAliasFirstWriteFails(t *testing.T) {
 	t.Run("the series, then its date", func(t *testing.T) {
 		a := newAliasCal(t)
 		a.fail("series-renamed")
-		wantKind(t, a.send("series-renamed-moved-date"), store.ActivityAliasAdded)
 		if a.rec.Series == nil || !a.rec.Series.Pending {
 			t.Errorf("the series is recorded as %+v, want pending", a.rec.Series)
 		}
-		wantKind(t, a.send("series-renamed"), store.ActivityAliasUpdated) // the event was shown as added with its date
+		wantKind(t, a.send("series-renamed-moved-date"), store.ActivityAliasAdded)
+		// The date shows; a newer email of the series adds it.
+		wantKind(t, a.send("series-renamed", swap{"DTSTAMP:20261216T130953Z", "DTSTAMP:20261216T140000Z"}), store.ActivityAliasUpdated)
 		wantRows(t, a,
 			`series: CONFIRMED "series 1 renamed" at 21T08:00, SEQUENCE 0, alias 3 of 2`,
 			`22T08:00: CONFIRMED "series 1 renamed" at 22T13:00, SEQUENCE 1, alias 3 of 2`)
 		wantDates(t, a, first22)
-		if a.rec.Series.Pending || a.rec.Series.ICS != nil {
+		if a.rec.Series.Pending {
 			t.Error("the series is still recorded as not written")
 		}
-		// The organizer's next changes are still followed.
-		wantKind(t, a.send("series-moved-3-series-seq1"), store.ActivityAliasUpdated)
-		wantRows(t, a, `series: CONFIRMED "series 1 renamed" at 21T09:00, SEQUENCE 1, alias 0 of 2`)
 	})
 	t.Run("a date, then another", func(t *testing.T) {
 		a := newAliasCal(t)
 		a.fail("series2-date-moved")
 		a.send("series2-date-moved", onThe23rd...)
-		a.send("series2-date-moved")
+		a.send("series2-date-moved", swap{"SEQUENCE:1", "SEQUENCE:2"})
 		wantRows(t, a,
-			`22T10:00: CONFIRMED "onedate 1" at 22T14:00, SEQUENCE 1, alias 0 of 2`,
+			`22T10:00: CONFIRMED "onedate 1" at 22T14:00, SEQUENCE 2, alias 0 of 2`,
 			`23T10:00: CONFIRMED "onedate 1" at 23T14:00, SEQUENCE 1, alias 0 of 2`)
 		wantDates(t, a, one22, one22+86400)
 	})
 	t.Run("the series, then its whole cancellation and a late date", func(t *testing.T) {
 		a := newAliasCal(t)
 		a.fail("series2-request")
-		for _, name := range []string{"series2-cancelled", "series2-date-moved", "series2-request"} {
+		for _, name := range []string{"series2-cancelled", "series2-date-moved"} {
 			wantSilent(t, a.send(name))
 		}
 		wantRows(t, a)
@@ -125,24 +136,6 @@ func TestAliasFirstWriteFails(t *testing.T) {
 		// Invited again, it is added.
 		wantKind(t, a.send("series2-request", swap{"SEQUENCE:0", "SEQUENCE:3"}), store.ActivityAliasAdded)
 		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T10:00, SEQUENCE 3, alias 0 of 2`)
-	})
-	// Invited to a date first, so the record is not new when the series'
-	// write fails.
-	t.Run("the series of a known date, then its whole cancellation", func(t *testing.T) {
-		a := newAliasCal(t)
-		a.send("series2-date-moved")
-		a.fail("series2-request", swap{"DTSTAMP:20261216T131319Z", "DTSTAMP:20261216T131600Z"})
-		a.send("series2-cancelled")
-		wantSilent(t, a.send("series2-request", swap{"DTSTAMP:20261216T131319Z", "DTSTAMP:20261216T131600Z"}))
-		wantRows(t, a, `22T10:00: CANCELLED "onedate 1" at 22T14:00, SEQUENCE 2, alias 0 of 2`)
-	})
-	t.Run("the series of a known date, then its move", func(t *testing.T) {
-		a := newAliasCal(t)
-		a.send("series2-date-moved")
-		a.fail("series2-request", swap{"DTSTAMP:20261216T131319Z", "DTSTAMP:20261216T131600Z"})
-		a.send("series2-moved-2-series")
-		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T11:00, SEQUENCE 1, alias 0 of 2`)
-		wantDates(t, a)
 	})
 	// A date seen in the calendar and gone since was deleted; one never
 	// written was not.
@@ -161,27 +154,26 @@ func TestAliasFirstWriteFails(t *testing.T) {
 	})
 }
 
-// What is cancelled before it was ever written shows once its series is
-// there, and not without.
-func TestAliasCancelledBeforeItsWrite(t *testing.T) {
-	again := []swap{{"SEQUENCE:1", "SEQUENCE:3"}, {"DTSTAMP:20261216T131812Z", "DTSTAMP:20261216T133000Z"}}
-	t.Run("a date, then its series", func(t *testing.T) {
+// A cancellation that arrives before the series itself: the date shows
+// cancelled once its series is there, a series cancelled whole never comes.
+func TestAliasCancelledBeforeItsSeries(t *testing.T) {
+	t.Run("a date", func(t *testing.T) {
 		a := newAliasCal(t)
-		a.fail("series2-date-moved")
-		wantSilent(t, a.send("series2-date-cancelled"))
+		a.send("series2-date-moved")
+		wantSilent(t, a.send("series2-moved-1-cancel-date", onThe23rd[0]))
 		a.send("series2-request")
 		wantRows(t, a,
 			`series: CONFIRMED "onedate 1" at 21T10:00, SEQUENCE 0, alias 0 of 2`,
-			`22T10:00: CANCELLED "onedate 1" at 22T14:00, SEQUENCE 2, alias 0 of 2`)
-		wantDates(t, a, one22)
+			`22T10:00: CONFIRMED "onedate 1" at 22T14:00, SEQUENCE 1, alias 0 of 2`,
+			`23T10:00: CANCELLED "onedate 1" at 23T10:00, SEQUENCE 2, alias 0 of 2`)
+		wantDates(t, a, one22, one22+86400)
 	})
-	t.Run("a series, invited again at another time", func(t *testing.T) {
+	t.Run("the series", func(t *testing.T) {
 		a := newAliasCal(t)
-		a.fail("series2-request")
 		a.send("series2-date-moved")
 		a.send("series2-cancelled")
-		a.send("series2-moved-2-series", again...)
-		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T11:00, SEQUENCE 3, alias 0 of 2`)
+		wantSilent(t, a.send("series2-request"))
+		wantRows(t, a, `22T10:00: CANCELLED "onedate 1" at 22T14:00, SEQUENCE 2, alias 0 of 2`)
 	})
 	t.Run("not a date the person deleted", func(t *testing.T) {
 		a := newAliasCal(t)
@@ -223,34 +215,108 @@ func TestAliasRowTheRecordLacks(t *testing.T) {
 	}
 }
 
-// A write that did succeed though pcb never knew: once its row was seen,
-// the person may delete it.
-func TestAliasPendingRowSeenThenDeleted(t *testing.T) {
-	t.Run("a date alone", func(t *testing.T) {
+// A move that was written though pcb never knew is still a move when its
+// email is planned again over it.
+func TestAliasMoveUnconfirmed(t *testing.T) {
+	t.Run("its dates stay dropped", func(t *testing.T) {
 		a := newAliasCal(t)
-		p := a.plan(forwarded(t, "series2-date-moved"), false)
-		a.apply(p)
-		a.rec = &p.Before
-		a.send("series2-date-moved", onThe23rd...)
-		a.drop(one22)
-		wantSilent(t, a.send("series2-date-moved", swap{"SEQUENCE:1", "SEQUENCE:2"}))
-		if !slices.Equal(a.rec.DeletedDates, []int64{one22}) {
-			t.Errorf("DeletedDates %v, want the date", a.rec.DeletedDates)
-		}
+		a.send("series2-request")
+		a.send("series2-date-moved")
+		a.unconfirmed("series2-moved-2-series")
+		wantKind(t, a.send("series2-moved-2-series"), store.ActivityAliasUpdated)
+		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T11:00, SEQUENCE 1, alias 0 of 2`)
+		wantDates(t, a)
 	})
-	a := newAliasCal(t)
-	p := a.plan(forwarded(t, "series-renamed"), false)
+	t.Run("a date's older email stays stale", func(t *testing.T) {
+		a := newAliasCal(t)
+		a.send("series-renamed")
+		a.unconfirmed("series-moved-3-series-seq1", longer)
+		a.send("series-moved-3-series-seq1", longer)
+		if !a.rec.ChangedAt.Equal(clock(13, 11, 50)) {
+			t.Errorf("ChangedAt %v, want the move's DTSTAMP", a.rec.ChangedAt)
+		}
+		wantSilent(t, a.send("series-moved-1-cancel-date-seq2"))
+		wantRows(t, a, `series: CONFIRMED "series 1 renamed" at 21T08:00, SEQUENCE 1, alias 0 of 2`)
+	})
+	t.Run("after a whole cancellation", func(t *testing.T) {
+		again := []swap{{"SEQUENCE:1", "SEQUENCE:3"}, {"DTSTAMP:20261216T131812Z", "DTSTAMP:20261216T133000Z"}}
+		a := newAliasCal(t)
+		a.send("series2-request")
+		a.send("series2-date-moved")
+		a.send("series2-cancelled")
+		a.unconfirmed("series2-moved-2-series", again...)
+		a.send("series2-moved-2-series", again...)
+		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T11:00, SEQUENCE 3, alias 0 of 2`)
+		wantDates(t, a)
+	})
+	// The series' own first write, never confirmed as its retry was refused
+	// for good: its row tells where it was.
+	t.Run("of a series known by its row alone", func(t *testing.T) {
+		a := newAliasCal(t)
+		a.unconfirmed("series2-request")
+		a.send("series2-date-moved")
+		a.send("series2-moved-2-series")
+		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T11:00, SEQUENCE 1, alias 0 of 2`)
+		wantDates(t, a)
+	})
+	// Between the write and the retry the person answered: that stays.
+	t.Run("an answer given meanwhile", func(t *testing.T) {
+		a := newAliasCal(t)
+		a.send("series-renamed")
+		a.unconfirmed("series-moved-3-series-seq1")
+		a.answer(series, events.StatusDeclined, clock(14, 0, 0))
+		a.send("series-moved-3-series-seq1")
+		wantRows(t, a, `series: CONFIRMED "series 1 renamed" at 21T09:00, SEQUENCE 1, alias 2 of 2`)
+	})
+	// Invited to a date first, then to the series, which leaves it out.
+	t.Run("the first email of the series, with EXDATE", func(t *testing.T) {
+		at22 := []swap{{"RRULE:FREQ=DAILY;COUNT=4", "RRULE:FREQ=DAILY;COUNT=4\nEXDATE;TZID=Europe/Paris:20261222T110000"}, {"DTSTAMP:20261216T131319Z", "DTSTAMP:20261216T131600Z"}}
+		a := newAliasCal(t)
+		a.send("series2-date-moved")
+		a.unconfirmed("series2-request", at22...)
+		a.send("series2-request", at22...)
+		wantRows(t, a, `series: CONFIRMED "onedate 1" at 21T10:00, SEQUENCE 0, alias 0 of 2`)
+		wantDates(t, a)
+	})
+}
+
+// The record holds of a series what tells its next move, and no more.
+func TestAliasRecordKeepsTheSeriesTimes(t *testing.T) {
+	a := renamedSeries(t)
+	ics := string(a.rec.Series.ICS)
+	if !strings.Contains(ics, "DTSTART;TZID=Europe/Paris:20261221T090000") || !strings.Contains(ics, "RRULE:FREQ=DAILY;COUNT=4") {
+		t.Errorf("the series' times are not recorded: %q", ics)
+	}
+	for _, s := range []string{"SUMMARY", "ATTENDEE", "ORGANIZER"} {
+		if strings.Contains(ics, s) {
+			t.Errorf("the series' %s is recorded", s)
+		}
+	}
+}
+
+// The restore may fail or go unconfirmed too.
+func TestAliasRestoreBefore(t *testing.T) {
+	restore := func(a *aliasCal) aliasPlan {
+		t.Helper()
+		p, err := planAliasRestore(a.group(a.uid), *a.rec, a.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a := renamedSeries(t)
+	want, wantRec := a.lines(), recordText(t, a.rec)
+	a.drop(first22)
+	p := restore(a)
+	if len(p.Write.Ops) != 1 || recordText(t, &p.Before) != wantRec {
+		t.Fatalf("ops %s; the record before them is\n%s\nwant the one known\n%s", describe(p.Write), recordText(t, &p.Before), wantRec)
+	}
 	a.apply(p)
 	a.rec = &p.Before
-	a.send("series-renamed-moved-date")
-	if a.rec.Series.Pending {
-		t.Error("the series is still pending though its row is there")
+	if again := restore(a); len(again.Write.Ops) != 0 {
+		t.Errorf("after a lost confirmation it writes again: %s", describe(again.Write))
 	}
-	a.drop(series)
-	wantSilent(t, a.send("series-moved-3-series-seq1"))
-	if !a.rec.Deleted {
-		t.Error("the person's deletion is not recorded")
-	}
+	wantRows(t, a, want...)
 }
 
 // A date's email older than the series' last move or whole cancellation
@@ -561,80 +627,167 @@ func TestAliasAdoptThenOldEmails(t *testing.T) {
 	wantKind(t, b.send("series-moved-1-cancel-date-seq2"), store.ActivityAliasCancelled)
 }
 
-// The organizer's emails of three real events, in the order they were sent.
-var aliasHistories = map[string][]string{
-	"renamed and moved": {
-		"series-renamed", "series-renamed-moved-date", "series-renamed-cancelled-date-no-alias",
-		"series-moved-1-cancel-date-seq2", "series-moved-2-cancel-date", "series-moved-3-series-seq1",
-	},
-	"one date, moved, cancelled": {
-		"series2-request", "series2-date-moved", "series2-date-cancelled", "series2-moved-1-cancel-date",
-		"series2-moved-2-series", "series2-date-moved-again", "series2-cancelled",
-	},
-	"a single event": {"event-renamed", "event-moved", "event-cancelled"},
+// step is one email of a history.
+type step struct {
+	name  string
+	edits []swap
 }
 
-// Whichever email's write fails, and whenever it is tried again, the
-// calendar ends as if none had failed.
-func TestAliasOneFailedWriteInEveryOrder(t *testing.T) {
-	// Where it cannot: the move comes after the whole cancellation, which is
-	// newer. A cancellation keeps the content it finds, so the event stays
-	// cancelled at its times before the move. Nothing of it takes place, in
-	// either order.
-	differ := map[string][]string{
-		"one date, moved, cancelled/series2-moved-2-series after series2-cancelled": {
-			`series: CANCELLED "onedate 1" at 21T10:00, SEQUENCE 2, alias 0 of 2`,
-			`22T10:00: CANCELLED "onedate 1" at 22T14:00, SEQUENCE 2, alias 0 of 2`,
-			`23T11:00: CANCELLED "onedate 1" at 23T14:00, SEQUENCE 2, alias 0 of 2`,
-		},
-		"a single event/event-moved after event-cancelled": {
-			`series: CANCELLED "answer 1 renamed" at 21T15:00, SEQUENCE 2, alias 3 of 2`,
-		},
+func steps(names ...string) []step {
+	var out []step
+	for _, n := range names {
+		out = append(out, step{name: n})
 	}
-	met := 0
-	for name, files := range aliasHistories {
-		// Every prefix: a calendar is right at every moment, not only last.
-		for n := 2; n <= len(files); n++ {
-			inOrder := newAliasCal(t)
-			for _, f := range files[:n] {
-				inOrder.send(f)
+	return out
+}
+
+// An adopted series is known by its row: an EXDATE it already had is not new.
+func TestAliasAdoptKnowsTheExdates(t *testing.T) {
+	at22 := swap{"RRULE:FREQ=DAILY;COUNT=4", "RRULE:FREQ=DAILY;COUNT=4\nEXDATE;TZID=Europe/Paris:20261222T090000"}
+	later := swap{"DTSTAMP:20261216T130953Z", "DTSTAMP:20261216T140000Z"}
+	for _, first := range [][]step{
+		nil, // the newer email is the one that adopts
+		{{"series-renamed", []swap{at22}}},
+	} {
+		a := newAliasCal(t)
+		a.send("series-renamed", at22)
+		a.send("series-renamed-moved-date")
+		a.rec = nil
+		for _, s := range append(first, step{"series-renamed", []swap{at22, later}}) {
+			a.apply(a.plan(forwarded(t, s.name, s.edits...), true))
+		}
+		wantRows(t, a,
+			`series: CONFIRMED "series 1 renamed" at 21T08:00, SEQUENCE 0, alias 3 of 2`,
+			`22T08:00: CONFIRMED "series 1 renamed" at 22T13:00, SEQUENCE 1, alias 3 of 2`)
+	}
+}
+
+// The organizer's emails of three real events, in the order they were sent,
+// and of two series made from them.
+var aliasHistories = map[string][]step{
+	"renamed and moved": steps(
+		"series-renamed", "series-renamed-moved-date", "series-renamed-cancelled-date-no-alias",
+		"series-moved-1-cancel-date-seq2", "series-moved-2-cancel-date", "series-moved-3-series-seq1",
+	),
+	"one date, moved, cancelled": steps(
+		"series2-request", "series2-date-moved", "series2-date-cancelled", "series2-moved-1-cancel-date",
+		"series2-moved-2-series", "series2-date-moved-again", "series2-cancelled",
+	),
+	"a single event": steps("event-renamed", "event-moved", "event-cancelled"),
+	"moved twice": append(steps("series2-request", "series2-date-moved", "series2-moved-2-series", "series2-date-moved-again"),
+		step{"series2-moved-2-series", []swap{{"20261221T12", "20261221T14"}, {"SEQUENCE:1", "SEQUENCE:3"}, {"DTSTAMP:20261216T131812Z", "DTSTAMP:20261216T132100Z"}}},
+		step{"series2-date-moved-again", []swap{
+			{"RECURRENCE-ID;TZID=Europe/Paris:20261223T120000", "RECURRENCE-ID;TZID=Europe/Paris:20261223T140000"},
+			{"SEQUENCE:2", "SEQUENCE:4"}, {"DTSTAMP:20261216T131949Z", "DTSTAMP:20261216T132200Z"},
+		}}),
+	"renamed after a move": append(steps("series-renamed", "series-renamed-moved-date", "series-moved-3-series-seq1"),
+		step{"series-renamed-moved-date", []swap{
+			{"RECURRENCE-ID;TZID=Europe/Paris:20261222T090000", "RECURRENCE-ID;TZID=Europe/Paris:20261222T100000"},
+			{"SEQUENCE:1", "SEQUENCE:2"}, {"DTSTAMP:20261216T131009Z", "DTSTAMP:20261216T131300Z"}, {"20261222T14", "20261222T16"},
+		}},
+		step{"series-moved-3-series-seq1", []swap{{"SUMMARY:series 1 renamed", "SUMMARY:again"}, {"SEQUENCE:1", "SEQUENCE:2"}, {"DTSTAMP:20261216T131150Z", "DTSTAMP:20261216T131400Z"}}}),
+}
+
+// recordText is a record as text, the lines of each VEVENT sorted: their
+// order says nothing.
+func recordText(t *testing.T, rec *store.AliasEvent) string {
+	t.Helper()
+	e := cloneAliasEvent(*rec)
+	sorted := func(ics []byte) []byte {
+		l := strings.Split(string(ics), "\r\n")
+		slices.Sort(l)
+		return []byte(strings.Join(l, "\n"))
+	}
+	if e.Series != nil {
+		e.Series.ICS = sorted(e.Series.ICS)
+	}
+	var out strings.Builder
+	for _, rid := range sortedKeys(e.Dates) {
+		v := e.Dates[rid]
+		fmt.Fprintf(&out, "%d: seq %d stamp %v cancelled %v pending %v\n%s\n", rid, v.Sequence, v.Stamp, v.Cancelled, v.Pending, sorted(v.ICS))
+	}
+	if v := e.Series; v != nil {
+		fmt.Fprintf(&out, "series: seq %d stamp %v cancelled %v pending %v\n%s\n", v.Sequence, v.Stamp, v.Cancelled, v.Pending, v.ICS)
+	}
+	e.Series, e.Dates = nil, nil
+	fmt.Fprintf(&out, "%+v", e)
+	return out.String()
+}
+
+// Whichever email's write fails, or is written without pcb knowing, its
+// retry, which comes next, leaves the calendar and the record as if nothing
+// had happened, at that moment and after every later email.
+func TestAliasOneFailedWriteInEveryOrder(t *testing.T) {
+	for name, history := range aliasHistories {
+		for _, lost := range []struct {
+			name string
+			lose func(a *aliasCal, name string, edits ...swap)
+		}{{"never written", (*aliasCal).fail}, {"written, not confirmed", (*aliasCal).unconfirmed}} {
+			for i, s := range history {
+				t.Run(fmt.Sprintf("%s/%s/%d %s", name, lost.name, i+1, s.name), func(t *testing.T) {
+					want, a := newAliasCal(t), newAliasCal(t)
+					for k, s := range history {
+						f := forwarded(t, s.name, s.edits...)
+						writes := len(want.deliver(f).Write.Ops) > 0
+						if k == i {
+							if !writes {
+								t.Skip("it writes nothing, so nothing can be lost")
+							}
+							lost.lose(a, s.name, s.edits...)
+						}
+						a.deliver(f)
+						if k < i {
+							continue
+						}
+						wantRows(t, a, want.lines()...)
+						if got, want := recordText(t, a.rec), recordText(t, want.rec); got != want {
+							t.Errorf("after email %d the record is\n%s\nwant\n%s", k+1, got, want)
+						}
+					}
+				})
 			}
-			want := inOrder.lines()
+		}
+	}
+}
+
+// An email that arrives after some that were sent later: what takes place
+// is the same as in order. Only what is cancelled may look otherwise: a
+// cancellation keeps the content it finds. On the three real histories; in
+// the two made from them, an email of the series that overtakes its first
+// one, or a move, leaves a date of before the move, or drops one changed
+// since. That is a known limit, for mail that arrives so by itself.
+func TestAliasOneLateEmail(t *testing.T) {
+	live := func(a *aliasCal) []string {
+		return slices.DeleteFunc(a.lines(), func(l string) bool { return strings.Contains(l, ": CANCELLED ") })
+	}
+	for _, name := range []string{"renamed and moved", "one date, moved, cancelled", "a single event"} {
+		history := aliasHistories[name]
+		for n := 2; n <= len(history); n++ {
+			inOrder := newAliasCal(t)
+			for _, s := range history[:n] {
+				inOrder.send(s.name, s.edits...)
+			}
 			for i := range n - 1 {
 				for j := i + 1; j < n; j++ {
-					// The retry runs after files[j], then the emails go on.
-					order := fmt.Sprintf("%s/%s after %s", name, files[i], files[j])
-					t.Run(fmt.Sprintf("%s, %d emails", order, n), func(t *testing.T) {
+					t.Run(fmt.Sprintf("%s, %d emails/%d after %d", name, n, i+1, j+1), func(t *testing.T) {
 						a := newAliasCal(t)
-						for k, f := range files[:n] {
-							if k == i {
-								// One with nothing to write can still fail to be
-								// read: the record then stays as it was.
-								if p := a.plan(forwarded(t, f), false); len(p.Write.Ops) > 0 {
-									a.fail(f)
-								}
-								continue
+						for k, s := range history[:n] {
+							if k != i {
+								a.send(s.name, s.edits...)
 							}
-							a.send(f)
 							if k == j {
-								a.send(files[i])
+								a.send(history[i].name, history[i].edits...)
 							}
 						}
-						want := want
-						if other, ok := differ[order]; ok {
-							want = other
-							met++
+						if got, want := live(a), live(inOrder); !slices.Equal(got, want) {
+							t.Errorf("what takes place is\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
 						}
-						wantRows(t, a, want...)
-						if a.rec.Series.Pending && len(a.rows) > 0 || slices.ContainsFunc(slices.Collect(maps.Values(a.rec.Dates)), func(v store.AliasVersion) bool { return v.Pending }) {
-							t.Error("the record still waits for a write")
+						if a.rec.Deleted || len(a.rec.DeletedDates) != 0 {
+							t.Error("the person deleted nothing")
 						}
 					})
 				}
 			}
 		}
-	}
-	if met != len(differ) {
-		t.Errorf("%d of the %d orders that differ were met", met, len(differ))
 	}
 }

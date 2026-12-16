@@ -176,8 +176,8 @@ func attendeeToken(uid, email string) string {
 // the record once Write is confirmed, to be saved even without operations
 // (an adopted event, a deletion found out); its UID is empty when pcb keeps
 // no record of the event. Before, set when there are operations, is the
-// record to save before Write is sent and to keep should it fail: what was
-// known, and as Pending each version that Write is the first to bring.
+// record to save before Write is sent and to keep until it is confirmed:
+// the one known, or for a new event the planned one, all Pending.
 // Their CalendarID is the record's: the caller sets it on a new one. Kind
 // and Reason are the activity to show, Kind empty for none.
 type aliasPlan struct {
@@ -193,7 +193,7 @@ type aliasPlanner struct {
 	planner
 	ev     store.AliasEvent // the record, changed as the plan goes
 	master *row             // the series' row, or the single event's; nil: none
-	prev   ical.Component   // the master as last known: the row's, else the pending one's; zero: none
+	known  ical.Component   // the times of the series the record last confirmed (seriesTimes); zero: none
 	dates  map[int64]*row   // the changed dates' rows
 	series ical.Component   // the master as it will be; zero: none
 	floor  int              // the lowest SEQUENCE Proton takes for a date
@@ -208,10 +208,12 @@ type aliasPlanner struct {
 //
 // Applied is what is newer than the record: a higher SEQUENCE, or the same
 // with a later DTSTAMP, the series and each date compared with themselves
-// alone (newer). Emails may come late, a failed write being tried again
-// after the next ones: a date's is not applied when it was written before
-// the series last moved or was cancelled whole (stale), and the series'
-// spares the dates written after it. Only the event's organizer, or the
+// alone (newer). An email whose write failed, or was not confirmed, must be
+// planned again before the event's next ones: it is judged against the
+// record, not the rows, which may hold it already (moves). Emails may also
+// arrive out of order by themselves: a date's is not applied when it was
+// written before the series last moved or was cancelled whole (stale), and
+// the series' spares the dates written after it. Only the event's organizer, or the
 // sender whose email added it, changes it. A version still Pending whose
 // row exists is a write pcb did not see confirmed: the email is planned as
 // an update over it, nothing compared. With adopt, rows without a record
@@ -278,7 +280,6 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 		}
 		rids = append(rids, rid)
 	}
-	pl.seen()
 	if rec != nil || known { // kept whatever the email does
 		out.Event = cloneAliasEvent(pl.ev)
 	}
@@ -316,44 +317,32 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 		return out, nil
 	}
 	out.Write.Created, out.Kind = !known, kind
-	out.Before = pl.before(before)
+	out.Before = beforeWrite(before, out.Event)
 	return out, nil
 }
 
-// before is the record to save before the plan is written: have, the one
-// known (its UID empty: none), and the versions it lacks, as Pending.
-func (pl *aliasPlanner) before(have store.AliasEvent) store.AliasEvent {
-	planned := cloneAliasEvent(pl.ev)
-	out := cloneAliasEvent(have)
-	if out.UID == "" {
-		out = planned
-		out.Series, out.Dates = nil, nil
+// beforeWrite is the record to save before a write that leads to planned:
+// have, the one known, or when there is none (no UID) planned with every
+// version Pending.
+func beforeWrite(have, planned store.AliasEvent) store.AliasEvent {
+	if have.UID != "" {
+		return have
 	}
-	if out.Series == nil && planned.Series != nil {
-		v := *planned.Series
-		v.Pending = true
-		if pl.master == nil && pl.series.Name != "" {
-			v.ICS = recordedBytes(pl.series, nil)
-		}
-		out.Series = &v
+	planned = cloneAliasEvent(planned)
+	if planned.Series != nil {
+		planned.Series.Pending = true
 	}
 	for rid, v := range planned.Dates {
-		if _, ok := out.Dates[rid]; ok {
-			continue
-		}
-		if out.Dates == nil {
-			out.Dates = map[int64]store.AliasVersion{}
-		}
 		v.Pending = true
-		out.Dates[rid] = v
+		planned.Dates[rid] = v
 	}
-	return out
+	return planned
 }
 
 // planAliasRestore plans putting back the dates of rec no row holds, which
 // Proton deletes when the organizer renumbers the series: those of
-// rec.Dates with an ICS or cancelled, unless in DeletedDates or in the series' EXDATE.
-// Nothing without the series' row (the person deleted the event). Kind is
+// rec.Dates with an ICS or cancelled, unless in DeletedDates or in the
+// series' EXDATE. Nothing without the series' row (the person deleted the event). Kind is
 // empty: the organizer changed nothing.
 func planAliasRestore(current Group, rec store.AliasEvent, d Defaults) (aliasPlan, error) {
 	if err := checkAliasInputs(current, rec.UID, d); err != nil {
@@ -369,7 +358,11 @@ func planAliasRestore(current Group, rec store.AliasEvent, d Defaults) (aliasPla
 	if err := pl.restore(); err != nil {
 		return aliasPlan{}, err
 	}
-	return pl.plan(), nil
+	out := pl.plan()
+	if len(out.Write.Ops) > 0 {
+		out.Before = beforeWrite(cloneAliasEvent(rec), out.Event)
+	}
+	return out, nil
 }
 
 func checkAliasInputs(current Group, uid string, d Defaults) error {
@@ -402,10 +395,10 @@ func newAliasPlanner(current Group, ev store.AliasEvent, d Defaults) (*aliasPlan
 	if pl.master, pl.dates = splitRows(rows); pl.master != nil {
 		pl.series = pl.master.stored
 		pl.floor, _ = sequence(pl.series)
-		pl.prev = pl.series
-	} else if ev.Series != nil && ev.Series.Pending {
-		if in, ok := parseRecorded(ev.Series.ICS); ok && in.Master != nil {
-			pl.prev = in.Master.Comp
+	}
+	if v := ev.Series; v != nil && !v.Pending {
+		if in, ok := parseRecorded(v.ICS); ok && in.Master != nil {
+			pl.known = in.Master.Comp
 		}
 	}
 	return pl, nil
@@ -458,6 +451,7 @@ func (pl *aliasPlanner) adopt() bool {
 		if !ok {
 			return false
 		}
+		v.ICS, pl.known = seriesTimes(pl.master.stored), pl.master.stored
 		pl.ev.Series, pl.ev.Digest, pl.ev.ChangedAt = &v, ical.SharedSignedDigest(pl.master.stored), v.Stamp
 	}
 	for rid, r := range pl.dates {
@@ -500,19 +494,6 @@ func (pl *aliasPlanner) deleted() bool {
 	return pl.ev.Deleted
 }
 
-// seen records that the versions with a row are no longer Pending.
-func (pl *aliasPlanner) seen() {
-	if v := pl.ev.Series; v != nil && pl.master != nil {
-		v.Pending, v.ICS = false, nil
-	}
-	for rid := range pl.dates {
-		if v, ok := pl.ev.Dates[rid]; ok {
-			v.Pending = false
-			pl.ev.Dates[rid] = v
-		}
-	}
-}
-
 // newer reports whether we is to be applied over have, the version the
 // record holds of the same occurrence (nil: none), whose row is r (nil:
 // none). Over a Pending one, anything is when it has its row; without, the
@@ -534,12 +515,42 @@ func (pl *aliasPlanner) newer(have *store.AliasVersion, we ical.WriteEvent, r *r
 
 // stale reports whether an email of the date rid, written at stamp, is
 // older than a change of the series that settled that date: a move or a
-// whole cancellation, or an email whose EXDATE names it.
+// whole cancellation, or an email whose EXDATE names it. The DTSTAMPs are
+// the only order between a date's emails and its series': of an organizer
+// whose DTSTAMP does not grow from one email to the next, a late email may
+// be applied, or a new one ignored. That limit is accepted.
 func (pl *aliasPlanner) stale(rid int64, stamp time.Time) bool {
 	if stamp.Before(pl.ev.ChangedAt) {
 		return true
 	}
-	return pl.ev.Series != nil && stamp.Before(pl.ev.Series.Stamp) && ical.Excludes(pl.prev, rid)
+	return pl.ev.Series != nil && stamp.Before(pl.ev.Series.Stamp) && ical.Excludes(pl.known, rid)
+}
+
+// moves reports whether c, the series sent, moves it: from where the record
+// last confirmed it, not from its row, which may hold c already by a write
+// pcb did not see confirmed. The row counts only when the record confirms
+// no series.
+func (pl *aliasPlanner) moves(c ical.Component) bool {
+	switch {
+	case pl.known.Name != "":
+		return moved(pl.known, c)
+	case pl.master != nil:
+		return moved(pl.master.stored, c)
+	}
+	return false
+}
+
+// seriesTimes is what the record keeps of the series c to tell its next
+// move: its times, rule and EXDATEs, and nothing of its content or guests.
+func seriesTimes(c ical.Component) []byte {
+	out := ical.Component{Name: c.Name}
+	for _, p := range c.Props() {
+		switch strings.ToUpper(p.Name) {
+		case "UID", "DTSTAMP", "DTSTART", "DTEND", "DURATION", "RRULE", "EXDATE":
+			out.Items = append(out.Items, ical.Item{Prop: p})
+		}
+	}
+	return out.Bytes()
 }
 
 // moved reports whether b happens at other times than a: another DTSTART,
@@ -594,7 +605,8 @@ func (pl *aliasPlanner) request(m aliasMail, whole bool, rids []int64) error {
 			return err
 		}
 		v := versionOf(c, false)
-		status, err := pl.aliasStatus(pl.master, c, v.Stamp)
+		moves := pl.moves(c)
+		status, err := pl.aliasStatus(pl.master, c, v.Stamp, moves)
 		if err != nil {
 			return err
 		}
@@ -602,10 +614,13 @@ func (pl *aliasPlanner) request(m aliasMail, whole bool, rids []int64) error {
 		if err != nil {
 			return err
 		}
-		pl.answer = &status
+		pl.answer, v.ICS = &status, seriesTimes(c)
 		pl.head, pl.series, pl.ev.Series, pl.ev.Digest = &op, c, &v, ical.SharedSignedDigest(c)
 		pl.floor, _ = sequence(c)
-		pl.dropDates(m.In.Exceptions, v.Stamp)
+		if moves {
+			pl.ev.ChangedAt = v.Stamp
+		}
+		pl.dropDates(m.In.Exceptions, v.Stamp, moves)
 		if err := pl.keepDates(rids); err != nil {
 			return err
 		}
@@ -634,18 +649,14 @@ func versionOf(c ical.Component, cancelled bool) store.AliasVersion {
 }
 
 // dropDates deletes the changed dates that the series' email, written at
-// stamp, leaves out: all of them when the series moved, else those an
+// stamp, leaves out: all of them when it moves the series, else those an
 // EXDATE newly names. The dates the email names stay, and those written
 // after it, which comes late. Nothing is kept of a dropped one: an older
 // email is stale, and its next change is numbered from the series'.
-func (pl *aliasPlanner) dropDates(named map[int64]ical.WriteEvent, stamp time.Time) {
-	all := pl.prev.Name != "" && moved(pl.prev, pl.series)
-	if all {
-		pl.ev.ChangedAt = stamp
-	}
+func (pl *aliasPlanner) dropDates(named map[int64]ical.WriteEvent, stamp time.Time, moves bool) {
 	gone := func(rid int64, written time.Time) bool {
 		_, ok := named[rid]
-		return !ok && !written.After(stamp) && (all || ical.Excludes(pl.series, rid) && !ical.Excludes(pl.prev, rid))
+		return !ok && !written.After(stamp) && (moves || ical.Excludes(pl.series, rid) && !ical.Excludes(pl.known, rid))
 	}
 	for _, rid := range sortedKeys(pl.dates) {
 		v, ok := pl.ev.Dates[rid]
@@ -799,14 +810,14 @@ func (pl *aliasPlanner) put(r *row, c ical.Component, status int) (events.Op, ic
 // aliasStatus is the alias's status on row r (nil: a new row) once c,
 // written at stamp, is. An email written before the person's last answer
 // never changes it. Else the file's counts, but for a NEEDS-ACTION that
-// leaves the times as they were (moved).
-func (pl *aliasPlanner) aliasStatus(r *row, c ical.Component, stamp time.Time) (int, error) {
+// leaves the times as they were (changed is false).
+func (pl *aliasPlanner) aliasStatus(r *row, c ical.Component, stamp time.Time, changed bool) (int, error) {
 	line, _ := attendeeLine(c, pl.ev.Alias)
 	file, before := statusOf(partstatOf(line)), stamp.Before(pl.ev.AnsweredAt)
 	switch {
 	case r == nil && before:
 		return events.StatusNeedsAction, nil
-	case r == nil, !before && (file != events.StatusNeedsAction || moved(r.stored, c)):
+	case r == nil, !before && (file != events.StatusNeedsAction || changed):
 		return file, nil
 	}
 	return pl.served(r)
@@ -826,21 +837,20 @@ func (pl *aliasPlanner) served(r *row) (int, error) {
 // reset; but one at the times the series has there asks nothing new, and
 // starts from the status the date had, else from the series'.
 func (pl *aliasPlanner) dateStatus(rid int64, c ical.Component, stamp time.Time) (int, error) {
-	status, err := pl.aliasStatus(pl.dates[rid], c, stamp)
-	if err != nil || pl.dates[rid] != nil || status != events.StatusNeedsAction || pl.series.Name == "" {
+	r := pl.dates[rid]
+	status, err := pl.aliasStatus(r, c, stamp, r != nil && moved(r.stored, c))
+	if err != nil || r != nil || status != events.StatusNeedsAction || pl.series.Name == "" {
 		return status, err
 	}
 	if occ, ok := ical.OccurrenceAt(pl.series, rid); !ok || moved(occ, c) {
 		return status, nil
 	}
-	if v := pl.ev.Dates[rid]; !v.Pending {
-		if we, ok := recordedDate(v, rid); ok {
-			if stamp.Before(pl.ev.AnsweredAt) {
-				return status, nil // that answer reset it
-			}
-			line, _ := attendeeLine(we.Comp, pl.ev.Alias)
-			return statusOf(partstatOf(line)), nil
+	if we, ok := recordedDate(pl.ev.Dates[rid], rid); ok {
+		if stamp.Before(pl.ev.AnsweredAt) {
+			return status, nil // that answer reset it
 		}
+		line, _ := attendeeLine(we.Comp, pl.ev.Alias)
+		return statusOf(partstatOf(line)), nil
 	}
 	if pl.answer != nil {
 		return *pl.answer, nil
@@ -997,13 +1007,9 @@ func (pl *aliasPlanner) cancel(m aliasMail, whole bool, rids []int64) error {
 			if err != nil {
 				return err
 			}
-			pl.head, pl.series, pl.floor = op, c, floor
+			pl.head, pl.series, pl.floor, v.ICS = op, c, floor, seriesTimes(c)
 		} else {
-			// Never added, and not to be by an older request.
-			v.Pending = true
-			if pl.ev.Series != nil {
-				v.ICS = pl.ev.Series.ICS
-			}
+			v.Pending = true // never added, and not to be by an older request
 		}
 		pl.ev.Series = &v
 		for rid, date := range pl.ev.Dates {
@@ -1048,9 +1054,8 @@ func (pl *aliasPlanner) cancel(m aliasMail, whole bool, rids []int64) error {
 // series' row, there is nothing to show: the version alone is recorded,
 // against an older email and for the series to come.
 func (pl *aliasPlanner) cancelMissing(rid int64, v store.AliasVersion) error {
-	have := pl.ev.Dates[rid]
 	if pl.series.Name != "" {
-		c, ok, err := pl.missing(rid, have)
+		c, ok, err := pl.missing(rid)
 		if err != nil {
 			return err
 		}
@@ -1064,15 +1069,14 @@ func (pl *aliasPlanner) cancelMissing(rid int64, v store.AliasVersion) error {
 	if pl.ev.Dates == nil {
 		pl.ev.Dates = map[int64]store.AliasVersion{}
 	}
-	v.Pending, v.ICS = true, have.ICS
+	v.Pending = true
 	pl.ev.Dates[rid] = v
 	return nil
 }
 
-// missing is the content of the date rid, which no row holds (have is its
-// version, if any).
-func (pl *aliasPlanner) missing(rid int64, have store.AliasVersion) (ical.Component, bool, error) {
-	if we, ok := recordedDate(have, rid); ok {
+// missing is the content of the date rid, which no row holds.
+func (pl *aliasPlanner) missing(rid int64) (ical.Component, bool, error) {
+	if we, ok := recordedDate(pl.ev.Dates[rid], rid); ok {
 		return we.Comp, true, nil
 	}
 	c, ok := ical.OccurrenceAt(pl.series, rid)

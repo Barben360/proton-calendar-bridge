@@ -68,9 +68,9 @@ type AliasVersion struct {
 	// Pending: not yet seen in Proton. Its write may have failed, so a
 	// missing row is not one the person deleted.
 	Pending bool
-	// ICS is the VEVENT to write again: a date's, should Proton delete the
-	// row, or a pending one's. Empty: no row is expected, or it is the
-	// series', once written.
+	// ICS is, for a date, the VEVENT to write again should Proton delete the
+	// row; empty when no row is expected. For the series it is a VEVENT of
+	// its times alone, which tell whether a later email moves it.
 	ICS []byte
 }
 
