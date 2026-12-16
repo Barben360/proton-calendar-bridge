@@ -1075,3 +1075,29 @@ func TestDroppedConnectionIsANetworkError(t *testing.T) {
 		t.Errorf("the error echoes the request's query: %v", err)
 	}
 }
+
+func TestGetIntoBytesReturnsTheRawBody(t *testing.T) {
+	raw := []byte{0x00, 0xff, '{', 0x85, 0x01}
+	c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(raw)
+	}, api.Options{})
+	var got []byte
+	if err := c.Get(t.Context(), "/mail/v4/attachments/a1", nil, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("got %x, want %x", got, raw)
+	}
+}
+
+func TestGetIntoBytesStillReportsAnError(t *testing.T) {
+	c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, 422, `{"Code":2501,"Error":"gone"}`)
+	}, api.Options{})
+	var got []byte
+	err := c.Get(t.Context(), "/mail/v4/attachments/a1", nil, &got)
+	if !api.IsCode(err, api.CodeNotFound) || got != nil {
+		t.Fatalf("err = %v, got = %x", err, got)
+	}
+}

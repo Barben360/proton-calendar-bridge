@@ -46,8 +46,9 @@ type Captcha struct {
 // to reads on the account, whatever its grant; absent, agents may write as
 // their grants allow. Answers is the account's answers switch (pcb sends
 // the replies its calendar apps give to invitations): absent is off, so an
-// older pcb reads a state.json with it off. Created is when the account was
-// added.
+// older pcb reads a state.json with it off. Aliases is the account's alias
+// invitations switch (pcb reads the invitations SimpleLogin forwards), off
+// when absent. Created is when the account was added.
 type State struct {
 	AccountID   string    `json:"account_id,omitempty"`
 	Phase       Phase     `json:"phase"`
@@ -61,6 +62,7 @@ type State struct {
 	MCP         *bool     `json:"mcp,omitempty"`
 	MCPReadOnly bool      `json:"mcp_read_only,omitempty"`
 	Answers     bool      `json:"answers,omitempty"`
+	Aliases     bool      `json:"aliases,omitempty"`
 	Created     time.Time `json:"created,omitzero"`
 
 	SecretsGeneration uint64 `json:"secrets_generation,omitempty"`

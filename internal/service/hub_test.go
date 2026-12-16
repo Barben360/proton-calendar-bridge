@@ -1805,3 +1805,37 @@ func TestSetAnswersSignedOutRefused(t *testing.T) {
 		t.Errorf("SetAnswers(off) signed out = %+v, %v", info, err)
 	}
 }
+
+// A directory holding aliases.sealed holds data too: not an abandoned add,
+// however old.
+func TestAbandonedStateKeepsAliases(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	_ = e.open(t).Close()
+	old, aliases := "0000000a", "0000000d"
+	for _, id := range []string{old, aliases} {
+		dir := store.AccountDir(e.dirs.State, id)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "state.lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if id == aliases {
+			if err := os.WriteFile(filepath.Join(dir, "aliases.sealed"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := e.clk.Now().Add(-7 * time.Minute)
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := e.open(t)
+	if got := h.Accounts(); len(got) != 1 || got[0].ID != aliases {
+		t.Errorf("Accounts = %+v, want only %s listed", got, aliases)
+	}
+	if got := e.accountDirs(t); !slices.Equal(got, []string{aliases}) {
+		t.Errorf("accounts/ = %v, want only %s, which holds aliases (and %s gone)", got, aliases, old)
+	}
+}
