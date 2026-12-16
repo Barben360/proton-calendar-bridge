@@ -301,9 +301,9 @@ func (r *aliasReading) handle(ctx context.Context, e store.AliasRetry) (unread, 
 	f, err := r.l.readForwarded(ctx, r.account, e.MessageID)
 	switch {
 	case errors.Is(err, mail.ErrMessageGone):
-		return nil, r.l.aliasDone(ctx, e, nil, nil)
+		return nil, r.l.aliasDone(ctx, e, nil)
 	case errors.Is(err, mail.ErrUnusable):
-		return nil, r.l.aliasDone(ctx, e, r.l.unreadable(), nil)
+		return nil, r.l.aliasDone(ctx, e, nil, r.l.unreadable())
 	case err != nil:
 		if !r.stopping() {
 			r.noteUnread(err)
@@ -367,7 +367,7 @@ func (r *aliasReading) refused(ctx context.Context, e store.AliasRetry, now time
 	err := r.settle(ctx, e.UID)
 	switch {
 	case err == nil || givenUp(e.Attempts+1, e.Since, now):
-		return r.l.aliasDone(ctx, e, e.Refused, nil)
+		return r.l.aliasDone(ctx, e, nil, e.Refused)
 	case r.stopping():
 		return nil
 	}

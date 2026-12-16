@@ -35,6 +35,7 @@ const (
 	reasonAliasThere      = "the event was already in your calendar"
 	reasonAliasRecurrence = "Proton Calendar cannot store how it repeats"
 	reasonAliasOver       = "the event is over"
+	reasonAliasMovedDate  = "you moved this date to another calendar"
 	reasonAliasRefused    = "Proton Calendar refused the change" // or never took it (aliasGiveUp)
 )
 
@@ -266,7 +267,7 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 		}
 	}
 	deleted := pl.deleted()
-	whole := !deleted && m.In.Master != nil && pl.newer(pl.ev.Series, *m.In.Master, pl.master)
+	whole := !deleted && m.In.Master != nil && newerAlias(pl.ev.Series, *m.In.Master, pl.master)
 	added := !known || pl.ev.Adding()
 	var rids []int64
 	for _, rid := range sortedKeys(m.In.Exceptions) {
@@ -276,7 +277,7 @@ func planAliasMail(current Group, rec *store.AliasEvent, m aliasMail, adopt bool
 			have = &v
 		}
 		// The dates of the series' own file are part of what it changes.
-		if slices.Contains(pl.ev.DeletedDates, rid) || !whole && pl.stale(rid, stampOf(we.Comp)) || !pl.newer(have, we, pl.dates[rid]) {
+		if slices.Contains(pl.ev.DeletedDates, rid) || !whole && pl.stale(rid, stampOf(we.Comp)) || !newerAlias(have, we, pl.dates[rid]) {
 			continue
 		}
 		rids = append(rids, rid)
@@ -493,11 +494,11 @@ func (pl *aliasPlanner) deleted() bool {
 	return pl.ev.Deleted
 }
 
-// newer reports whether we is to be applied over have, the version the
+// newerAlias reports whether we is to be applied over have, the version the
 // record holds of the same occurrence (nil: none), whose row is r (nil:
 // none). Over a Pending one, anything is when it has its row; without, the
 // same email tried again is, one older than what came since is not.
-func (pl *aliasPlanner) newer(have *store.AliasVersion, we ical.WriteEvent, r *row) bool {
+func newerAlias(have *store.AliasVersion, we ical.WriteEvent, r *row) bool {
 	if have == nil || have.Pending && r != nil {
 		return true
 	}

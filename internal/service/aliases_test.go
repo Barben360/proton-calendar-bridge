@@ -1952,6 +1952,83 @@ func TestAliasLeftRecordIsReadWithDelays(t *testing.T) {
 
 // A single date the person moved alone to another calendar is not put back
 // beside the series the organizer then invites to, nor by its next email.
+// activity is the activity's lines, oldest first.
+func (a *aliasRig) activity(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, e := range a.answerLog(t).Activity {
+		out = append(out, service.ActivityText(e))
+	}
+	return out
+}
+
+// An organizer's change to a date the person moved alone to another calendar
+// is not applied, and says so once; one to another date, or a restore, does
+// not; the same email that updates the series shows its own activity too.
+func TestAliasMovedDateChangeIsSaid(t *testing.T) {
+	t.Parallel()
+	day2, day3 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2)
+	at := func(day time.Time) string { return icsTime(day) + " at " + icsTime(day.Add(time.Hour)) }
+	var other string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		a.mail(invite{title: "A date", rid: day2, start: day2.Add(time.Hour)})
+	})
+	same := a.asStored(t)
+	same.Start, same.End = day2.Add(time.Hour).Unix(), day2.Add(90*time.Minute).Unix()
+	rid := day2.Unix()
+	same.RecurrenceID = &rid
+	a.mail(invite{title: "Another date", rid: day3, start: day3.Add(time.Hour)})
+	a.pass(t, time.Minute)
+	a.dropDate(t)
+	a.f.AddEvent(other, same)
+	a.mail(invite{title: "Daily", rule: "FREQ=DAILY;COUNT=4", seq: 1})
+	a.pass(t, time.Minute)
+	before := a.activity(t)
+	const said = "Ignored: you moved this date to another calendar"
+	since := func() []string { return a.activity(t)[len(before):] }
+
+	// Another date: nothing to say of the moved one.
+	a.mail(invite{title: "Third", rid: day3, start: day3.Add(2 * time.Hour), seq: 3})
+	a.pass(t, time.Minute)
+	if got, want := since(), []string{"Third: Updated by the organizer"}; !slices.Equal(got, want) {
+		t.Fatalf("activity %q, want %q", got, want)
+	}
+	before = a.activity(t)
+
+	// The moved date: not applied, said once.
+	a.mail(invite{title: "Second", rid: day2, start: day2.Add(2 * time.Hour), seq: 3})
+	a.pass(t, time.Minute)
+	if got, want := since(), []string{"Second: " + said}; !slices.Equal(got, want) {
+		t.Fatalf("activity %q, want %q", got, want)
+	}
+	home := a.cal
+	a.cal = other
+	a.wantStarts(t, aliasUID, at(day2))
+	a.cal = home
+	// No restore says it again.
+	a.pass(t, 11*time.Minute)
+	if got := since(); len(got) != 1 {
+		t.Errorf("activity %q after the passes, want the one", got)
+	}
+	before = a.activity(t)
+
+	// One email: the series and the moved date.
+	inner := strings.Split(strings.TrimSpace(a.ics(invite{title: "Both", rid: day2, start: day2.Add(3 * time.Hour), seq: 4})), "\r\n")
+	var vevent []string
+	for _, l := range inner[slices.Index(inner, "BEGIN:VEVENT"):] {
+		if l == "END:VEVENT" {
+			break
+		}
+		vevent = append(vevent, l)
+	}
+	a.mail(invite{title: "Both", rule: "FREQ=DAILY;COUNT=4", seq: 4, extra: append([]string{"END:VEVENT"}, vevent...)})
+	a.pass(t, time.Minute)
+	if got, want := since(), []string{"Both: Updated by the organizer", "Both: " + said}; !slices.Equal(got, want) {
+		t.Fatalf("activity %q, want %q", got, want)
+	}
+}
+
 func TestAliasDateElsewhereIsNotRestored(t *testing.T) {
 	t.Parallel()
 	day2, day3 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2)

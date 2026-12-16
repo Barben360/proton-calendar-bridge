@@ -51,7 +51,7 @@ func aliasLimit(added []time.Time, now time.Time) time.Duration {
 func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool) (store.ActivityKind, error) {
 	e := store.AliasRetry{MessageID: f.ID, Time: f.Time, First: first}
 	ignored := func(reason string) (store.ActivityKind, error) {
-		return store.ActivityAliasIgnored, l.aliasDone(ctx, e, l.aliasEntry(f.ICS, store.ActivityAliasIgnored, reason), nil)
+		return store.ActivityAliasIgnored, l.aliasDone(ctx, e, nil, l.aliasEntry(f.ICS, store.ActivityAliasIgnored, reason))
 	}
 	own := l.ownAddresses()
 	m, err := readAliasMail(f, own)
@@ -144,21 +144,24 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 	if len(p.Ops) > 0 { // its dates are to be put back anew
 		ap.Event.Tries, ap.Event.Since, ap.Event.NextTry = 0, time.Time{}, time.Time{}
 	}
-	var entry *store.ActivityEntry
+	var entry, skipped *store.ActivityEntry
 	if kind != "" {
 		entry = l.aliasEntry(f.ICS, kind, ap.Reason)
 	}
-	return kind, l.aliasDone(ctx, e, entry, func(log *store.AliasLog) {
+	if kind != store.ActivityAliasIgnored && elsewhere.changedBy(m, rec) {
+		skipped = l.aliasEntry(f.ICS, store.ActivityAliasIgnored, reasonAliasMovedDate)
+	}
+	return kind, l.aliasDone(ctx, e, func(log *store.AliasLog) {
 		keepAliasEvent(log, ap.Event, w.calID)
 		if isNew {
 			log.Added = append(log.Added, l.o.Now())
 		}
-	})
+	}, entry, skipped)
 }
 
 // aliasDone records that the email e is dealt with: fn's change of the log,
-// when set, then the activity entry, when there is one.
-func (l *Local) aliasDone(ctx context.Context, e store.AliasRetry, entry *store.ActivityEntry, fn func(*store.AliasLog)) error {
+// when set, then the activity entries, those that are not nil.
+func (l *Local) aliasDone(ctx context.Context, e store.AliasRetry, fn func(*store.AliasLog), entries ...*store.ActivityEntry) error {
 	err := l.updateAliases(ctx, func(log *store.AliasLog) {
 		if fn != nil {
 			fn(log)
@@ -172,11 +175,14 @@ func (l *Local) aliasDone(ctx context.Context, e store.AliasRetry, entry *store.
 		}
 		log.Handled[e.MessageID] = e.Time
 	})
-	if err != nil || entry == nil {
+	entries = slices.DeleteFunc(entries, func(x *store.ActivityEntry) bool { return x == nil })
+	if err != nil || len(entries) == 0 {
 		return err
 	}
 	err = l.updateAnswers(ctx, func(log *store.AnswerLog) error {
-		log.Activity = append(log.Activity, *entry)
+		for _, x := range entries {
+			log.Activity = append(log.Activity, *x)
+		}
 		return nil
 	})
 	if err != nil {
@@ -378,6 +384,29 @@ func elsewhereThan(calID string, places []aliasPlace, rec *store.AliasEvent) dat
 		}
 	}
 	return out
+}
+
+// changedBy reports whether the email m changes a date of e: it is not
+// applied, the person having moved it alone (an older one, or the same
+// again, changes nothing).
+func (e datesElsewhere) changedBy(m aliasMail, rec *store.AliasEvent) bool {
+	if rec == nil {
+		return false
+	}
+	for _, rid := range e {
+		we, ok := m.In.Exceptions[rid]
+		if !ok {
+			continue
+		}
+		var have *store.AliasVersion
+		if v, ok := rec.Dates[rid]; ok {
+			have = &v
+		}
+		if newerAlias(have, we, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // without is rec as the planner is to see it, which leaves the dates of
