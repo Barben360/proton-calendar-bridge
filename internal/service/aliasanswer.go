@@ -172,9 +172,9 @@ var percentEncoded = regexp.MustCompile(`%[0-9a-f]{2}`) // in lower case
 // three values every reply repeats, which may hold an address of the account
 // though they are not one: the UID, the organizer's address and the alias,
 // each where pcb writes it and whole, the rest of its line kept. The name (CN)
-// on an address's line goes too when it is that address and nothing more, as
-// some apps name who has no name. An organizer or an alias that is one of
-// addrs, or no plain address, stays.
+// and the EMAIL on an address's line go too when they are that address and
+// nothing more, as some apps write them. An organizer or an alias that is one
+// of addrs, or no plain address, stays.
 func withoutEchoes(in store.AnswerIntent, m mail.Message, addrs []gpa.Address) string {
 	echoes := map[string]string{"UID": in.UID}
 	for name, email := range map[string]string{"ORGANIZER": in.To, "ATTENDEE": in.From} {
@@ -194,7 +194,10 @@ func withoutEchoes(in store.AnswerIntent, m mail.Message, addrs []gpa.Address) s
 			continue
 		}
 		if !strings.EqualFold(name, "UID") {
-			line = regexp.MustCompile(`(?i)(;CN=)(?:"`+regexp.QuoteMeta(v)+`"|`+regexp.QuoteMeta(v)+`)([;:])`).ReplaceAllString(line, "$1$2")
+			for _, param := range []string{"CN", "EMAIL"} {
+				own := regexp.MustCompile(`(?i)(;` + param + `=)(?:"` + regexp.QuoteMeta(v) + `"|` + regexp.QuoteMeta(v) + `)([;:])`)
+				line = own.ReplaceAllString(line, "$1$2")
+			}
 		}
 		lines[i] = strings.TrimSuffix(line, ":"+v)
 	}
@@ -202,9 +205,10 @@ func withoutEchoes(in store.AnswerIntent, m mail.Message, addrs []gpa.Address) s
 	return strings.Join(append([]string{m.Subject, body}, lines...), "\n")
 }
 
-// plainAddress is an address alone: no list, no link's parameters, nothing
-// encoded that could be one of the account's.
-var plainAddress = regexp.MustCompile(`^[^\s@%\\^,;:<>"?&=/]+@[A-Za-z0-9.-]+$`)
+// plainAddress is an address in its most common characters alone. With any
+// other (a quote, a comment, a full stop at an end, an invisible character),
+// it could be one of the account's in another spelling.
+var plainAddress = regexp.MustCompile(`^[A-Za-z0-9_+-]([A-Za-z0-9._+-]*[A-Za-z0-9_+-])?@[A-Za-z0-9-]([A-Za-z0-9.-]*[A-Za-z0-9-])?$`)
 
 // aliasStatusOps plans writes on g, an alias's event: each row they name sent
 // again as stored, its SEQUENCE included, with only those attendees' statuses
