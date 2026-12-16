@@ -81,14 +81,137 @@ func TestAliasOrganizerTakesOver(t *testing.T) {
 	}
 }
 
+// noReverse is a Reply-To pcb cannot use: two addresses.
+const noReverse = "one@example.net, two@example.net"
+
 // An organizer's email without a usable reply address ends the first sender's
-// trust all the same; the known reverse alias stays.
+// trust all the same, and the answers no longer go to that sender: they are
+// refused until the organizer gives an address. Whether the email changes
+// nothing, is applied, is tried again or waits for an earlier one.
 func TestAliasOrganizerTakesOverWithoutAReplyAddress(t *testing.T) {
 	t.Parallel()
-	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { a.mailFrom(toolSender, toolReverse, a.ics(invite{title: "Kickoff"})) })
-	a.mailFrom(aliasOrganizer, "one@example.net, two@example.net", a.ics(invite{title: "Kickoff"}))
-	a.pass(t, 2*time.Minute)
-	a.trusts(t, aliasOrganizer, toolReverse)
+	same := func(a *aliasRig) string { return a.ics(invite{title: "Kickoff"}) }
+	moved := func(a *aliasRig) string {
+		return a.ics(invite{title: "Moved", start: aliasDay.Add(time.Hour), seq: 1})
+	}
+	fail := func(a *aliasRig) {
+		a.f.FailNext(http.MethodPut, a.syncPath(), http.StatusInternalServerError, 0, 0)
+	}
+	for _, tc := range []struct {
+		name  string
+		then  func(a *aliasRig)
+		waits int // the emails to try again after the first pass
+		start time.Time
+	}{
+		{"nothing new", func(a *aliasRig) { a.mailFrom(aliasOrganizer, noReverse, same(a)) }, 0, aliasDay},
+		{"applied", func(a *aliasRig) { a.mailFrom(aliasOrganizer, noReverse, moved(a)) }, 0, aliasDay.Add(time.Hour)},
+		{"tried again", func(a *aliasRig) { fail(a); a.mailFrom(aliasOrganizer, noReverse, moved(a)) }, 1, aliasDay.Add(time.Hour)},
+		{"held back", func(a *aliasRig) {
+			fail(a)
+			a.mailFrom(toolSender, toolReverse, moved(a))
+			a.mailFrom(aliasOrganizer, noReverse, same(a))
+		}, 2, aliasDay.Add(time.Hour)},
+	} {
+		// The first sender's reply address: its own, real one, to which no
+		// answer goes as long as it is the sender; or a reverse alias.
+		for kind, reverse := range map[string]string{"real address": toolSender, "reverse alias": toolReverse} {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				t.Parallel()
+				a := answeringRig(t, func(a *aliasRig) { a.mailFrom(toolSender, reverse, same(a)) })
+				a.trusts(t, toolSender, reverse)
+				if reverse == toolSender {
+					_, err := a.agentAnswers(t, service.AnswerAccepted, "")
+					respondRefused(t, err, "pcb:alias-no-reply", "")
+				}
+				tc.then(a)
+				a.pass(t, time.Minute)
+				if n := len(a.aliasLog(t).Retries); n != tc.waits {
+					t.Fatalf("precondition: %d emails wait, want %d", n, tc.waits)
+				}
+				a.pass(t, time.Minute)
+				a.wantStarts(t, aliasUID, icsTime(tc.start))
+				a.trusts(t, aliasOrganizer, "")
+
+				_, err := a.agentAnswers(t, service.AnswerAccepted, "")
+				respondRefused(t, err, "pcb:alias-no-reply", "")
+				wantAnswer(t, a.putDAV(t, a.accepted(t)), http.StatusForbidden, "alias-no-reply")
+				if n := len(a.f.SentMail()); n != 0 {
+					t.Errorf("%d emails left, want none", n)
+				}
+
+				a.mailFrom(aliasOrganizer, aliasReverse, same(a)) // an address at last
+				a.pass(t, time.Minute)
+				if _, err := a.agentAnswers(t, service.AnswerAccepted, ""); err != nil {
+					t.Fatal(err)
+				}
+				if sent := a.f.SentMail(); len(sent) != 1 || !slices.Equal(sent[0].To, []string{aliasReverse}) {
+					t.Errorf("sent %+v, want one email to the organizer's reverse alias", sent)
+				}
+			})
+		}
+	}
+}
+
+// The reverse alias the organizer gave stays, with the mailbox it belongs to,
+// when a later email of theirs has none.
+func TestAliasOrganizerKeepsTheirReplyAddress(t *testing.T) {
+	t.Parallel()
+	const second = "second@proton.local"
+	for name, first := range map[string]string{"first sender": aliasOrganizer, "after another": toolSender} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := answeringRig(t, func(a *aliasRig) {
+				a.f.AddAddress(a.f.Username, second)
+				a.mailFrom(first, aliasReverse, a.ics(invite{title: "Kickoff"}))
+			})
+			a.mailFrom("Organizer@Example.org", aliasReverse, a.ics(invite{title: "Kickoff"}))
+			a.pass(t, time.Minute)
+			mailbox := a.event(t, aliasUID).MailboxID
+			a.f.SetAddressOrder(a.f.Username, second) // where the next ones arrive
+			for seq, title := range []string{"Kickoff", "Moved"} {
+				a.mailFrom(aliasOrganizer, noReverse, a.ics(invite{title: title, start: aliasDay.Add(time.Duration(seq) * time.Hour), seq: seq}))
+				a.pass(t, time.Minute)
+				a.trusts(t, aliasOrganizer, aliasReverse)
+				if got := a.event(t, aliasUID).MailboxID; got != mailbox {
+					t.Errorf("%s: the mailbox is %q, want %q, the reverse alias's", title, got, mailbox)
+				}
+			}
+			a.wantStarts(t, aliasUID, icsTime(aliasDay.Add(time.Hour)))
+			if _, err := a.agentAnswers(t, service.AnswerAccepted, ""); err != nil {
+				t.Fatal(err)
+			}
+			if sent := a.f.SentMail(); len(sent) != 1 || !slices.Equal(sent[0].To, []string{aliasReverse}) {
+				t.Errorf("sent %+v, want one email to the organizer's reverse alias", sent)
+			}
+		})
+	}
+}
+
+// An answer the first sender got is not sent again to the organizer who took
+// over: the calendar holds it already. Another one is, and then the first too.
+func TestAliasAnswerGivenBeforeTheOrganizerWrote(t *testing.T) {
+	t.Parallel()
+	a := answeringRig(t, func(a *aliasRig) { a.mailFrom(toolSender, toolReverse, a.ics(invite{title: "Kickoff"})) })
+	answer := func(answer service.InvitationAnswer, reply string, to ...string) {
+		t.Helper()
+		if res, err := a.agentAnswers(t, answer, ""); err != nil || res.Reply != reply {
+			t.Fatalf("%s: %+v, %v; want %s", answer, res, err, reply)
+		}
+		var got []string
+		for _, m := range a.f.SentMail() {
+			got = append(got, m.To...)
+		}
+		if !slices.Equal(got, to) {
+			t.Fatalf("after %s the emails went to %v, want %v", answer, got, to)
+		}
+	}
+	answer(service.AnswerAccepted, service.ReplySent, toolReverse)
+	a.mail(invite{title: "Kickoff"})
+	a.pass(t, time.Minute)
+	a.trusts(t, aliasOrganizer, aliasReverse)
+	answer(service.AnswerAccepted, service.ReplyNone, toolReverse)
+	answer(service.AnswerTentative, service.ReplySent, toolReverse, aliasReverse)
+	answer(service.AnswerAccepted, service.ReplySent, toolReverse, aliasReverse, aliasReverse)
 }
 
 // An email that names another organizer is not the event's organizer's,

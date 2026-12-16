@@ -175,18 +175,19 @@ func (m aliasMail) mayChange(ev store.AliasEvent) bool {
 }
 
 // takeOver makes the sender of m the one ev trusts, and its answers go to m's
-// reverse alias, when it has one, from the address it arrived at, if m is
-// about ev and comes from the organizer's own address. The sender whose email
-// added ev, which may be any other guest, is then nobody. Whether m is newer,
-// or changes anything, does not matter.
+// reverse alias, from the address it arrived at, if m is about ev and comes
+// from the organizer's own address. The sender whose email added ev, which may
+// be any other guest, is then nobody: its reverse alias goes even when m has
+// none, and ev cannot be answered until the organizer gives one. One they gave
+// before stays. Whether m is newer, or changes anything, does not matter.
 func (m aliasMail) takeOver(ev *store.AliasEvent) {
 	if !m.about(*ev) || !strings.EqualFold(m.Sender, ev.Organizer) {
 		return
 	}
-	ev.Sender, ev.MailboxID = m.Sender, m.AddressID
-	if m.ReverseAlias != "" {
-		ev.ReverseAlias = m.ReverseAlias
+	if m.ReverseAlias != "" || !strings.EqualFold(ev.Sender, ev.Organizer) {
+		ev.ReverseAlias, ev.MailboxID = m.ReverseAlias, m.AddressID
 	}
+	ev.Sender = m.Sender
 }
 
 // attendeeToken is Proton's X-PM-TOKEN of a guest: it ties the ATTENDEE

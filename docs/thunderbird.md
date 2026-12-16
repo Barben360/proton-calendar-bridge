@@ -242,6 +242,7 @@ Limits:
 - An email pcb fails to read or apply is tried again after 30 seconds, 2 minutes, 10 minutes, then every hour, and given up after 7 days. A change Proton refuses for good is given up at once. The activity says so.
 - An invitation is left out when your Proton address is invited too (Proton adds that one), or when Proton cannot store how it repeats.
 - An invitation whose event is already in your calendar is left out too, except at the first reading, when pcb takes the event up if it names the same organizer and alias and the email comes from the organizer's own address.
+- When two of your aliases are invited to one event, pcb adds it once, and only the emails to the alias it came through update it.
 - An invitation to a single date of a series is shown but cannot be answered (`pcb:invitation-occurrence`).
 - When the organizer changes a series, Proton may remove the dates changed on their own; pcb puts those that still hold back at its next syncs.
 
