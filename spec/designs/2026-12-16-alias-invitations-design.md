@@ -115,13 +115,13 @@ What Google sends [live]: after a change of title, the series with its `SEQUENCE
 
 "Newer" is a higher `SEQUENCE`, or the same one with a later `DTSTAMP` (RFC 5546 §2.1.5).
 
-**Emails handled late.** A write that fails is tried again after the emails that followed it, so the order is not guaranteed. The record keeps the `DTSTAMP` of the series' last move or whole cancellation: a date's email written before it is ignored, a series' email spares the dates written after it, and a date the move dropped is compared with that time only. Each version says whether it was ever seen in Proton, so one whose write failed is never taken for a deletion by the person. An email that cannot be read holds back the later ones for its first attempts, because nothing is known of its event yet **[call]**.
+**Emails handled late.** An email whose write failed, or whose confirmation was lost, is tried again before any later email of the same event; the other events go on **[call]**. A series has moved when it differs from what the record last confirmed, not from the row, so the retry of a move Proton did apply is still the move. Emails can also arrive out of order by themselves: the record keeps the `DTSTAMP` of the series' last move or whole cancellation: a date's email written before it is ignored, a series' email spares the dates written after it, and a date the move dropped is compared with that time only. Each version says whether it was ever seen in Proton, so one whose write failed is never taken for a deletion by the person. An email that cannot be read holds back the later ones for its first attempts, because nothing is known of its event yet **[call]**. Accepted limits: an organizer whose `DTSTAMP` does not grow from one email to the next; a first request that arrives after the series' move, or a rename that arrives before it, with a date changed in between.
 
 **The answer on an update [call].** The update's `PARTSTAT` for the alias is taken. When it says `NEEDS-ACTION`, an earlier answer is kept if the start, the end and the rule did not change, and reset if they did, as Proton resets a direct invitation (E20 15.1). Google does the same itself: `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time [live]. An update written (`DTSTAMP`) before the person's last answer never changes that answer.
 
 **An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored.
 
-An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). The others are not held back by a failed write.
+An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). A failed write holds back the later emails of the same event only.
 
 ## 6. Answering
 
