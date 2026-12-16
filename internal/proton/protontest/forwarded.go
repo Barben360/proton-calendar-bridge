@@ -20,7 +20,7 @@ import (
 //   - GET /mail/v4/messages answers {Total, Messages: [{ID, Time (unix
 //     seconds), Subject, Flags, NumAttachments, AttachmentInfo: {MIME type:
 //     {"attachment": n}}, LabelIDs, Sender: {IsSimpleLogin: 0|1}}]}. It
-//     honours LabelID (15: every label but Spam and Trash), Attachments=1,
+//     requires LabelID (400 without; 15: every label but Spam and Trash), honours Attachments=1,
 //     Begin (Time >= Begin), Sort=Time, Desc, Page (from 0) and PageSize
 //     (at most 150, default 50), and refuses Limit with 400: Proton ignores
 //     it, so a client relying on it would read too much;
@@ -155,6 +155,10 @@ func (f *Fake) serveForwardedList(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, codeInvalid, "fake: Limit is ignored by Proton: use Page and PageSize")
 		return
 	}
+	if q.Get("LabelID") == "" {
+		reply(w, http.StatusBadRequest, codeInvalid, "fake: LabelID is required")
+		return
+	}
 	page, size := 0, 50
 	var bad bool
 	atoi := func(key string, into *int) {
@@ -179,7 +183,7 @@ func (f *Fake) serveForwardedList(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case q.Get("Attachments") == "1" && m.data == nil,
 			begin > 0 && m.at.Unix() < int64(begin),
-			q.Get("LabelID") != "" && !slices.Contains(m.labels(), q.Get("LabelID")):
+			!slices.Contains(m.labels(), q.Get("LabelID")):
 			continue
 		}
 		all = append(all, m)
@@ -187,12 +191,37 @@ func (f *Fake) serveForwardedList(w http.ResponseWriter, r *http.Request) {
 	if q.Get("Desc") == "1" {
 		slices.Reverse(all)
 	}
+	f.mu.Lock()
+	total, repeat := len(all), f.mail.repeatPage
+	if f.mail.total != nil {
+		total = *f.mail.total
+	}
+	f.mu.Unlock()
+	if repeat {
+		page = 0
+	}
 	from := min(page*size, len(all))
 	var msgs []any
 	for _, m := range all[from:min(from+size, len(all))] {
 		msgs = append(msgs, m.metadata())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"Code": codeOK, "Total": len(all), "Messages": msgs})
+	writeJSON(w, http.StatusOK, map[string]any{"Code": codeOK, "Total": total, "Messages": msgs})
+}
+
+// SetForwardedTotal makes the forwarded list report n as its Total, whatever
+// it holds: Proton's is only an estimate.
+func (f *Fake) SetForwardedTotal(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mail.total = &n
+}
+
+// RepeatForwardedPage makes the forwarded list answer its first page whatever
+// Page asks for: a server that never ends the listing.
+func (f *Fake) RepeatForwardedPage() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mail.repeatPage = true
 }
 
 // labels are the labels a message is listed under; almostAllMail is the

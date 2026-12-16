@@ -60,6 +60,8 @@ type mailState struct {
 	recipients map[string]*crypto.Key // lowercased email → its key (SetRecipientKey)
 	sent       []SentMail
 	forwarded  map[string][]*forwardedRec // username → forwarded emails (AddForwarded)
+	total      *int                       // the forwarded list's Total when set (SetForwardedTotal)
+	repeatPage bool                       // the forwarded list ignores Page (RepeatForwardedPage)
 }
 
 // SentMail returns every email sent so far, in order: a copy.

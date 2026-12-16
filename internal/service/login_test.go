@@ -1829,6 +1829,42 @@ func TestLogoutWipesAliases(t *testing.T) {
 	}
 }
 
+// A wipe of aliases.sealed that fails makes the logout return the error; the
+// logout run again, the cause gone, finishes the job.
+func TestLogoutAliasesWipeFailureIsReturnedAndRetried(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	aliases := store.NewAliases(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	// A non-empty directory in place of the file cannot be removed.
+	if err := os.MkdirAll(filepath.Join(aliases.Path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err == nil {
+		t.Fatal("Logout returned no error though aliases.sealed could not be removed")
+	}
+	if err := os.RemoveAll(aliases.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := aliases.Update(t.Context(), func(l *store.AliasLog) error { l.Position = t0; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	st := e.loadState(t)
+	st.Aliases = true
+	if err := store.SaveState(e.dirs.State, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatalf("second Logout: %v", err)
+	}
+	if _, err := os.Stat(aliases.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("aliases.sealed remains after the second logout: %v", err)
+	}
+	if got := e.loadState(t); got.Aliases || got.Phase != store.PhaseLoggedOut {
+		t.Errorf("state after the second logout: %+v", got)
+	}
+}
+
 // A logout drops the unfinished answers with answers.sealed: the result
 // counts them by how far each got, so the person learns which may have been
 // emailed and which Proton does not hold. An answer whose status Proton

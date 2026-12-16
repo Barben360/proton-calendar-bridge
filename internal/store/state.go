@@ -48,8 +48,7 @@ type Captcha struct {
 // the replies its calendar apps give to invitations): absent is off, so an
 // older pcb reads a state.json with it off. Aliases is the account's alias
 // invitations switch (pcb reads the invitations SimpleLogin forwards), off
-// when absent. Created is when the account was
-// added.
+// when absent. Created is when the account was added.
 type State struct {
 	AccountID   string    `json:"account_id,omitempty"`
 	Phase       Phase     `json:"phase"`

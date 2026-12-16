@@ -29,6 +29,9 @@ const (
 	// almostAllMailLabel lists every message but Spam and Trash.
 	almostAllMailLabel = "15"
 	listPageSize       = 50
+	// maxListPages bounds a listing: a server that answers full pages for
+	// ever ends it with an error, not a loop.
+	maxListPages = 200
 	// maxCalendarSize is the largest calendar file taken.
 	maxCalendarSize = 1 << 20
 	// phishingPrefix starts the subject of an email SimpleLogin suspects.
@@ -71,15 +74,20 @@ type listedMessage struct {
 // warning. Proton's automatic spam flag alone is no reason: a genuine
 // email carried it.
 //
+// A page shorter than listPageSize ends the listing; Total is not trusted (a
+// too small one would truncate it), so an exact multiple costs one more, empty
+// page. More than maxListPages pages is an error.
+//
 // last is the time of the newest message Proton listed, kept or left out,
-// and begin when it listed none: the caller moves its position with it.
+// and begin when it listed none: the caller moves its position with it. On an
+// error the list and last are not to be used: the caller keeps its position.
 func ListForwarded(ctx context.Context, c *api.Client, begin time.Time) (list []Listed, last time.Time, err error) {
 	last = begin
-	for page, seen := 0, 0; ; page++ {
-		var out struct {
-			Total    int
-			Messages []listedMessage
+	for page := 0; ; page++ {
+		if page >= maxListPages {
+			return nil, begin, fmt.Errorf("listing the mailbox: more than %d pages", maxListPages)
 		}
+		var out struct{ Messages []listedMessage }
 		q := url.Values{
 			"LabelID": {almostAllMailLabel}, "Attachments": {"1"}, "Begin": {strconv.FormatInt(begin.Unix(), 10)},
 			"Sort": {"Time"}, "Desc": {"0"}, "Page": {strconv.Itoa(page)}, "PageSize": {strconv.Itoa(listPageSize)},
@@ -96,8 +104,7 @@ func ListForwarded(ctx context.Context, c *api.Client, begin time.Time) (list []
 				list = append(list, Listed{ID: m.ID, Time: t})
 			}
 		}
-		seen += len(out.Messages)
-		if len(out.Messages) < listPageSize || seen >= out.Total {
+		if len(out.Messages) < listPageSize {
 			return list, last, nil
 		}
 	}

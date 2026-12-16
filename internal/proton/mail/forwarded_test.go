@@ -3,6 +3,7 @@ package mail_test
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,8 +128,39 @@ func TestListForwardedPagesExactMultiple(t *testing.T) {
 	if err != nil || len(got) != 100 {
 		t.Fatalf("got %d, err = %v", len(got), err)
 	}
-	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n != 2 {
-		t.Errorf("%d list requests, want 2: Total says when to stop", n)
+	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n != 3 {
+		t.Errorf("%d list requests, want 3: a short (here empty) page says when to stop", n)
+	}
+}
+
+// A Total too small must not cut the listing short.
+func TestListForwardedIgnoresATooSmallTotal(t *testing.T) {
+	r := newRig(t)
+	for i := range 120 {
+		r.f.AddForwarded(r.f.Username, invite(t0.Add(time.Duration(i)*time.Second)))
+	}
+	r.f.SetForwardedTotal(10)
+	got, _, err := mail.ListForwarded(t.Context(), r.c, t0.Add(-time.Hour))
+	if err != nil || len(got) != 120 {
+		t.Fatalf("got %d, err = %v; want all 120", len(got), err)
+	}
+}
+
+// A server repeating full pages for ever ends in an error after a bounded
+// number of requests, and the caller's position is untouched.
+func TestListForwardedBoundsThePages(t *testing.T) {
+	r := newRig(t)
+	for i := range 50 {
+		r.f.AddForwarded(r.f.Username, invite(t0.Add(time.Duration(i)*time.Second)))
+	}
+	r.f.RepeatForwardedPage()
+	begin := t0.Add(-time.Hour)
+	got, last, err := mail.ListForwarded(t.Context(), r.c, begin)
+	if err == nil || got != nil || !last.Equal(begin) {
+		t.Fatalf("got %d, last %v, err = %v; want an error, nothing, begin", len(got), last, err)
+	}
+	if n := r.f.Calls(http.MethodGet, fwdIDsPath); n < 2 || n > 500 {
+		t.Errorf("%d list requests: not bounded", n)
 	}
 }
 
@@ -189,6 +221,17 @@ func TestListForwardedSendsTheQuery(t *testing.T) {
 	}
 	if q[0].Has("Limit") {
 		t.Error("Limit is sent: Proton ignores it")
+	}
+}
+
+// The fake refuses a list request without LabelID, as Proton's own clients
+// never send one; this keeps ListForwarded's request honest.
+func TestFakeRefusesAListWithoutLabel(t *testing.T) {
+	r := newRig(t)
+	var out struct{ Messages []any }
+	err := r.c.Get(t.Context(), fwdIDsPath, url.Values{"Attachments": {"1"}, "PageSize": {"50"}}, &out)
+	if err == nil {
+		t.Error("a list without LabelID was served")
 	}
 }
 
