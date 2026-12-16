@@ -74,6 +74,11 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 		}
 		e, held, added = *x, heldBack(*log, m.UID, f.ID), log.Added
 		if i := slices.IndexFunc(log.Events, func(ev store.AliasEvent) bool { return ev.UID == m.UID }); i >= 0 {
+			// In its turn among the event's emails, and whatever becomes of
+			// its change.
+			if !held {
+				m.takeOver(&log.Events[i])
+			}
 			ev := cloneAliasEvent(log.Events[i])
 			rec = &ev
 		}

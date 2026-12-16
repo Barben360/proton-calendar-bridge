@@ -51,7 +51,7 @@ type AliasRetry struct {
 type AliasEvent struct {
 	UID, CalendarID                string
 	Alias, ReverseAlias, MailboxID string                 // MailboxID: the address ID the email arrived at
-	Organizer, Sender              string                 // Sender: whose email added the event
+	Organizer, Sender              string                 // Sender: whose email added the event, the organizer once they wrote
 	Series                         *AliasVersion          // nil: single dates only
 	Dates                          map[int64]AliasVersion // by RECURRENCE-ID, unix seconds
 	Digest                         string                 // ical.SharedSignedDigest of the series

@@ -161,10 +161,25 @@ func (m aliasMail) about(ev store.AliasEvent) bool {
 }
 
 // mayChange reports whether m comes from a known sender: the one whose
-// email added ev, or its organizer's address. ORGANIZER alone proves
-// nothing: every guest holds the file.
+// email added ev, until the organizer's own address wrote (takeOver), or that
+// address. ORGANIZER alone proves nothing: every guest holds the file.
 func (m aliasMail) mayChange(ev store.AliasEvent) bool {
 	return m.Sender != "" && (strings.EqualFold(m.Sender, ev.Sender) || strings.EqualFold(m.Sender, ev.Organizer))
+}
+
+// takeOver makes the sender of m the one ev trusts, and its answers go to m's
+// reverse alias, when it has one, from the address it arrived at, if m is
+// about ev and comes from the organizer's own address. The sender whose email
+// added ev, which may be any other guest, is then nobody. Whether m is newer,
+// or changes anything, does not matter.
+func (m aliasMail) takeOver(ev *store.AliasEvent) {
+	if !m.about(*ev) || !strings.EqualFold(m.Sender, ev.Organizer) {
+		return
+	}
+	ev.Sender, ev.MailboxID = m.Sender, m.AddressID
+	if m.ReverseAlias != "" {
+		ev.ReverseAlias = m.ReverseAlias
+	}
 }
 
 // attendeeToken is Proton's X-PM-TOKEN of a guest: it ties the ATTENDEE
@@ -217,8 +232,8 @@ type aliasPlanner struct {
 // record, not the rows, which may hold it already (moves). Emails may also
 // arrive out of order by themselves: a date's is not applied when it was
 // written before the series last moved or was cancelled whole (stale), and
-// the series' spares the dates written after it. Only the event's organizer, or the
-// sender whose email added it, changes it. A version still Pending whose
+// the series' spares the dates written after it. Only the event's organizer, or
+// the sender rec trusts, changes it (mayChange). A version still Pending whose
 // row exists is a write pcb did not see confirmed: the email is planned as
 // an update over it, nothing compared. With adopt, rows without a record
 // that name the same organizer and alias get one, from the organizer's own

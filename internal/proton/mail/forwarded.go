@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	netmail "net/mail"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -43,8 +44,8 @@ var (
 	// ErrMessageGone: Proton has no such message (any more): 422/2501 or 404.
 	ErrMessageGone = errors.New("the message is gone")
 	// ErrUnusable: the message cannot be taken as an invitation, and reading
-	// it again will not change that: no alias header, no calendar file, one
-	// over 1 MiB, or one that does not decrypt.
+	// it again will not change that: no alias header, one of the headers read
+	// that comes twice, no calendar file, one over 1 MiB, or one that does not decrypt.
 	ErrUnusable = errors.New("the message is not a usable invitation")
 	// ErrNoKey is the ErrUnusable of a message received at an address whose
 	// key was not given: one added to the account since, or locked.
@@ -210,7 +211,7 @@ func ReadForwarded(ctx context.Context, c *api.Client, id string, keys map[strin
 	f := Forwarded{ID: id, AddressID: m.AddressID, Time: time.Unix(m.Time, 0)}
 	f.Alias, f.ReverseAlias, f.Sender = parseForwardedHeader(m.Header)
 	if f.Alias == "" {
-		return Forwarded{}, fmt.Errorf("%w: no alias header", ErrUnusable)
+		return Forwarded{}, fmt.Errorf("%w: no alias header, or a header that comes twice", ErrUnusable)
 	}
 	att, ok := pickCalendar(m.Attachments)
 	if !ok {
@@ -250,11 +251,24 @@ func isGone(err error) bool {
 }
 
 // parseForwardedHeader reads the three addresses of a raw RFC 822 header: ""
-// for one that is missing or is not a single address.
+// for one that is missing or is not a single address, and for all three when
+// one of the headers it reads comes twice: which of them the forwarding
+// service wrote is then not known. SimpleLogin, by its published source, drops
+// what a sender puts under these names before it writes its own, so no genuine
+// email should have two; this is a safeguard, should that ever change.
 func parseForwardedHeader(raw string) (alias, reverse, sender string) {
 	msg, err := netmail.ReadMessage(strings.NewReader(raw))
 	if err != nil {
 		return "", "", ""
+	}
+	const (
+		envelopeTo, originalFrom = "X-SimpleLogin-Envelope-To", "X-SimpleLogin-Original-From"
+		replyTo, from            = "Reply-To", "From"
+	)
+	for _, name := range []string{envelopeTo, originalFrom, replyTo, from} {
+		if len(msg.Header[textproto.CanonicalMIMEHeaderKey(name)]) > 1 {
+			return "", "", ""
+		}
 	}
 	addr := func(name string) string {
 		a, err := netmail.ParseAddress(msg.Header.Get(name))
@@ -263,9 +277,9 @@ func parseForwardedHeader(raw string) (alias, reverse, sender string) {
 		}
 		return a.Address
 	}
-	sender = addr("X-SimpleLogin-Original-From")
+	sender = addr(originalFrom)
 	if sender == "" {
-		sender = addr("From")
+		sender = addr(from)
 	}
-	return addr("X-SimpleLogin-Envelope-To"), addr("Reply-To"), sender
+	return addr(envelopeTo), addr(replyTo), sender
 }
