@@ -51,6 +51,8 @@ func TestLeaksAccount(t *testing.T) {
 		"a longer domain as organizer":     {echo{organizer: "marc@acme.com.example"}, false},
 		"a UID that ends with the address": {echo{uid: "20261216-marc@acme.com"}, false},
 		"another's address as alias":       {echo{alias: "lists.marc@acme.com"}, false},
+		"its address as its name":          {echo{organizer: "jean-marc@acme.com", cn: "jean-marc@acme.com"}, false},
+		"quoted, in another case":          {echo{organizer: "jean-marc@acme.com", cn: `"Jean-Marc@Acme.com"`}, false},
 		"all three":                        {echo{alias: "lists.marc@acme.com", organizer: "jean-marc@acme.com", uid: "1-marc@acme.com"}, false},
 
 		"the account as organizer":             {echo{organizer: "marc@ACME.com"}, true},
@@ -59,7 +61,13 @@ func TestLeaksAccount(t *testing.T) {
 		"the account as alias":                 {echo{alias: "marc@acme.com"}, true},
 		"the organizer's name":                 {echo{organizer: "jean-marc@acme.com", cn: "marc@acme.com"}, true},
 		"the organizer's name, encoded":        {echo{cn: `"Jean^nmarc%40acme.com"`}, true},
-		"the organizer's address as its name":  {echo{organizer: "jean-marc@acme.com", cn: "jean-marc@acme.com"}, true},
+		"another address as its name":          {echo{organizer: "jean-marc@acme.com", cn: "jean-marc@acme.com.example"}, true},
+		"a name around its address":            {echo{organizer: "jean-marc@acme.com", cn: `"Jean jean-marc@acme.com"`}, true},
+		"a name that holds the account's":      {echo{organizer: "jean-marc@acme.com", cn: `"Marc marc@acme.com"`}, true},
+		"a second name":                        {echo{organizer: "jean-marc@acme.com", cn: "jean-marc@acme.com;CN=marc@acme.com"}, true},
+		"a name before its address":            {echo{organizer: "jean-marc@acme.com", cn: "marc@acme.com jean-marc@acme.com"}, true},
+		"the alias as the organizer's name":    {echo{alias: "x-marc@acme.com", organizer: "jean-marc@acme.com", cn: "x-marc@acme.com"}, true},
+		"the account as organizer and name":    {echo{organizer: "marc@acme.com", cn: "marc@acme.com"}, true},
 		"the title":                            {echo{title: "Lunch with Marc@Acme.com"}, true},
 		"the location":                         {echo{location: "marc@acme.com"}, true},
 		"the comment":                          {echo{comment: "Write to eve@proton.local"}, true},
@@ -118,6 +126,20 @@ func TestLeaksAccount(t *testing.T) {
 	} {
 		if got := leaksAccount(in, tc.m, []gpa.Address{{Email: "marc@acme.com"}}); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	// The alias's line may name it too; pcb's own replies do not.
+	in = store.AnswerIntent{From: "x-marc@acme.com", To: "jean-marc@acme.com", UID: "1-marc@acme.com"}
+	for line, want := range map[string]bool{
+		"ATTENDEE;CN=x-marc@acme.com;PARTSTAT=ACCEPTED:mailto:x-marc@acme.com": false,
+		`ATTENDEE;CN="X-Marc@acme.com":mailto:x-marc@acme.com`:                 false,
+		"ATTENDEE;CN=jean-marc@acme.com:mailto:x-marc@acme.com":                true, // the organizer's
+		"ATTENDEE;CN=x-marc@acme.com:mailto:other@example.org":                 true, // another guest's line
+		"ATTENDEE;X=x-marc@acme.com:mailto:x-marc@acme.com":                    true,
+		"UID;CN=1-marc@acme.com:1-marc@acme.com":                               true,
+	} {
+		if got := leaksAccount(in, ics(line), []gpa.Address{{Email: "marc@acme.com"}}); got != want {
+			t.Errorf("%s: %v, want %v", line, got, want)
 		}
 	}
 }

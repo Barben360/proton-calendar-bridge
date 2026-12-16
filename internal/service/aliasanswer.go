@@ -171,8 +171,10 @@ var percentEncoded = regexp.MustCompile(`%[0-9a-f]{2}`) // in lower case
 // withoutEchoes is m's subject, text and calendar file (unfolded) without the
 // three values every reply repeats, which may hold an address of the account
 // though they are not one: the UID, the organizer's address and the alias,
-// each where pcb writes it and whole, the rest of its line kept. An organizer
-// or an alias that is one of addrs, or no plain address, stays.
+// each where pcb writes it and whole, the rest of its line kept. The name (CN)
+// on an address's line goes too when it is that address and nothing more, as
+// some apps name who has no name. An organizer or an alias that is one of
+// addrs, or no plain address, stays.
 func withoutEchoes(in store.AnswerIntent, m mail.Message, addrs []gpa.Address) string {
 	echoes := map[string]string{"UID": in.UID}
 	for name, email := range map[string]string{"ORGANIZER": in.To, "ATTENDEE": in.From} {
@@ -187,9 +189,14 @@ func withoutEchoes(in store.AnswerIntent, m mail.Message, addrs []gpa.Address) s
 	lines := strings.Split(strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(string(m.ICS)), "\r\n")
 	for i, line := range lines {
 		name := line[:max(0, strings.IndexAny(line, ":;"))]
-		if v := echoes[strings.ToUpper(name)]; v != "" {
-			lines[i] = strings.TrimSuffix(line, ":"+v) // the value, or what follows its "mailto:"
+		v := echoes[strings.ToUpper(name)]
+		if v == "" || !strings.HasSuffix(line, ":"+v) { // the value, or what follows its "mailto:"
+			continue
 		}
+		if !strings.EqualFold(name, "UID") {
+			line = regexp.MustCompile(`(?i)(;CN=)(?:"`+regexp.QuoteMeta(v)+`"|`+regexp.QuoteMeta(v)+`)([;:])`).ReplaceAllString(line, "$1$2")
+		}
+		lines[i] = strings.TrimSuffix(line, ":"+v)
 	}
 	// The line break after each value cut keeps what is around it apart.
 	return strings.Join(append([]string{m.Subject, body}, lines...), "\n")
