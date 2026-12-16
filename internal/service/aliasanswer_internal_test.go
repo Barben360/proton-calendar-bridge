@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,86 +9,115 @@ import (
 
 	gpa "github.com/ProtonMail/go-proton-api"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
+// echo is an answer through an alias, and what its event holds as written in
+// its lines.
+type echo struct{ alias, organizer, uid, cn, title, location, comment string }
+
+// leaks is leaksAccount on the reply pcb builds of e, whose empty fields are
+// other people's, for an account with three addresses.
+func (e echo) leaks(t *testing.T) bool {
+	t.Helper()
+	in := store.AnswerIntent{From: cmp.Or(e.alias, "guest@alias.example.org"), To: cmp.Or(e.organizer, "boss@example.org"), UID: cmp.Or(e.uid, "kickoff@example.org")}
+	cals, err := ical.Parse([]byte(strings.Join([]string{"BEGIN:VEVENT", "UID:" + in.UID, "DTSTART:20261216T090000Z", "SUMMARY:" + cmp.Or(e.title, "Kickoff"),
+		"LOCATION:" + e.location, "ORGANIZER;CN=" + cmp.Or(e.cn, "Boss") + ":mailto:" + in.To, "END:VEVENT", ""}, "\r\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := mail.BuildReply(mail.Reply{From: in.From, To: in.To, Answer: mail.AnswerAccepted, Comment: e.comment, Event: cals[0], Now: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaksAccount(in, m, []gpa.Address{{Email: ""}, {Email: "Marc@acme.com"}, {Email: "eve@proton.local"}})
+}
+
+// The organizer's address, the alias and the UID are echoed, whatever they
+// hold; the account's addresses are refused everywhere else.
 func TestLeaksAccount(t *testing.T) {
 	t.Parallel()
-	addrs := []gpa.Address{{Email: ""}, {Email: "Marc@acme.com"}, {Email: "second@proton.local"}}
 	for name, tc := range map[string]struct {
-		m    mail.Message
+		e    echo
 		want bool
 	}{
-		"nothing":            {mail.Message{Subject: "Accepted: Lunch", Body: "guest@alias.example.org has accepted", ICS: []byte("SUMMARY:Lunch\r\n")}, false},
-		"subject":            {mail.Message{Subject: "Accepted: call marc@acme.com"}, true},
-		"text, another case": {mail.Message{Body: "ask SECOND@Proton.Local"}, true},
-		"calendar file":      {mail.Message{ICS: []byte("LOCATION:marc@acme.com\r\n")}, true},
-		"across two lines":   {mail.Message{ICS: []byte("LOCATION:marc\r\nSUMMARY:@acme.com\r\n")}, false},
+		"nothing":                          {echo{comment: "See you", location: "marc@acme.org, marc@com"}, false},
+		"a link":                           {echo{location: "https://example.org/?next=%2Fa%2520b%2540c"}, false},
+		"another's address as organizer":   {echo{organizer: "jean-marc@acme.com"}, false},
+		"in another case":                  {echo{organizer: "Jean.Marc@Acme.com"}, false},
+		"a longer domain as organizer":     {echo{organizer: "marc@acme.com.example"}, false},
+		"a UID that ends with the address": {echo{uid: "20261216-marc@acme.com"}, false},
+		"another's address as alias":       {echo{alias: "lists.marc@acme.com"}, false},
+		"all three":                        {echo{alias: "lists.marc@acme.com", organizer: "jean-marc@acme.com", uid: "1-marc@acme.com"}, false},
+
+		"the account as organizer":             {echo{organizer: "marc@ACME.com"}, true},
+		"as organizer, encoded":                {echo{organizer: "marc%40acme.com"}, true},
+		"behind the organizer's address":       {echo{organizer: "boss@example.org?cc=marc@acme.com"}, true},
+		"the account as alias":                 {echo{alias: "marc@acme.com"}, true},
+		"the organizer's name":                 {echo{organizer: "jean-marc@acme.com", cn: "marc@acme.com"}, true},
+		"the organizer's name, encoded":        {echo{cn: `"Jean^nmarc%40acme.com"`}, true},
+		"the organizer's address as its name":  {echo{organizer: "jean-marc@acme.com", cn: "jean-marc@acme.com"}, true},
+		"the title":                            {echo{title: "Lunch with Marc@Acme.com"}, true},
+		"the location":                         {echo{location: "marc@acme.com"}, true},
+		"the comment":                          {echo{comment: "Write to eve@proton.local"}, true},
+		"the title, beside such an organizer":  {echo{organizer: "jean-marc@acme.com", title: "marc@acme.com"}, true},
+		"the organizer's address in the title": {echo{organizer: "jean-marc@acme.com", title: "Call jean-marc@acme.com"}, true},
+		"the alias in the comment":             {echo{alias: "lists.marc@acme.com", comment: "lists.marc@acme.com has accepted"}, true},
+		"the UID in the location":              {echo{uid: "1-marc@acme.com", location: "1-marc@acme.com"}, true},
 	} {
-		if got := leaksAccount(tc.m, addrs); got != tc.want {
+		if got := tc.e.leaks(t); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
 
-	// Each text in the calendar file, as a line of it holds it.
-	for text, want := range map[string]bool{
-		// Another address, which only holds one of the account's.
-		"jean-marc@acme.com":           false,
-		"jean.marc@acme.com":           false,
-		"jean_marc@acme.com":           false,
-		"jeanmarc@acme.com":            false,
-		"2marc@acme.com":               false,
-		"mailto:Jean-Marc@Acme.com":    false,
-		"marc@acme.com.example":        false,
-		"marc@acme.community":          false,
-		"marc@acme.com2":               false,
-		"marc@acme.com-other.example":  false,
-		"jean-\r\n marc@acme.com":      false, // folded
-		"marc@acme.com\r\n .example":   false,
-		"?user=jean%2Dmarc%40acme.com": false,
-		"?user=jean%252Dmarc@acme.com": false,
-		"marc%40acme%2Ecommunity":      false,
-		"marc@acme.org, marc@com":      false,
-
-		// The account's, whatever is around it.
-		"write to marc@acme.com.":                    true,
-		"write to marc@acme.com. Thanks":             true,
-		"marc@acme.com.\\nThanks":                    true,
-		"marc@acme.com-":                             true,
-		"marc@acme.com - his own":                    true,
-		"<marc@acme.com>":                            true,
-		"'marc@acme.com'":                            true,
-		"l'marc@acme.com":                            true,
-		"_marc@acme.com_":                            true,
-		"-marc@acme.com":                             true,
-		"...marc@acme.com...":                        true,
-		"émarc@acme.comé":                            true,
-		"to=marc@acme.com&x=1":                       true,
-		"marc@acme.com/room":                         true,
-		"jean-marc@acme.com, marc@acme.com":          true, // the second one
-		"marc@acme.community marc@acme.com":          true,
-		"mar\r\n c@acme.com":                         true, // folded
-		"marc\r\n\t@acme.com":                        true,
-		"Room 2\\nmarc@acme.com":                     true, // escapes
-		"Room 2\\Nmarc@acme.com":                     true,
-		"Room 2\\\r\n nmarc@acme.com":                true,
-		"C:\\\\marc@acme.com":                        true,
-		"marc@acme.com%2Eexample":                    true, // as written, it ends there
-		"a\\,marc@acme.com\\;x":                      true,
-		"CN=\"Jean^nmarc@acme.com\"":                 true,
-		"CN=\"Jean^'marc@acme.com^'\"":               true,
-		"?user=marc%40acme.com":                      true, // links
-		"?to=mailto%3Amarc@acme.com":                 true,
-		"?to=mailto%3amarc%40acme%2ecom":             true,
-		"?user=%4D%61rc@acme.com":                    true,
-		"?next=%3Fto%3Dmailto%253Amarc%2540acme.com": true,
-		"?next=a%5Cnmarc%40acme.com":                 true, // an escape in a link
-		"marc" + encoded("@", 30) + "acme.com":       true, // too deep to tell
+	// Glued to anything, or behind any escape.
+	for _, text := range []string{
+		"xmarc@acme.com", "jean-marc@acme.com", "<marc@acme.com>", "marc@acme.com.Thanks", "marc@acme.community", "émarc@acme.comé",
+		`Room 2\nmarc@acme.com`, `C:\\marc@acme.com`, `a\,marc@acme.com\;x`, `\u003cmarc@acme.com`, `&lt;marc@acme.com&gt;`, "^nmarc@acme.com",
+		"?user=marc%40acme.com", "?to=mailto%3Amarc@acme.com", "?to=mailto%3amarc%40acme%2ecom", "?user=%4D%61rc@acme.com",
+		"?next=%3Fto%3Dmailto%253Amarc%2540acme.com", `?next=a%5Cnmarc%40acme.com`, "marc@acme.com%2Eexample",
+		"%1eve%40proton.local",                 // not the escape %1e
+		"marc" + encoded("@", 30) + "acme.com", // too deep to tell
 	} {
-		if got := leaksAccount(mail.Message{ICS: []byte("X-TEXT:" + text + "\r\n")}, addrs); got != want {
-			t.Errorf("%q: %v, want %v", text, got, want)
+		for field, e := range map[string]echo{"title": {title: text}, "location": {location: text}} {
+			if !e.leaks(t) {
+				t.Errorf("%q in the %s: not seen", text, field)
+			}
+		}
+	}
+
+	// Wherever the lines are folded.
+	for n := range 80 {
+		pad := strings.Repeat("a ", n/2) + strings.Repeat(",", n%2)
+		if e := (echo{location: strings.ReplaceAll(pad, ",", `\,`) + "marc@acme.com"}); !e.leaks(t) {
+			t.Errorf("after %d characters: not seen", n)
+		}
+		if e := (echo{organizer: "jean-marc@acme.com", cn: `"` + pad + `"`, uid: strings.Repeat("1", n) + "marc@acme.com"}); e.leaks(t) {
+			t.Errorf("an organizer and a UID after %d characters: refused", n)
+		}
+	}
+
+	// Each part of the email alone, and lines that say more than the echoes.
+	in := store.AnswerIntent{From: "guest@alias.example.org", To: "boss@example.org", UID: "uid"}
+	ics := func(line string) mail.Message { return mail.Message{ICS: []byte(line + "\r\n")} }
+	for name, tc := range map[string]struct {
+		m    mail.Message
+		want bool
+	}{
+		"subject":                {mail.Message{Subject: "Accepted: marc@acme.com"}, true},
+		"text":                   {mail.Message{Body: "guest@alias.example.org has accepted: marc@acme.com"}, true},
+		"across two lines":       {ics("LOCATION:marc\r\nSUMMARY:@acme.com"), false},
+		"guest":                  {ics("ATTENDEE:mailto:guest@alias.example.org"), false},
+		"guest's name":           {ics("ATTENDEE;CN=marc@acme.com:mailto:guest@alias.example.org"), true},
+		"the account as guest":   {ics("ATTENDEE:mailto:marc@acme.com"), true},
+		"a parameter of the UID": {ics("UID;X=marc@acme.com:uid"), true},
+		"sent by the account":    {ics(`ORGANIZER;SENT-BY="mailto:marc@acme.com":mailto:boss@example.org`), true},
+	} {
+		if got := leaksAccount(in, tc.m, []gpa.Address{{Email: "marc@acme.com"}}); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
 }

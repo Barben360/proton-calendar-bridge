@@ -130,85 +130,74 @@ func (l *Local) aliasReply(in store.AnswerIntent, msg mail.Message, from *gpa.Ad
 	if strings.Contains(st.Address, "@") { // what the person logs in with
 		addrs = append(slices.Clone(addrs), gpa.Address{Email: st.Address})
 	}
-	if leaksAccount(msg, addrs) {
+	if leaksAccount(in, msg, addrs) {
 		return errLeaksAccount
 	}
 	from.DisplayName = ""
 	return nil
 }
 
-// leaksAccount reports whether m's subject, text or calendar file holds one
-// of addrs, whatever its case. It reads them as written (the calendar file
-// unfolded) and then with their escapes undone, again while that changes
-// something: an escape may hide the address, or stand before it as a letter
-// would ("\nme@…", "%3Ame@…"). In doubt it says yes: an answer refused is
-// better than an address shown.
-func leaksAccount(m mail.Message, addrs []gpa.Address) bool {
-	ics := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(string(m.ICS))
-	text := strings.ToLower(m.Subject + "\n" + m.Body + "\n" + ics)
-	for range maxUnescapes {
-		if slices.ContainsFunc(addrs, func(a gpa.Address) bool { return holdsAddress(text, strings.ToLower(a.Email)) }) {
-			return true
+// leaksAccount reports whether m, the email of in, holds one of addrs
+// anywhere, whatever its case or what it is glued to, but in the values every
+// reply repeats (withoutEchoes). It searches m as written and then
+// percent-decoded (links), again while that changes something. In doubt it
+// says yes: an answer refused is better than an address shown.
+func leaksAccount(in store.AnswerIntent, m mail.Message, addrs []gpa.Address) bool {
+	text := strings.ToLower(withoutEchoes(in, m, addrs))
+	for range maxDecodings {
+		// "%1eve%40…" holds eve@… only while %1e is not decoded.
+		for _, form := range []string{text, strings.ReplaceAll(text, "%40", "@")} {
+			if slices.ContainsFunc(addrs, func(a gpa.Address) bool { return a.Email != "" && strings.Contains(form, strings.ToLower(a.Email)) }) {
+				return true
+			}
 		}
-		plain := strings.ToLower(escapes.ReplaceAllStringFunc(text, unescape))
+		plain := strings.ToLower(percentEncoded.ReplaceAllStringFunc(text, func(e string) string {
+			b, _ := hex.DecodeString(e[1:]) // two hexadecimal digits, as matched
+			return string(b)
+		}))
 		if plain == text {
 			return false
 		}
 		text = plain
 	}
-	return true // nobody writes so many escapes in one another: not known
+	return true // nobody encodes a link so many times: not known
 }
 
-// maxUnescapes bounds the escapes within escapes leaksAccount undoes.
-const maxUnescapes = 10
+// maxDecodings bounds the encodings within encodings leaksAccount undoes.
+const maxDecodings = 10
 
-// escapes are, in lower case, what may stand for another character in a
-// reply: percent-encoding (links), the escapes of iCalendar texts (RFC 5545
-// §3.3.11) and those of its parameters (RFC 6868).
-var escapes = regexp.MustCompile(`%[0-9a-f]{2}|\\[\\,;n]|\^[\^n']`)
+var percentEncoded = regexp.MustCompile(`%[0-9a-f]{2}`) // in lower case
 
-// unescape is the character that e, a match of escapes, stands for.
-func unescape(e string) string {
-	switch {
-	case e[0] == '%':
-		b, _ := hex.DecodeString(e[1:]) // two hexadecimal digits, as matched
-		return string(b)
-	case e[1] == 'n':
-		return "\n"
-	case e == "^'":
-		return `"`
-	}
-	return e[1:]
-}
-
-var (
-	// addressGoesOn is the end of a text after which an address is the end of
-	// a longer one (jean-marc@…, jean.marc@…).
-	addressGoesOn = regexp.MustCompile(`[a-z0-9][._-]?$`)
-	// domainGoesOn is the start of a text before which a domain is the start
-	// of a longer one (….com.example, ….community), unlike a full stop.
-	domainGoesOn = regexp.MustCompile(`^(?:[a-z0-9]|\.[a-z0-9]|-[a-z0-9-]*\.[a-z0-9])`)
-)
-
-// holdsAddress reports whether text holds the address email, both in lower
-// case, and not only as a part of another address. Only what clearly is
-// another address counts as one.
-func holdsAddress(text, email string) bool {
-	if email == "" {
-		return false
-	}
-	for from := 0; ; {
-		i := strings.Index(text[from:], email)
-		if i < 0 {
-			return false
+// withoutEchoes is m's subject, text and calendar file (unfolded) without the
+// three values every reply repeats, which may hold an address of the account
+// though they are not one: the UID, the organizer's address and the alias,
+// each where pcb writes it and whole, the rest of its line kept. An organizer
+// or an alias that is one of addrs, or no plain address, stays.
+func withoutEchoes(in store.AnswerIntent, m mail.Message, addrs []gpa.Address) string {
+	echoes := map[string]string{"UID": in.UID}
+	for name, email := range map[string]string{"ORGANIZER": in.To, "ATTENDEE": in.From} {
+		if plainAddress.MatchString(email) && !slices.ContainsFunc(addrs, func(a gpa.Address) bool { return strings.EqualFold(a.Email, email) }) {
+			echoes[name] = email
 		}
-		start, end := from+i, from+i+len(email)
-		if !addressGoesOn.MatchString(text[max(0, start-2):start]) && !domainGoesOn.MatchString(text[end:]) {
-			return true
-		}
-		from = start + 1
 	}
+	body := m.Body
+	if alias := echoes["ATTENDEE"]; alias != "" {
+		body = strings.TrimPrefix(body, alias+" has ")
+	}
+	lines := strings.Split(strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(string(m.ICS)), "\r\n")
+	for i, line := range lines {
+		name := line[:max(0, strings.IndexAny(line, ":;"))]
+		if v := echoes[strings.ToUpper(name)]; v != "" {
+			lines[i] = strings.TrimSuffix(line, ":"+v) // the value, or what follows its "mailto:"
+		}
+	}
+	// The line break after each value cut keeps what is around it apart.
+	return strings.Join(append([]string{m.Subject, body}, lines...), "\n")
 }
+
+// plainAddress is an address alone: no list, no link's parameters, nothing
+// encoded that could be one of the account's.
+var plainAddress = regexp.MustCompile(`^[^\s@%\\^,;:<>"?&=/]+@[A-Za-z0-9.-]+$`)
 
 // aliasStatusOps plans writes on g, an alias's event: each row they name sent
 // again as stored, its SEQUENCE included, with only those attendees' statuses
