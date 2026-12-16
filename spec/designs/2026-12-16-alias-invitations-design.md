@@ -2,10 +2,10 @@
 
 - **Date**: 2026-12-16
 - **Issue**: https://github.com/Barben360/proton-calendar-bridge/issues/153
-- **Status**: draft, waiting for the author's approval
+- **Status**: approved by the author, 2026-12-16; amended the same day with the results of phase 0 (§9)
 - **Amends once built**: decision 0025 ("Reading the mailbox" and "invitations forwarded from another address", both under *Not done*), the rule of `2026-12-09-invitations-design.md` §4 ("New invitations reach the calendar through Proton's own setting, never through pcb"), `docs/security.md` ("pcb reads no message but the reply it wrote itself")
 
-Marks: **[author]** decided by the author; **[call]** the agent's call, open to correction; **[live]** measured on 2026-12-16 on the test account; **[to measure]** assumed, checked in phase 0.
+Marks: **[author]** decided by the author; **[call]** the agent's call, open to correction; **[live]** measured on 2026-12-16 on the test account (§9); **[source]** read in SimpleLogin's public code, not measured.
 
 ## 1. Why
 
@@ -37,7 +37,7 @@ What would make it a failure even if it works: an email read that is not a forwa
 | B | An agent adds the invitation on request | Medium; mail read on demand only; a moved meeting stays at its old time |
 | **C** | Automatic, behind a switch | Large; reads calendar emails continuously; the only one that stays correct |
 
-**C [author, 2026-12-16]**. Proton never applies the organizer's changes to these events [live: a direct invitation moved 6 s after the email, the alias one never].
+**C [author, 2026-12-16]**. Proton never applies the organizer's changes to these events [live: a direct invitation moved 6 s after the email, the alias one never]. It does one thing, a harmful one: it deletes the changed dates of a series when the series is renumbered (§5.2).
 
 Inside C, how pcb learns of new emails:
 - **The message list, filtered, after each sync pass [call].** One call when nothing is new, a position in time to remember, nothing to replay.
@@ -48,8 +48,8 @@ Inside C, how pcb learns of new emails:
 ### 4.1 Which emails
 
 After a sync pass that got through, and at most once a minute **[call]**:
-1. `GET /mail/v4/messages` with `LabelID=15` (all mail but Spam and Trash), `Attachments=1`, `Begin` = the last position minus 10 minutes, oldest first, every page [to measure: these filters with pcb's client identity].
-2. Keep a message when its metadata says `Sender.IsSimpleLogin` = 1 [live] **and** `AttachmentInfo` lists `text/calendar` or `application/ics` [to measure on a forwarded email].
+1. `GET /mail/v4/messages` with `LabelID=15` (all mail but Spam and Trash), `Attachments=1`, `Begin` = the last position minus 10 minutes, oldest first, every page by `Page` and `PageSize` (`Limit` is ignored) [live].
+2. Keep a message when its metadata says `Sender.IsSimpleLogin` = 1 [live] **and** `AttachmentInfo` lists `text/calendar` or `application/ics` [live].
 3. Skip one whose ID was already handled.
 4. Read that message (`GET /mail/v4/messages/{id}`) for its header and attachment list, then download and decrypt its calendar attachment, at most 1 MiB. The body is in the answer, encrypted: pcb never decrypts it.
 
@@ -63,12 +63,12 @@ Nothing of any other message is kept or logged: metadata of the page is dropped 
 
 | Field | Used for |
 |---|---|
-| `X-SimpleLogin-Envelope-To` | the alias; must be an `ATTENDEE` of the event |
+| `X-SimpleLogin-Envelope-To` | the alias; must be an `ATTENDEE` of a `REQUEST` |
 | `Reply-To` | the reverse alias: where an answer goes |
 | `X-SimpleLogin-Original-From`, else `From` | who sent it (§4.3). Never written to: it is the organizer's real address [live] |
 
 The email is ignored, with its reason in the activity list, when:
-- the alias header is missing or the alias is not an attendee;
+- the alias header is missing, or the alias is not an attendee of a `REQUEST`. A `CANCEL` need not name it: Google sends some with no attendee at all [live]. It is matched on the record's UID, alias and organizer;
 - one of the account's own addresses is an attendee too: Proton handles it;
 - the calendar file does not parse, or is not `METHOD:REQUEST` or `CANCEL`.
 
@@ -79,7 +79,8 @@ A missing `Reply-To`, or one equal to the organizer's or the original sender's a
 Anyone who knows an alias can make an event appear, as anyone who knows the Proton address can today. They can do no more:
 - an update or cancellation is applied only to an event pcb added itself, for the same `ORGANIZER` and the same alias, **and from a known sender**: the one whose email added the event, or the `ORGANIZER`'s own address **[call]**. `ORGANIZER` alone proves nothing, as any other guest holds the file and could move the meeting. The first sender counts because a shared calendar or a booking tool does not send from the `ORGANIZER`'s address. An update from anyone else (an assistant, say) is ignored and shown in the activity list;
 - the stored reverse alias is replaced only by an email that passes this check, so a forged update cannot redirect the answers;
-- a message Proton flags as phishing, suspicious or failing DMARC is ignored. Whether SimpleLogin refuses forged senders before forwarding is [to measure];
+- a message Proton flags as phishing, suspicious or failing DMARC is ignored, and so is one whose subject SimpleLogin starts with `[Possible phishing attempt]`;
+- **accepted limit [author]**: SimpleLogin quarantines or marks a forged sender whose domain publishes a DMARC policy, and forwards the others unmarked [source]. A forged change from a domain without DMARC therefore cannot be told from a real one. `docs/security.md` says so;
 - an email whose UID is already in the calendar without pcb having added it changes nothing;
 - at most 20 new events an hour per account **[call]**; the rest wait for the next hour.
 
@@ -93,25 +94,30 @@ A sealed per-account file, `aliases.sealed`, beside `answers.sealed`: the positi
 
 ### 5.2 Writing
 
-Through `events/sync`, as pcb's other events, into the account's default calendar; without one, the first writable calendar **[call]**. The event carries the organizer, every attendee with its token, `IsOrganizer: 0`, and the calendar's default alarms [live, but for the alarms: written without any].
+Through `events/sync`, as pcb's other events, into the account's default calendar; without one, the first writable calendar **[call]**. The event carries the organizer, every attendee with its token, `IsOrganizer: 0`, and the calendar's default alarms (`Notifications: null`, kept as such by Proton) [live].
 
 | Email | Effect |
 |---|---|
 | `REQUEST`, unknown UID | the event is added, answer "none yet" or the one the file carries for the alias |
 | `REQUEST`, newer | the organizer's content replaces the old; color, notes and alarms the person set are kept |
 | `REQUEST` with `RECURRENCE-ID` | that occurrence is added or replaced |
-| `CANCEL` | `STATUS:CANCELLED`, as Proton does for direct invitations (E20); for one occurrence, on that occurrence |
+| `CANCEL` | `STATUS:CANCELLED` and the `SEQUENCE` on the stored event, whose attendees and content are kept (the file may carry none), as Proton does for direct invitations (E20). For a whole series, on its changed dates too: Google sends one `CANCEL` and does not name them [live] |
+| `CANCEL` with `RECURRENCE-ID` | the same on that occurrence, added from the series if no row holds it |
 | older or equal | nothing |
 
-**A newer `REQUEST` for a whole series**: the occurrences in the file are written; the other single occurrences already stored are kept if the series' times and recurrence did not change, removed if they did, as for a direct invitation (E20 15.7). Proton refuses an occurrence whose `SEQUENCE` is below its series', so a kept one is raised. The record, not the row, therefore holds the organizer's `SEQUENCE`, and the reply uses the record's.
+**A newer `REQUEST` for a whole series**: the occurrences in the file are written; the other single occurrences already stored are kept if the series' times and recurrence did not change, removed if they did, as for a direct invitation (E20 15.7). Proton refuses an occurrence whose `SEQUENCE` is below its series', so a kept one is raised.
 
-**One date of a series the person is not invited to as a whole**: added as that single occurrence, visible but not answerable, as pcb does today for a direct one (`pcb:invitation-occurrence`). It is replaced when the series arrives [to measure: that Proton accepts it].
+What Google sends [live]: after a change of title, the series with its `SEQUENCE` unchanged, then each changed date again; after a change of time, a `CANCEL` of each changed date, then the series with a higher `SEQUENCE`, which may be below that of the dates just cancelled. So the `SEQUENCE` is compared per occurrence, never across them.
+
+**Proton deletes the changed dates by itself [live].** When a `REQUEST` for the series arrives with a higher `SEQUENCE`, its server removes every changed-date row within seconds and leaves the series' row as it was. With Google this is what pcb would do. For an organizer that raises the `SEQUENCE` without moving the series, pcb puts the dates back: the record keeps the calendar file of each changed date. A changed-date row that is gone while the series' row is there is therefore never read as the person's deletion. The record, not the row, holds the organizer's `SEQUENCE`, and the reply uses the record's.
+
+**One date of a series the person is not invited to as a whole**: added as that single occurrence, visible but not answerable, as pcb does today for a direct one (`pcb:invitation-occurrence`). It is kept as the series' changed date when the series arrives [live: Proton accepts both, in that order]. Such an event has no series row: its deletion by the person is remembered for that date only, and an invitation to the series still adds it.
 
 "Newer" is a higher `SEQUENCE`, or the same one with a later `DTSTAMP` (RFC 5546 §2.1.5).
 
-**The answer on an update [call].** The update's `PARTSTAT` for the alias is taken. When it says `NEEDS-ACTION`, an earlier answer is kept if the times and the recurrence did not change, and reset if they did, as Proton resets a direct invitation (E20 15.1). An update written (`DTSTAMP`) before the person's last answer never changes that answer.
+**The answer on an update [call].** The update's `PARTSTAT` for the alias is taken. When it says `NEEDS-ACTION`, an earlier answer is kept if the times and the recurrence did not change, and reset if they did, as Proton resets a direct invitation (E20 15.1). Google does the same itself: `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time [live]. An update written (`DTSTAMP`) before the person's last answer never changes that answer.
 
-**An event the person deleted** stays deleted: when a row pcb added is gone, pcb looks for its UID in the account's other calendars. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored.
+**An event the person deleted** stays deleted: when the event's row (for a series, the series' own) is gone, pcb looks for its UID in the account's other calendars. Found, it was moved, and the record follows it. Not found, the record is marked and later emails for it are ignored.
 
 An email whose write fails is tried again at the next passes, with the answers' delays (30 s, 2 min, 10 min, hourly). The others are not held back.
 
@@ -156,7 +162,7 @@ Each phase is one pull request, after phase 0.
 
 | Phase | Content |
 |---|---|
-| 0 | Live, on the test account: the list's filters, flags and `AttachmentInfo`; a forged sender through SimpleLogin; an invitation to one date only; a series, one moved and one cancelled occurrence; a Proton organizer; an update after an answer (what `PARTSTAT` Google sends); the default alarms; whether a cancellation shows in Proton's apps |
+| 0 (done) | Live, on the test account: the list's filters, flags and `AttachmentInfo`; a forged sender through SimpleLogin; an invitation to one date only; a series, one moved and one cancelled occurrence; a Proton organizer; an update after an answer (what `PARTSTAT` Google sends); the default alarms; whether a cancellation shows in Proton's apps |
 | 1 | `internal/proton/mail`: list, read, decrypt. `aliases.sealed`. Fake Proton: messages and attachments |
 | 2 | Adding, updating, cancelling; the switch in the CLI and ctl; the alert |
 | 3 | Answering |
@@ -164,6 +170,23 @@ Each phase is one pull request, after phase 0.
 
 The switch is hidden from the CLI's help and from pcb-ui until phase 4 **[call]**.
 
-**Stop and come back to the author** if phase 0 shows that the list does not name the attachment types (pcb would have to open every email with an attachment from SimpleLogin), that forged senders get through unmarked, or that a series cannot be written faithfully.
+**Stop and come back to the author** (none of these happened) if phase 0 shows that the list does not name the attachment types (pcb would have to open every email with an attachment from SimpleLogin), that forged senders get through unmarked, or that a series cannot be written faithfully.
 
 Tests run against the fake Proton. Each row and rule of §5.2, each refusal of §4 and §6 and each failure named in §2 has a test that fails without it. The exactly-once restart tests of the answers also run on an alias event.
+
+## 9. Phase 0 results
+
+On 2026-12-16, on the test account, with Google Calendar as the organizer and SimpleLogin's hosted service.
+
+| Question | Result |
+|---|---|
+| The list's filters | `LabelID`, `Attachments`, `Begin`, `Sort` and `Desc` work with pcb's client identity; `AttachmentInfo` names `text/calendar` and `application/ics` on every forwarded invitation |
+| A series, a moved date, a cancelled date | each written and read back as the organizer sent it |
+| One date alone, then the series | both accepted |
+| A whole series changed after its dates | written; Proton deletes the changed dates on a higher `SEQUENCE` (§5.2) |
+| Answering | `accepted` on a single event and on a series reached Google; the series' answer covers its moved date |
+| The answer after an update | `ACCEPTED` after a change of title, `NEEDS-ACTION` after a change of time |
+| Cancellation | Proton applies none of them to an alias event, for a date, a series or a single event; pcb's `STATUS:CANCELLED` is accepted |
+| Default alarms | `null` is accepted and kept |
+
+Not measured, moved to the live check of phase 4: a Proton organizer, how Proton's apps show a cancelled alias event, and a forged sender (known from SimpleLogin's source only).
