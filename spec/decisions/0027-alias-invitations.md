@@ -9,9 +9,10 @@ Design: `spec/designs/2026-12-16-alias-invitations-design.md`, whose §9 holds w
 - **The aliases switch.** Per account, off by default: `pcb account aliases on|off`, ctl, `pcb-ui`. Turning it on needs Proton to allow mail, else exit 10. Off, pcb reads no received email. `pcb logout` turns it off and deletes its records.
 - **Reading.** After a sync pass, at most once a minute, the message list since the last position. Opened: only an email that Proton marks as SimpleLogin's (`Sender.IsSimpleLogin`) and that has a calendar file. Its body is never decrypted.
 - **Writing.** Through `events/sync`, into the default calendar. A sealed record per event (`aliases.sealed`), saved before each write, holds what the organizer last sent, the alias and the address to reply to. The record, not the stored row, decides what is newer, what the person deleted, and which dates to put back when Proton deletes them.
-- **Who may change an event.** The organizer's own address, or the sender whose email added the event.
-- **Answering.** With the answers switch on too, by the paths and the exactly-once steps of decision 0025. The email goes from the mailbox's address to SimpleLogin's reverse alias, and the status is recorded by writing the event again.
-- **Refusals.** Aliases switch off: `pcb:aliases-off`. No usable reverse alias: `pcb:alias-no-reply`. A reply that holds one of the account's addresses: `pcb:reply-not-sent`, final, nothing sent.
+- **Who may change an event.** The organizer's own address or, until an email from there arrives, the sender whose email added the event. The copy sent to a second alias invited to the event changes nothing and is not shown. An email in which one of the headers pcb reads comes twice is not used.
+- **Answering.** With the answers switch on too, by the paths and the exactly-once steps of decision 0025. The email goes from the mailbox's address to SimpleLogin's reverse alias (`Reply-To`, or `From` when the sender set none), and the status is recorded by writing the event again.
+- **Own address invited too.** An answer from one of the account's addresses stays a direct one, whatever the record and the switch say, and that address is preferred to the alias. An answer as the alias never leaves directly.
+- **Refusals**, of an answer as the alias. Aliases switch off: `pcb:aliases-off`. No usable reverse alias: `pcb:alias-no-reply`. A reply that holds one of the account's addresses: `pcb:reply-not-sent`, final, nothing sent.
 - **Alert.** `alias-mail-unread`, a warning after an hour without being able to read the mail, or to read or write `aliases.sealed`; `pcb-ui` notifies it. Its fix is the cause's: a logout, which deletes the unfinished answers, the activity and the records, is named for a damaged file only.
 
 Why:
@@ -25,7 +26,7 @@ Why:
 Consequences and limits:
 - pcb now reads received email, and changes the calendar without an action of the person's, for these events only.
 - A forged change from a domain without DMARC cannot be told from a real one (author). `docs/security.md` says so.
-- The first sender is not checked against the organizer: a guest who writes to the alias before the organizer does can change the event from then on, and receives the answers until a later email from the organizer is applied. `docs/security.md` says so.
+- The first sender is not checked against the organizer: a guest who writes to the alias before the organizer does can change the event and receives the answers until an email from the organizer's address arrives. `docs/security.md` says so.
 - A single date deleted while its series stays can come back, as Proton deletes such dates by itself too.
 - The address check does not know other spellings of an address (`name+tag@`, the same name on another Proton domain), and refuses an address that contains one of the account's.
 - After a logout, only events whose invitation came from the organizer's own address in the last 30 days are taken up again.
