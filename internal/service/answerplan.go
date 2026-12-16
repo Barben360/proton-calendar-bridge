@@ -211,8 +211,9 @@ func (pl *planner) keyless(email string) bool {
 // what the render serves (account.served) is the answer, given from that
 // line's address. There is none when no line differs. When several do, they
 // must give the same answer, and only the first stored one is answered, the
-// alias of Defaults.Alias last: one REPLY for one PUT, from that address. The other addresses' changed lines
-// get no email and no status: they read back as Proton holds them.
+// alias of Defaults.Alias last: one REPLY for one PUT, from that address. The
+// other addresses' changed lines get no email and no status: they read back as
+// Proton holds them.
 //
 // Refused (RefuseInvitation): a value other than ACCEPTED, TENTATIVE or
 // DECLINED, an address pcb cannot send from (Defaults.Keyless), and two

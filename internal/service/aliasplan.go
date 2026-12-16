@@ -247,9 +247,10 @@ type aliasPlanner struct {
 // address alone.
 //
 // Not newer, a deleted event, the cancellation of an unknown one and the copy
-// sent to another alias of the person (copyFor) plan nothing, Kind empty. An event whose own row is gone (for single dates,
-// the date's) was deleted by the person: the record says so from then on.
-// The caller first looks for it in the other calendars.
+// sent to another alias of the person (copyFor) plan nothing, Kind empty. An
+// event whose own row is gone (for single dates, the date's) was deleted by
+// the person: the record says so from then on. The caller first looks for it
+// in the other calendars.
 //
 // Errors are faults and, as *WriteRefusal, rows pcb cannot read or may not
 // write again.

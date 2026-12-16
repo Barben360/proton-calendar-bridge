@@ -315,9 +315,9 @@ type aliasPlace struct {
 // calendar, at Proton: the cache may not show a move yet, and what is taken
 // as deleted is never written again. So is an event none of whose rows pcb
 // saw: one the last pass could not read there would be added twice. A calendar
-// that cannot be read is an error: the email waits. elsewhere is which dates the calendars
-// not opened hold then: the person moved some of the event's single dates
-// alone.
+// that cannot be read is an error: the email waits. elsewhere is which dates
+// the calendars not opened hold then: the person moved some of the event's
+// single dates alone.
 func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEvent) (w *write, g cache.Group, elsewhere datesElsewhere, err error) {
 	fail := func(err error) (*write, cache.Group, datesElsewhere, error) { return nil, cache.Group{}, nil, err }
 	cals, err := l.aliasCalendars(ctx)

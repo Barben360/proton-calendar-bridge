@@ -41,8 +41,8 @@ const almostAllMail = "15"
 // Sender are written as they are into the headers X-SimpleLogin-Envelope-To,
 // Reply-To and X-SimpleLogin-Original-From (they may carry a display name; an
 // empty one leaves its header out). From is the sender of the email itself
-// (default: the forwarder), Extra more header lines after those. ICS is the calendar attachment, sealed to
-// the user's address key; MIMEType is its type (default text/calendar). At is
+// (default: the forwarder), Extra more header lines after those. ICS is the
+// calendar attachment, sealed to the user's address key; MIMEType is its type (default text/calendar). At is
 // the delivery time (default: the fake's now), Flags Proton's message flags.
 // NotSimpleLogin makes Proton's own mark of the sender 0, Spam files the email
 // under Spam.
