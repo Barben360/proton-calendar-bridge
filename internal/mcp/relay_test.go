@@ -190,9 +190,7 @@ func TestRelayServesBothProtocolVersions(t *testing.T) {
 			if got := accountsOf(mustCall(t, cs, "status", nil)); !slices.Equal(got, []string{"alice@example.com", "bob@example.com"}) {
 				t.Errorf("status accounts = %v", got)
 			}
-			if n := r.srv.LiveSessions()[mcp.EntryRelay]; n != 1 {
-				t.Errorf("relay sessions = %d, want 1", n)
-			}
+			wantSessions(t, r.srv, mcp.EntryRelay, 1)
 			_ = cs.Close()
 			if err := ended(t, done); err != nil {
 				t.Errorf("RelayDial after the end of stdin = %v, want nil", err)
@@ -355,9 +353,7 @@ func TestRelayAnswersRetryWhenItsDaemonEnds(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the next call was not answered by the new daemon")
 	}
-	if n := second.srv.LiveSessions()[mcp.EntryRelay]; n != 1 {
-		t.Errorf("the new daemon has %d relay sessions, want 1", n)
-	}
+	wantSessions(t, second.srv, mcp.EntryRelay, 1)
 }
 
 // A daemon that answers the relay's requests without serving them (here a
