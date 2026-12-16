@@ -196,6 +196,13 @@ func (c *Client) SetAnswers(ctx context.Context, accountID string, on bool) (ser
 	return res, err
 }
 
+// SetAliases turns the account's aliases switch on or off (Hub.SetAliases).
+func (c *Client) SetAliases(ctx context.Context, accountID string, on bool) (service.AccountInfo, error) {
+	var res service.AccountInfo
+	err := c.post(ctx, accountRoute(accountID, "aliases"), AliasesRequest{On: on}, &res)
+	return res, err
+}
+
 // Answers is the account's answers switch and its activity (Hub.Answers);
 // accountID is a selector.
 func (c *Client) Answers(ctx context.Context, accountID string) (service.AnswersView, error) {

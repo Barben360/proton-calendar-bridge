@@ -65,6 +65,7 @@ type stubHub struct {
 	caldav     []string                       // "selector=on|off"
 	mcp        []string                       // "selector=on|off"
 	answers    []string                       // "selector=on|off"
+	aliases    []string                       // "selector=on|off"
 	views      map[string]service.AnswersView // by account ID
 }
 
@@ -189,6 +190,17 @@ func (h *stubHub) SetAnswers(_ context.Context, selector string, on bool) (servi
 		h.answers = append(h.answers, selector+"="+map[bool]string{true: "on", false: "off"}[on])
 		h.mu.Unlock()
 		i.Answers = on
+	}
+	return i, err
+}
+
+func (h *stubHub) SetAliases(_ context.Context, selector string, on bool) (service.AccountInfo, error) {
+	i, err := h.find(selector)
+	if err == nil {
+		h.mu.Lock()
+		h.aliases = append(h.aliases, selector+"="+map[bool]string{true: "on", false: "off"}[on])
+		h.mu.Unlock()
+		i.Aliases = on
 	}
 	return i, err
 }
@@ -1475,6 +1487,43 @@ func TestCtlSetAnswers(t *testing.T) {
 		if resp, _ := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/answers", strings.NewReader(body)); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("body %q: HTTP %d, want 400", body, resp.StatusCode)
 		}
+	}
+}
+
+// The aliases route round-trips through the Hub by ID and by address, an
+// unknown account is a command error, a body without "on" is no request, and
+// the path takes no other method.
+func TestAliasesRoute(t *testing.T) {
+	t.Parallel()
+	hub := newHub(service.Status{Phase: "ready"})
+	hub.infos = append(hub.infos, service.AccountInfo{ID: idB, Address: addrB})
+	s := serve(t, &ctl.Server{Hub: hub, Daemon: daemon()})
+	c := dial(t, s.path)
+	ctx := t.Context()
+	info, err := c.SetAliases(ctx, idB, true)
+	if err != nil || info.ID != idB || !info.Aliases || info.Answers {
+		t.Fatalf("SetAliases on = %+v, %v", info, err)
+	}
+	if info, err = c.SetAliases(ctx, addrB, false); err != nil || info.ID != idB || info.Aliases {
+		t.Fatalf("SetAliases off by address = %+v, %v", info, err)
+	}
+	hub.mu.Lock()
+	got, answers := slices.Clone(hub.aliases), len(hub.answers)
+	hub.mu.Unlock()
+	if !slices.Equal(got, []string{idB + "=on", addrB + "=off"}) || answers != 0 {
+		t.Errorf("hub calls = %v, answers calls %d", got, answers)
+	}
+	if _, err := c.SetAliases(ctx, "nobody", true); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("unknown account: %v, want exit 2", err)
+	}
+	for _, body := range []string{``, `{}`, `{"on":"yes"}`} {
+		if resp, _ := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/aliases", strings.NewReader(body)); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("body %q: HTTP %d, want 400", body, resp.StatusCode)
+		}
+	}
+	resp, _ := raw(t, s.path, http.MethodGet, "/v2/accounts/"+idA+"/aliases", nil)
+	if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "POST" {
+		t.Errorf("GET: HTTP %d, Allow %q; want 405 and POST", resp.StatusCode, resp.Header.Get("Allow"))
 	}
 }
 

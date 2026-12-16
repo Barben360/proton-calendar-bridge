@@ -594,7 +594,7 @@ func (h *Hub) info(a *hubAccount) AccountInfo {
 	info := AccountInfo{ID: a.id, Address: d.address, Pending: d.pending, CalDAV: switchOn(d.st.CalDAV)}
 	info.MCPMode = mcpMode(d.st)
 	info.MCP = info.MCPMode != MCPOff
-	info.Answers = d.st.Answers
+	info.Answers, info.Aliases = d.st.Answers, d.st.Aliases
 	h.mu.Lock()
 	if a.stopped != nil {
 		s := *a.stopped
@@ -1338,20 +1338,8 @@ func (h *Hub) SetMCP(ctx context.Context, selector string, mode MCPMode) (Accoun
 // same, the error is Blocked, and a running Serve ends them itself.
 func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (AccountInfo, error) {
 	if on {
-		a, err := h.pick(selector)
-		if err != nil {
+		if err := h.needMail(ctx, selector, "send", "answering invitations stays off"); err != nil {
 			return AccountInfo{}, err
-		}
-		ok, err := a.local.MailAvailable(ctx)
-		switch {
-		case err != nil:
-			var ee *exitcode.Error
-			if errors.As(err, &ee) {
-				return AccountInfo{}, err
-			}
-			return AccountInfo{}, blocked("could not ask Proton whether it lets pcb send email: "+err.Error(), "try again")
-		case !ok:
-			return AccountInfo{}, mustAct("Proton does not let pcb send email for this account", "answering invitations stays off")
 		}
 	}
 	info, err := h.setSwitch(ctx, selector, "answers", func(s *store.State) { s.Answers = on })
@@ -1375,6 +1363,45 @@ func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (Account
 		return info, blocked("the answers switch is off, but unfinished answers could not be ended", "turn it off again; pcb serve ends them too")
 	}
 	return info, nil
+}
+
+// SetAliases sets the account's aliases switch, in its state.json: turning it
+// on needs Proton to allow mail, as SetAnswers does (a MustAct without it,
+// Blocked on a Proton answer that is neither yes nor no, nothing written
+// either way). Turning it off writes at once and stops the reading at once;
+// the events and the records stay, so that turning it on again goes on from
+// where it stopped. It does not touch the answers switch: aliases on with
+// answers off adds the events, which are read only.
+func (h *Hub) SetAliases(ctx context.Context, selector string, on bool) (AccountInfo, error) {
+	if on {
+		if err := h.needMail(ctx, selector, "read", "invitations sent to your aliases stay off"); err != nil {
+			return AccountInfo{}, err
+		}
+	}
+	return h.setSwitch(ctx, selector, "aliases", func(s *store.State) { s.Aliases = on })
+}
+
+// needMail is nil when Proton allows mail for the account: a MustAct when it
+// does not, whose message says what pcb could not do (verb: send or read)
+// and whose hint what stays off; Blocked when Proton does not say; the
+// exit error itself when the account cannot be picked or is not signed in.
+func (h *Hub) needMail(ctx context.Context, selector, verb, stays string) error {
+	a, err := h.pick(selector)
+	if err != nil {
+		return err
+	}
+	ok, err := a.local.MailAvailable(ctx)
+	switch {
+	case err != nil:
+		var ee *exitcode.Error
+		if errors.As(err, &ee) {
+			return err
+		}
+		return blocked("could not ask Proton whether it lets pcb "+verb+" email: "+err.Error(), "try again")
+	case !ok:
+		return mustAct("Proton does not let pcb "+verb+" email for this account", stays)
+	}
+	return nil
 }
 
 // Answers is the account's answers switch and its activity, newest first

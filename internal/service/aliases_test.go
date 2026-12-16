@@ -248,6 +248,38 @@ func TestAliasesOffReadsNoMail(t *testing.T) {
 	}
 }
 
+// Turning the switch off stops the reading and keeps the events and their
+// records; turned on again, what arrived meanwhile is read from where it
+// stopped, an update of the event included. The Hub writes the switch to
+// state.json as setSwitch does (TestSetAliasesOnAndOff).
+func TestSetAliasesOffStopsReading(t *testing.T) {
+	t.Parallel()
+	const other = "other@x"
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.setSwitch(t, false)
+	moved := aliasDay.Add(time.Hour)
+	a.mail(invite{title: "Kickoff moved", start: moved, seq: 1})
+	a.mail(invite{uid: other, title: "Another"})
+	a.pass(t, 5*time.Minute)
+	if ev := a.event(t, aliasUID); ev.Deleted || ev.Adding() {
+		t.Fatalf("record %+v: want it kept", ev)
+	}
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.wantStarts(t, other)
+	a.wantActivity(t, "Kickoff: Added from your alias")
+	reads := a.listings() + a.opened()
+	a.pass(t, 5*time.Minute)
+	if n := a.listings() + a.opened(); n != reads {
+		t.Errorf("%d calls to the mailbox with the switch off", n-reads)
+	}
+	a.setSwitch(t, true)
+	a.pass(t, 5*time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(moved))
+	a.wantStarts(t, other, icsTime(aliasDay))
+	a.wantActivity(t, "Kickoff: Added from your alias", "Kickoff moved: Updated by the organizer", "Another: Added from your alias")
+}
+
 func TestAliasEventAppears(t *testing.T) {
 	t.Parallel()
 	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {

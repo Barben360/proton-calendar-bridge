@@ -235,6 +235,7 @@ type AccountInfo struct {
 	MCP     bool      `json:"mcp"`
 	MCPMode MCPMode   `json:"mcp_mode"`
 	Answers bool      `json:"answers"`
+	Aliases bool      `json:"aliases"`
 	Stopped *StopInfo `json:"stopped,omitempty"`
 }
 

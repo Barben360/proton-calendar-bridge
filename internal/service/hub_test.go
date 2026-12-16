@@ -1782,6 +1782,79 @@ func TestSetAnswersOnAndOff(t *testing.T) {
 	}
 }
 
+// Turning the aliases switch on needs Proton to allow mail, as the answers'
+// does: without it, a MustAct that says what stays off, and state.json is
+// not touched.
+func TestSetAliasesNeedsMail(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	before, _ := answersState(t, e, ra.Account)
+	e.f.DenyMail(true)
+	_, err := h.SetAliases(t.Context(), userA, true)
+	if exitcode.From(err) != exitcode.MustAct {
+		t.Fatalf("SetAliases(on) without mail = %v, want exit 10", err)
+	}
+	if got := err.Error(); !strings.Contains(got, "Proton does not let pcb read email for this account") {
+		t.Errorf("message = %q", got)
+	}
+	if got := exitcode.HintOf(err); got != "invitations sent to your aliases stay off" {
+		t.Errorf("hint = %q", got)
+	}
+	if after, st := answersState(t, e, ra.Account); after != before || st.Aliases {
+		t.Errorf("state.json after the refusal: %s, was %s", after, before)
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || got.Aliases {
+		t.Errorf("account after the refusal: %+v, want Aliases off", got)
+	}
+	// A Proton that does not say is Blocked, and writes nothing either.
+	e.f.DenyMail(false)
+	for range 3 {
+		e.f.FailNext(http.MethodGet, "/mail/v4/settings", http.StatusServiceUnavailable, 0, 0)
+	}
+	if _, err := h.SetAliases(t.Context(), userA, true); exitcode.From(err) != exitcode.Blocked {
+		t.Fatalf("SetAliases(on) on a 503 = %v, want exit 20", err)
+	}
+	if after, _ := answersState(t, e, ra.Account); after != before {
+		t.Errorf("state.json after the error: %s, was %s", after, before)
+	}
+}
+
+// The aliases switch is written on its own: the answers' stays off, and off
+// needs no mail.
+func TestSetAliasesOnAndOff(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	if got := find(h.Accounts(), ra.Account); got == nil || got.Aliases {
+		t.Fatalf("a new account: %+v, want Aliases off", got)
+	}
+	info, err := h.SetAliases(t.Context(), userA, true)
+	if err != nil || !info.Aliases || info.Answers || info.ID != ra.Account {
+		t.Fatalf("SetAliases(on) = %+v, %v", info, err)
+	}
+	if _, st := answersState(t, e, ra.Account); !st.Aliases || st.Answers {
+		t.Errorf("state.json after on: %+v, want aliases only", st)
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || !got.Aliases {
+		t.Errorf("Accounts after on: %+v", got)
+	}
+	e.f.DenyMail(true)
+	if info, err = h.SetAliases(t.Context(), userA, false); err != nil || info.Aliases {
+		t.Fatalf("SetAliases(off) = %+v, %v", info, err)
+	}
+	if raw, st := answersState(t, e, ra.Account); st.Aliases || strings.Contains(raw, "aliases") {
+		t.Errorf("state.json after off: %s", raw)
+	}
+	if _, err := h.SetAliases(t.Context(), "nobody@x", false); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("SetAliases of an unknown account = %v, want exit 2", err)
+	}
+}
+
 // A signed-out account cannot turn the switch on (it has no session to ask
 // Proton with); the refusal says to log in and writes nothing.
 func TestSetAnswersSignedOutRefused(t *testing.T) {

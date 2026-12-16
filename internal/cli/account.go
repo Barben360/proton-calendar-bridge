@@ -17,7 +17,7 @@ import (
 
 func (a *app) newAccount() *cobra.Command {
 	return Group("account", "The Proton accounts pcb holds (add one with pcb login)",
-		a.newAccountList(), a.newAccountCalDAV(), a.newAccountMCP(), a.newAccountAnswers(), a.newAccountRestart(), a.newAccountRemove())
+		a.newAccountList(), a.newAccountCalDAV(), a.newAccountMCP(), a.newAccountAnswers(), a.newAccountAliases(), a.newAccountRestart(), a.newAccountRemove())
 }
 
 // accountEntry is one account of pcb account list: what the Hub says of
@@ -261,6 +261,32 @@ func (a *app) newAccountAnswers() *cobra.Command {
 
 // parseAnswers reads the operand of pcb account answers.
 func parseAnswers(arg string) (accountChange, string, error) {
+	return parseOnOff(arg,
+		func(ctx context.Context, c *ctl.Client, id string, on bool) (service.AccountInfo, error) {
+			return c.SetAnswers(ctx, id, on)
+		},
+		func(ctx context.Context, h Hub, id string, on bool) (service.AccountInfo, error) {
+			return h.SetAnswers(ctx, id, on)
+		})
+}
+
+// parseAliases reads the operand of pcb account aliases.
+func parseAliases(arg string) (accountChange, string, error) {
+	return parseOnOff(arg,
+		func(ctx context.Context, c *ctl.Client, id string, on bool) (service.AccountInfo, error) {
+			return c.SetAliases(ctx, id, on)
+		},
+		func(ctx context.Context, h Hub, id string, on bool) (service.AccountInfo, error) {
+			return h.SetAliases(ctx, id, on)
+		})
+}
+
+// parseOnOff reads on or off into the change that sets a switch, through
+// the daemon or in process.
+func parseOnOff(arg string,
+	daemon func(ctx context.Context, c *ctl.Client, id string, on bool) (service.AccountInfo, error),
+	local func(ctx context.Context, h Hub, id string, on bool) (service.AccountInfo, error),
+) (accountChange, string, error) {
 	var on bool
 	switch arg {
 	case "on":
@@ -271,12 +297,23 @@ func parseAnswers(arg string) (accountChange, string, error) {
 	}
 	return accountChange{
 		daemon: func(ctx context.Context, c *ctl.Client, id string) (service.AccountInfo, error) {
-			return c.SetAnswers(ctx, id, on)
+			return daemon(ctx, c, id, on)
 		},
 		local: func(ctx context.Context, h Hub, id string) (service.AccountInfo, error) {
-			return h.SetAnswers(ctx, id, on)
+			return local(ctx, h, id, on)
 		},
 	}, arg, nil
+}
+
+// newAccountAliases is pcb account aliases on|off, hidden until the switch
+// is shown everywhere: it turns on the events of the invitations that
+// SimpleLogin forwards from an email alias.
+func (a *app) newAccountAliases() *cobra.Command {
+	c := a.adapterSwitch("aliases", "Aliases", "on|off", "on or off",
+		"Turn on or off the invitations sent to the account's email aliases (SimpleLogin): on, they appear in the calendar "+
+			"(needs Proton to allow mail for the account; off by default)", parseAliases)
+	c.Hidden = true
+	return c
 }
 
 // accountAnswers reads the account's answers view: from the daemon when one

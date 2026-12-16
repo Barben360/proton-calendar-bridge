@@ -30,6 +30,7 @@ const (
 	CodeAnswerOutcomeUnknown = "answer-outcome-unknown"
 	CodeAnswerNotRecorded    = "answer-not-recorded"
 	CodeMailScopeMissing     = "mail-scope-missing"
+	CodeAliasMailUnread      = "alias-mail-unread"
 
 	SeverityError   = "error"
 	SeverityWarning = "warning"
@@ -43,6 +44,9 @@ const (
 	// notRecordedErrorAfter is how long an answer Proton does not hold yet
 	// stays a warning.
 	notRecordedErrorAfter = 24 * time.Hour
+	// aliasMailUnreadAfter is how long the failures to read the invitations
+	// sent to the aliases last before they raise an alert.
+	aliasMailUnreadAfter = time.Hour
 )
 
 const certFix = "renew caldav.tls_cert; a generated one is renewed by restarting pcb"
@@ -166,6 +170,7 @@ func healthAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix
 		}
 	}
 	answerAlerts(h, now, add)
+	aliasAlerts(h, now, add)
 	for _, c := range h.Calendars {
 		if h.Serve == service.ServeServing {
 			if ref, ok := lastGood(h.Since, c.SyncedAt); ok {
@@ -216,6 +221,18 @@ func answerAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix
 			"Proton no longer lets pcb send email for this account: answers from your calendar apps are not sent",
 			"run pcb login; if it stays, run pcb account answers off", "")
 	}
+}
+
+// aliasAlerts raises the alert of the invitations sent to the account's
+// aliases: a warning once pcb could not read them for an hour, since the
+// events may be out of date. With the switch off, none.
+func aliasAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix, cal string)) {
+	if !h.AliasesOn || h.AliasMailFailingSince == nil || now.Sub(*h.AliasMailFailingSince) < aliasMailUnreadAfter {
+		return
+	}
+	add(CodeAliasMailUnread, SeverityWarning,
+		"pcb could not read the invitations sent to your aliases for an hour: their events may be out of date",
+		"run pcb login; if it stays, run pcb account aliases off", "")
 }
 
 // lastGood is the later of Serve's start and the last successful sync,
