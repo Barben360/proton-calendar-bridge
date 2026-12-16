@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1789,6 +1790,42 @@ func TestLogoutWipesAnswers(t *testing.T) {
 	}
 	if _, err := os.Stat(answers.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("answers.sealed remains after logout: %v", err)
+	}
+}
+
+// The alias log and its switch belong to the session too: a logout removes
+// aliases.sealed and turns the switch off.
+func TestLogoutWipesAliases(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	aliases := store.NewAliases(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	if err := aliases.Update(t.Context(), func(l *store.AliasLog) error {
+		l.Position = t0
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := e.loadState(t)
+	st.Aliases = true
+	if err := store.SaveState(e.dirs.State, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(aliases.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("aliases.sealed remains after logout: %v", err)
+	}
+	if got := e.loadState(t); got.Aliases {
+		t.Errorf("the aliases switch is still on after logout: %+v", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(e.dirs.State, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("aliases")) {
+		t.Errorf("state.json still has aliases: %s", raw)
 	}
 }
 

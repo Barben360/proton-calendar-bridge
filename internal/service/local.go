@@ -66,6 +66,7 @@ type Local struct {
 	o       Options
 	secrets *store.Secrets
 	answers *store.Answers // answers.sealed: the answers in progress and their activity
+	aliases *store.Aliases // aliases.sealed: the alias invitations' log
 
 	// answerMu is held by the one answer to an invitation in progress
 	// (answers.go): a one-slot semaphore, so that waiting for it ends with
@@ -209,6 +210,7 @@ func NewLocal(o Options) (*Local, error) {
 		o:       o,
 		secrets: store.NewSecrets(o.Dirs.State, o.Sealer),
 		answers: store.NewAnswers(o.Dirs.State, o.Sealer),
+		aliases: store.NewAliases(o.Dirs.State, o.Sealer),
 		mgr:     auth.NewManager(o.Config.Proton.BaseURL, o.Config.Proton.AppVersion),
 		clients: access.NewStore(o.Dirs.State, o.Now),
 		limiter: o.Limiter,
@@ -458,6 +460,10 @@ func (l *Local) Logout(ctx context.Context, req LogoutRequest) (LogoutResult, er
 	// already gone; it wipes again).
 	res.AnswersDropped = droppedAnswers(l.answers.Load())
 	if werr := l.answers.Wipe(wipe); werr != nil {
+		return LogoutResult{}, storeError(werr, l.keyFile())
+	}
+	// The alias log goes the same way, with the same rule on a failure.
+	if werr := l.aliases.Wipe(wipe); werr != nil {
 		return LogoutResult{}, storeError(werr, l.keyFile())
 	}
 	unlockSync, held := l.logoutSyncLock()

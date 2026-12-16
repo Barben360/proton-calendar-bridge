@@ -3,16 +3,9 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/Barben360/proton-calendar-bridge/internal/acl"
-	"github.com/Barben360/proton-calendar-bridge/internal/atomicfile"
-	"github.com/Barben360/proton-calendar-bridge/internal/filelock"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
 )
 
@@ -141,104 +134,29 @@ func NewAnswers(stateDir string, s seal.Sealer) *Answers {
 	}
 }
 
-func answersAAD(sealer string) []byte { return []byte("pcb-answers/v1/" + sealer) }
+func (a *Answers) file() sealedFile[AnswerLog] {
+	return sealedFile[AnswerLog]{path: a.Path, lock: a.LockPath, aad: "pcb-answers/v1/", version: answersVersion, sealer: a.Sealer}
+}
 
 // Load returns the log; a missing file is an empty log. It fails with
 // seal.ErrNoKey or seal.ErrCorrupt rather than return an empty log.
-func (a *Answers) Load() (AnswerLog, error) {
-	raw, err := atomicfile.ReadFile(a.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return AnswerLog{}, nil
-	}
-	if err != nil {
-		return AnswerLog{}, err
-	}
-	var env envelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return AnswerLog{}, fmt.Errorf("%s: not a sealed store: %w", a.Path, seal.ErrCorrupt)
-	}
-	switch {
-	case env.Version > answersVersion:
-		return AnswerLog{}, &UnsupportedError{Newer: true}
-	case env.Version < answersVersion:
-		return AnswerLog{}, fmt.Errorf("%s: envelope version %d: %w", a.Path, env.Version, seal.ErrCorrupt)
-	case env.Sealer != a.Sealer.Name():
-		return AnswerLog{}, &UnsupportedError{Sealer: env.Sealer}
-	}
-	plain, err := a.Sealer.Open(env.Data, answersAAD(env.Sealer))
-	if err != nil {
-		return AnswerLog{}, err
-	}
-	var log AnswerLog
-	if err := json.Unmarshal(plain, &log); err != nil { // never echo it: it may quote the plaintext
-		return AnswerLog{}, fmt.Errorf("%s: %w", a.Path, seal.ErrCorrupt)
-	}
-	return log, nil
-}
+func (a *Answers) Load() (AnswerLog, error) { return a.file().load() }
 
 // Update runs fn on the log under answers.lock and saves the result, keeping
 // the newest MaxActivity activity entries; an empty log removes the file. If
 // the file cannot be opened, or fn fails, nothing is written.
 func (a *Answers) Update(ctx context.Context, fn func(*AnswerLog) error) error {
-	if err := acl.MkdirAll(filepath.Dir(a.Path)); err != nil {
-		return err
-	}
-	unlock, err := filelock.Lock(ctx, a.LockPath)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	log, err := a.Load()
-	if err != nil {
-		return err
-	}
-	if err := fn(&log); err != nil {
-		return err
-	}
-	if n := len(log.Activity); n > MaxActivity {
-		log.Activity = append([]ActivityEntry(nil), log.Activity[n-MaxActivity:]...)
-	}
-	if len(log.Intents) == 0 && len(log.Activity) == 0 {
-		return a.remove()
-	}
-	plain, err := json.Marshal(log)
-	if err != nil {
-		return err
-	}
-	name := a.Sealer.Name()
-	sealed, err := a.Sealer.Seal(plain, answersAAD(name))
-	clear(plain)
-	if err != nil {
-		return err
-	}
-	out, err := json.Marshal(envelope{Version: answersVersion, Sealer: name, Data: sealed})
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(a.Path, out)
+	return a.file().update(ctx, func(l *AnswerLog) error {
+		if err := fn(l); err != nil {
+			return err
+		}
+		if n := len(l.Activity); n > MaxActivity {
+			l.Activity = append([]ActivityEntry(nil), l.Activity[n-MaxActivity:]...)
+		}
+		return nil
+	}, func(l AnswerLog) bool { return len(l.Intents) == 0 && len(l.Activity) == 0 })
 }
 
 // Wipe removes the file under the lock (a logout); a missing file is not an
 // error.
-func (a *Answers) Wipe(ctx context.Context) error {
-	if err := acl.MkdirAll(filepath.Dir(a.Path)); err != nil {
-		return err
-	}
-	unlock, err := filelock.Lock(ctx, a.LockPath)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return a.remove()
-}
-
-func (a *Answers) remove() error {
-	err := os.Remove(a.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err == nil {
-		syncDir(filepath.Dir(a.Path))
-	}
-	return err
-}
+func (a *Answers) Wipe(ctx context.Context) error { return a.file().wipe(ctx) }
