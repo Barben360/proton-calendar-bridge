@@ -577,7 +577,9 @@ func TestSignedOutNeverDrops(t *testing.T) {
 	// Serve may have seen the ended session by itself before this stop.
 	a.s.cancel()
 	if err := <-a.s.done; err != nil {
-		wantExit(t, err, exitcode.MustAct)
+		if ee := wantExit(t, err, exitcode.MustAct); ee.Error() != "the Proton session has ended" {
+			t.Errorf("Serve = %v, want nil or the ended session", err)
+		}
 	}
 	a.s.done <- nil // for the rig's cleanup
 }
