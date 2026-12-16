@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -776,14 +777,14 @@ func TestAliasDatesRestoreFails(t *testing.T) {
 	a.f.FailNext(http.MethodPut, a.syncPath(), http.StatusInternalServerError, 0, 0)
 	a.pass(t, 10*time.Second)
 	a.wantStarts(t, aliasUID, series)
-	a.pass(t, 10*time.Second)
+	a.pass(t, 30*time.Second)
 	a.wantStarts(t, aliasUID, series, date)
 
 	a.dropDate(t)
 	code.Store(2001)
 	sends := a.sendCalls()
 	a.pass(t, 10*time.Second)
-	a.pass(t, 10*time.Second)
+	a.pass(t, time.Hour)
 	if n := a.sendCalls() - sends; n != 1 {
 		t.Errorf("a refused date was sent %d times, want once", n)
 	}
@@ -1209,4 +1210,567 @@ func TestAliasChangedKeyPacketRefused(t *testing.T) {
 		t.Error("the row was written to")
 	}
 	a.wantActivity(t, "Kickoff: Added from your alias", "Kickoff moved: Ignored: Proton Calendar refused the change")
+}
+
+// A date that cannot be put back is tried after the answers' delays, not at
+// every pass, and given up after 7 days.
+func TestAliasDatesRestoreDelays(t *testing.T) {
+	t.Parallel()
+	var series string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { series, _ = a.movedDate(t) })
+	a.mail(invite{title: "Daily renamed", rule: "FREQ=DAILY;COUNT=4", seq: 2})
+	a.pass(t, time.Minute)
+	a.dropDate(t)
+	var tries atomic.Int32
+	a.hook(nil, func(r *http.Request) (*http.Response, error) {
+		if a.isSync(r) {
+			tries.Add(1)
+			return protonSays(r, http.StatusInternalServerError, 0), nil
+		}
+		return nil, nil
+	})
+	a.pass(t, 10*time.Second)
+	for i, wait := range []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour, time.Hour} {
+		a.pass(t, wait-time.Second)
+		if n := int(tries.Load()); n != i+1 {
+			t.Fatalf("%d writes a second before the delay of %v, want %d", n, wait, i+1)
+		}
+		a.pass(t, time.Second)
+		if n := int(tries.Load()); n != i+2 {
+			t.Fatalf("%d writes after the delay of %v, want %d", n, wait, i+2)
+		}
+	}
+	a.pass(t, 8*24*time.Hour) // the last try
+	n := tries.Load()
+	a.pass(t, 24*time.Hour)
+	if tries.Load() != n {
+		t.Error("the date is still tried after 8 days")
+	}
+	a.wantStarts(t, aliasUID, series)
+}
+
+// pcb away for 8 days after one failure still puts the date back.
+func TestAliasDatesRestoreAfterALongAbsence(t *testing.T) {
+	t.Parallel()
+	later := aliasDay.AddDate(0, 1, 0)
+	day2 := later.AddDate(0, 0, 1)
+	date := icsTime(day2) + " at " + icsTime(day2.Add(5*time.Hour))
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.mail(invite{title: "Daily", start: later, rule: "FREQ=DAILY;COUNT=4"})
+		a.mail(invite{title: "Daily", rid: day2, start: day2.Add(5 * time.Hour), seq: 1})
+		a.mail(invite{title: "Daily renamed", start: later, rule: "FREQ=DAILY;COUNT=4", seq: 2})
+	})
+	a.dropDate(t)
+	a.hook(nil, failing(http.StatusInternalServerError, a.isSync))
+	a.pass(t, 10*time.Second)
+	a.pass(t, 8*24*time.Hour)
+	a.hook(nil, nil)
+	a.pass(t, 2*time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(later), date)
+}
+
+// A new email of the series starts the delays again.
+func TestAliasDatesRestoreDelaysStartAgain(t *testing.T) {
+	t.Parallel()
+	var series, date string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { series, date = a.movedDate(t) })
+	a.mail(invite{title: "Daily renamed", rule: "FREQ=DAILY;COUNT=4", seq: 2})
+	a.pass(t, time.Minute)
+	a.dropDate(t)
+	a.hook(nil, failing(http.StatusInternalServerError, a.isSync))
+	a.pass(t, 10*time.Second)
+	a.pass(t, 30*time.Second) // the next try is in 2 minutes
+	a.hook(nil, nil)
+	a.mail(invite{title: "Daily renamed again", rule: "FREQ=DAILY;COUNT=4", seq: 3})
+	a.pass(t, 30*time.Second)
+	a.wantStarts(t, aliasUID, series, date)
+	a.dropDate(t)
+	a.pass(t, 10*time.Second)
+	a.wantStarts(t, aliasUID, series, date)
+}
+
+// moveTo makes the person's move of the event to the calendar cal.
+func (a *aliasRig) moveTo(t *testing.T, cal string, same protontest.Event) {
+	t.Helper()
+	a.dropEvent(t)
+	a.f.AddEvent(cal, same)
+}
+
+// An event moved to a calendar whose rows the pass did not read is looked
+// for at Proton before it is taken as deleted.
+func TestAliasMoveTheCacheDoesNotShow(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (a *aliasRig, other string) {
+		return newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+			other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+			a.mail(invite{title: "Kickoff"})
+		}), other
+	}
+	moved := aliasDay.Add(time.Hour)
+	followed := func(t *testing.T, a *aliasRig, other string) {
+		t.Helper()
+		a.wantStarts(t, aliasUID)
+		if ev := a.event(t, aliasUID); ev.Deleted || ev.CalendarID != other {
+			t.Errorf("deleted %v, in the other calendar %v; want it followed", ev.Deleted, ev.CalendarID == other)
+		}
+		a.cal = other
+		a.wantStarts(t, aliasUID, icsTime(moved))
+	}
+	t.Run("moved during the reading", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		same := a.asStored(t)
+		h := a.f.HoldNext(http.MethodGet, "/mail/v4/messages/"+a.mail(invite{title: "Kickoff moved", start: moved, seq: 1}))
+		a.clk.advance(time.Minute)
+		a.s.resume <- struct{}{}
+		<-h.Reached()
+		a.moveTo(t, other, same)
+		h.Release()
+		<-a.s.passes
+		followed(t, a, other)
+	})
+	t.Run("the other calendar failed to sync", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.moveTo(t, other, a.asStored(t))
+		a.mail(invite{title: "Kickoff moved", start: moved, seq: 1})
+		a.hook(nil, failing(http.StatusBadRequest, func(r *http.Request) bool {
+			return strings.Contains(r.URL.Path, other+"/modelevents")
+		}))
+		a.clk.advance(time.Minute)
+		a.s.resume <- struct{}{}
+		<-a.s.passes
+		followed(t, a, other)
+	})
+	t.Run("the other calendar cannot be read", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.moveTo(t, other, a.asStored(t))
+		a.mail(invite{title: "Kickoff moved", start: moved, seq: 1})
+		a.hook(nil, func(r *http.Request) (*http.Response, error) {
+			switch {
+			case strings.Contains(r.URL.Path, other+"/modelevents"): // nor by the pass
+				return protonSays(r, http.StatusBadRequest, 0), nil
+			case strings.Contains(r.URL.Path, other+"/events") && r.URL.Query().Get("UID") == aliasUID:
+				return protonSays(r, http.StatusInternalServerError, 0), nil
+			}
+			return nil, nil
+		})
+		a.clk.advance(time.Minute)
+		a.s.resume <- struct{}{}
+		<-a.s.passes
+		if r := a.aliasLog(t).Retries; len(r) != 1 || r[0].Attempts != 1 || a.event(t, aliasUID).Deleted {
+			t.Fatalf("to try again %+v, deleted %v; want the email to wait", r, a.event(t, aliasUID).Deleted)
+		}
+		a.hook(nil, nil)
+		a.clk.advance(30 * time.Second)
+		a.s.resume <- struct{}{}
+		<-a.s.passes
+		followed(t, a, other)
+	})
+}
+
+// Of an event of single dates, one moved alone to another calendar is not a
+// deleted one: its updates go there, the other date's stay.
+func TestAliasSingleDateMovedAlone(t *testing.T) {
+	t.Parallel()
+	day2, day3 := aliasDay.AddDate(0, 0, 1), aliasDay.AddDate(0, 0, 2)
+	at := func(day time.Time, h int) string {
+		return icsTime(day) + " at " + icsTime(day.Add(time.Duration(h)*time.Hour))
+	}
+	var other string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		a.mail(invite{title: "A date", rid: day2, start: day2.Add(time.Hour)})
+	})
+	same := a.asStored(t)
+	same.Start, same.End = day2.Add(time.Hour).Unix(), day2.Add(90*time.Minute).Unix()
+	rid := day2.Unix()
+	same.RecurrenceID = &rid
+	a.mail(invite{title: "Another date", rid: day3, start: day3.Add(time.Hour)})
+	a.pass(t, time.Minute)
+	a.dropDate(t) // the first one
+	a.f.AddEvent(other, same)
+	a.wantStarts(t, aliasUID, at(day3, 1))
+
+	a.mail(invite{title: "Another date", rid: day3, start: day3.Add(2 * time.Hour), seq: 1})
+	a.f.FailNext(http.MethodPut, a.syncPath(), http.StatusInternalServerError, 0, 0)
+	a.pass(t, time.Minute)
+	a.wantStarts(t, aliasUID, at(day3, 1))
+	if d := a.event(t, aliasUID).DeletedDates; len(d) != 0 {
+		t.Errorf("dates taken as deleted before the write: %v", d)
+	}
+	a.pass(t, 30*time.Second)
+	a.wantStarts(t, aliasUID, at(day3, 2))
+	if d := a.event(t, aliasUID).DeletedDates; len(d) != 0 {
+		t.Errorf("dates taken as deleted: %v", d)
+	}
+	a.mail(invite{title: "A date", rid: day2, start: day2.Add(2 * time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	a.wantStarts(t, aliasUID, at(day3, 2))
+	home := a.cal
+	a.cal = other
+	a.wantStarts(t, aliasUID, at(day2, 2))
+	a.cal = home
+	if d := a.event(t, aliasUID).DeletedDates; len(d) != 0 {
+		t.Errorf("dates taken as deleted: %v", d)
+	}
+}
+
+// seriesWithDate is one email holding a daily series and its second date,
+// moved by 5 hours.
+func (a *aliasRig) seriesWithDate() {
+	day2 := aliasDay.AddDate(0, 0, 1)
+	series := a.ics(invite{title: "Daily", rule: "FREQ=DAILY;COUNT=4"})
+	_, date, _ := strings.Cut(a.ics(invite{title: "Daily", rid: day2, start: day2.Add(5 * time.Hour)}), "BEGIN:VEVENT")
+	a.f.AddForwarded(a.f.Username, protontest.ForwardedMail{Alias: aliasAddr, ReverseAlias: aliasReverse, Sender: aliasOrganizer,
+		ICS: strings.Replace(series, "END:VCALENDAR\r\n", "BEGIN:VEVENT"+date, 1)})
+}
+
+// refuseEntry makes Proton refuse the nth entry written, from 1.
+func refuseEntry(nth int32) protontest.Options {
+	var n atomic.Int32
+	return protontest.Options{Write: protontest.WriteOptions{Lab: func(string, bool) protontest.LabAnswer {
+		if n.Add(1) == nth {
+			return protontest.LabAnswer{Code: 2001}
+		}
+		return protontest.LabAnswer{}
+	}}}
+}
+
+// A write refused in part: the record keeps what landed, so that the event
+// the person deletes then stays deleted.
+func TestAliasRefusedInPart(t *testing.T) {
+	t.Parallel()
+	day2 := aliasDay.AddDate(0, 0, 1)
+	a := newAliasRig(t, refuseEntry(2), func(a *aliasRig) { a.seriesWithDate() })
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.wantActivity(t, "Daily: Ignored: Proton Calendar refused the change")
+	ev := a.event(t, aliasUID)
+	if ev.Series == nil || ev.Series.Pending || len(ev.Dates) != 0 {
+		t.Fatalf("series %+v, dates %v; want the series confirmed alone", ev.Series, ev.Dates)
+	}
+	// The date comes by a later email.
+	a.mail(invite{title: "Daily", rid: day2, start: day2.Add(6 * time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay), icsTime(day2)+" at "+icsTime(day2.Add(6*time.Hour)))
+
+	for _, r := range a.proton(t, aliasUID) {
+		a.f.DeleteEvent(a.cal, r.ID)
+	}
+	a.mail(invite{title: "Daily renamed", rule: "FREQ=DAILY;COUNT=4", seq: 2})
+	a.pass(t, time.Minute)
+	a.wantStarts(t, aliasUID)
+	if !a.event(t, aliasUID).Deleted {
+		t.Error("the record does not say that the person deleted the event")
+	}
+}
+
+// The other way round: the date landed, the series did not.
+func TestAliasRefusedButADate(t *testing.T) {
+	t.Parallel()
+	day2 := aliasDay.AddDate(0, 0, 1)
+	a := newAliasRig(t, refuseEntry(1), func(a *aliasRig) { a.seriesWithDate() })
+	a.wantStarts(t, aliasUID, icsTime(day2)+" at "+icsTime(day2.Add(5*time.Hour)))
+	if ev := a.event(t, aliasUID); ev.Series != nil || len(ev.Dates) != 1 || ev.Adding() {
+		t.Fatalf("series %+v, dates %v; want the date confirmed alone", ev.Series, ev.Dates)
+	}
+	a.dropDate(t)
+	a.mail(invite{title: "Daily", rid: day2, start: day2.Add(6 * time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	a.wantStarts(t, aliasUID)
+}
+
+// What Proton holds must be known before a refused email ends.
+func TestAliasRefusedWaitsForWhatLanded(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, refuseEntry(2), nil)
+	var down atomic.Bool
+	a.hook(nil, func(r *http.Request) (*http.Response, error) {
+		if down.Load() && r.Method == http.MethodGet && r.URL.Path == "/calendar/v1" {
+			return protonSays(r, http.StatusInternalServerError, 0), nil
+		}
+		if a.isSync(r) {
+			down.Store(true)
+		}
+		return nil, nil
+	})
+	a.seriesWithDate()
+	a.pass(t, time.Minute)
+	a.wantActivity(t)
+	if r := a.aliasLog(t).Retries; len(r) != 1 || r[0].Attempts != 1 {
+		t.Fatalf("to try again %+v, want the refused email", r)
+	}
+	a.hook(nil, nil)
+	a.pass(t, 30*time.Second)
+	if ev := a.event(t, aliasUID); ev.Series == nil || ev.Series.Pending {
+		t.Errorf("series %+v, want it confirmed", ev.Series)
+	}
+}
+
+// The write landed, its confirmation was lost and the person deleted the
+// email: the event's record is made from its row.
+func TestAliasLandedThenEmailDeleted(t *testing.T) {
+	t.Parallel()
+	var id string
+	var lost atomic.Bool
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		id = a.mail(invite{title: "Kickoff"})
+		a.tr.set(func(r *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+			if a.isSync(r) {
+				if res, err := send(); err == nil {
+					_ = res.Body.Close()
+				}
+				lost.Store(true)
+				return nil, errReset
+			}
+			if lost.Load() && a.isReadBack(r) {
+				return nil, errReset
+			}
+			return send()
+		})
+	})
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	if !a.event(t, aliasUID).Adding() {
+		t.Fatal("the scenario needs a record that saw no row")
+	}
+	a.tr.set(func(r *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		if isRead(id)(r) {
+			return protonSays(r, http.StatusUnprocessableEntity, 2501), nil
+		}
+		return send()
+	})
+	a.pass(t, time.Minute)
+	if ev := a.event(t, aliasUID); ev.Adding() {
+		t.Fatalf("record %+v, want the event confirmed", ev)
+	}
+	a.dropEvent(t)
+	a.mail(invite{title: "Kickoff moved", start: aliasDay.Add(time.Hour), seq: 1})
+	a.pass(t, time.Minute)
+	a.wantStarts(t, aliasUID)
+}
+
+// A listing that the time limit cuts goes on where it stopped, at the next
+// pass, and ends; it stays the first reading's, which adopts.
+func TestAliasLongListingGoesOn(t *testing.T) {
+	t.Parallel()
+	const late = "late@example.org"
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.mailAt(invite{uid: late, title: "Late"}, t0.Add(-time.Hour))
+	})
+	a.stop(t)
+	if err := a.aliases().Wipe(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Three calls' worth: an invitation, 2100 other emails, the late one.
+	start := t0.AddDate(0, 0, -20)
+	a.mailAt(invite{title: "Kickoff"}, start)
+	var at []time.Time
+	for i := range 2100 {
+		at = append(at, start.Add(time.Duration(i+1)*time.Minute))
+	}
+	a.f.AddOtherMail(a.f.Username, at...)
+	a.reopen(t)
+	a.wire()
+	var (
+		cut    atomic.Value
+		mu     sync.Mutex
+		begins []string // of each call
+		pages  int
+	)
+	a.svc.SetAliasTimer(func(_ time.Duration, c func()) { cut.Store(c) })
+	a.hook(nil, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/mail/v4/messages" {
+			return nil, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		q := r.URL.Query()
+		if pages++; q.Get("Page") == "0" {
+			begins = append(begins, q.Get("Begin"))
+		}
+		if len(begins) == 2 && q.Get("Page") == "10" { // in the second call
+			cut.Load().(func())()
+		}
+		return nil, nil
+	})
+	a.run(t)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	if pages != 31 {
+		t.Fatalf("%d pages listed, want the first call's 20 and 11 of the second", pages)
+	}
+	a.pass(t, time.Second) // at once, not a minute later
+	if got := begins; len(got) != 4 || got[2] != got[1] || got[1] <= got[0] || got[3] <= got[2] {
+		t.Fatalf("calls began at %v; want the cut one again, then the third", got)
+	}
+	if ev := a.event(t, late); ev.Adding() {
+		t.Error("the event already there is not adopted")
+	}
+	log := a.aliasLog(t)
+	if !log.Next.IsZero() || log.Adopting || !log.Position.Equal(t0.Add(-time.Hour)) {
+		t.Errorf("next %v, adopting %v, position %v; want the listing ended", log.Next, log.Adopting, log.Position)
+	}
+	n := a.listings()
+	a.pass(t, 59*time.Second)
+	if a.listings() != n {
+		t.Error("the mailbox is listed again within a minute of the listing's end")
+	}
+	a.pass(t, time.Second)
+	if a.listings() != n+1 {
+		t.Errorf("%d pages listed a minute later, want 1", a.listings()-n)
+	}
+}
+
+// More than a whole call within one second, already behind the position:
+// the listing gets past it.
+func TestAliasListingGetsPastOneSecond(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.f.AddOtherMail(a.f.Username, slices.Repeat([]time.Time{t0.Add(-time.Minute)}, 1100)...)
+		a.mailAt(invite{title: "Kickoff"}, t0)
+	})
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.mail(invite{uid: "second@example.org", title: "Second"})
+	a.pass(t, time.Minute)
+	a.wantStarts(t, "second@example.org", icsTime(aliasDay))
+	a.wantActivity(t, "Kickoff: Added from your alias", "Second: Added from your alias")
+}
+
+// Turned off in the middle of a reading, pcb opens no other email and
+// writes nothing; on again, it goes on.
+func TestAliasSwitchOffDuringTheReading(t *testing.T) {
+	t.Parallel()
+	const second = "second@example.org"
+	a := newAliasRig(t, protontest.Options{}, nil)
+	h := a.f.HoldNext(http.MethodGet, "/mail/v4/messages/"+a.mail(invite{title: "Kickoff"}))
+	a.mail(invite{uid: second, title: "Second"})
+	a.clk.advance(time.Minute)
+	a.s.resume <- struct{}{}
+	<-h.Reached()
+	a.setSwitch(t, false)
+	h.Release()
+	<-a.s.passes
+	if n := a.sendCalls(); n != 0 {
+		t.Errorf("%d writes with the switch off", n)
+	}
+	if n := a.opened(); n != 1 {
+		t.Errorf("%d messages opened, want the first alone", n)
+	}
+	a.setSwitch(t, true)
+	a.pass(t, time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.wantStarts(t, second, icsTime(aliasDay))
+	if r := a.aliasLog(t).Retries; len(r) != 0 {
+		t.Errorf("still to try again: %+v", r)
+	}
+}
+
+// Neither does it put back a date.
+func TestAliasSwitchOffDuringTheRestore(t *testing.T) {
+	t.Parallel()
+	var series, date string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { series, date = a.movedDate(t) })
+	a.mail(invite{title: "Daily renamed", rule: "FREQ=DAILY;COUNT=4", seq: 2})
+	a.pass(t, time.Minute)
+	a.dropDate(t)
+	a.hook(nil, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("UID") == aliasUID { // its rows, read before the write
+			a.setSwitch(t, false)
+		}
+		return nil, nil
+	})
+	a.pass(t, 10*time.Second)
+	a.wantStarts(t, aliasUID, series)
+	a.hook(nil, nil)
+	a.setSwitch(t, true)
+	a.pass(t, 10*time.Second)
+	a.wantStarts(t, aliasUID, series, date)
+}
+
+// An email whose read never ends shows in Health, from the first time.
+func TestAliasHangingReadIsAFailure(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, nil)
+	id := a.mail(invite{title: "Kickoff"})
+	var since time.Time
+	for i, wait := range []time.Duration{time.Minute, time.Minute, 2 * time.Minute} {
+		h := a.f.HoldNext(http.MethodGet, "/mail/v4/messages/"+id)
+		a.svc.SetAliasTimer(func(_ time.Duration, cut func()) {
+			go func() {
+				select {
+				case <-h.Reached():
+					cut()
+				case <-t.Context().Done():
+				}
+			}()
+		})
+		a.pass(t, wait)
+		h.Release()
+		if i == 0 {
+			since = a.clk.Now()
+		}
+		if s := a.health(t).AliasMailFailingSince; s == nil || !s.Equal(since) {
+			t.Fatalf("after %d cut reads: failing since %v, want %v", i+1, s, since)
+		}
+	}
+	// A reading that ends before the email it waits for clears nothing.
+	a.svc.SetAliasTimer(func(time.Duration, func()) {})
+	a.mailAt(invite{uid: "earlier@example.org", title: "Earlier"}, t0.Add(-time.Hour))
+	a.f.FailNext(http.MethodPut, a.syncPath(), http.StatusTooManyRequests, 0, 300)
+	a.pass(t, 10*time.Minute)
+	if s := a.health(t).AliasMailFailingSince; s == nil || !s.Equal(since) {
+		t.Errorf("failing since %v, want %v", s, since)
+	}
+	a.pass(t, 5*time.Minute)
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	if s := a.health(t).AliasMailFailingSince; s != nil {
+		t.Errorf("failing since %v after it was read", s)
+	}
+}
+
+// Away for days after a few failures, pcb still tries: 7 days alone do not
+// give an email up, read or written.
+func TestAliasGivenUpAfterSixTriesToo(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		fail func(a *aliasRig, id string) func(*http.Request) bool
+		over string
+	}{
+		"read":  {func(_ *aliasRig, id string) func(*http.Request) bool { return isRead(id) }, "(no title): Ignored: the email holds no invitation pcb can read"},
+		"write": {func(a *aliasRig, _ string) func(*http.Request) bool { return a.isSync }, "Kickoff: Ignored: Proton Calendar refused the change"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+				a.hook(nil, failing(http.StatusServiceUnavailable, tc.fail(a, a.mail(invite{title: "Kickoff", start: aliasDay.AddDate(0, 1, 0)}))))
+			})
+			for i, wait := range []time.Duration{time.Minute, 2 * time.Minute, 8 * 24 * time.Hour, time.Hour} {
+				a.pass(t, wait)
+				log := a.aliasLog(t)
+				if n := len(log.Retries); n != 1 && log.Stopped.MessageID == "" {
+					t.Fatalf("the email is given up after %d failures", i+2)
+				}
+			}
+			a.wantActivity(t)
+			a.pass(t, time.Hour)
+			a.wantActivity(t, tc.over)
+			if r := a.aliasLog(t).Retries; len(r) != 0 {
+				t.Errorf("still to try again: %+v", r)
+			}
+		})
+	}
+}
+
+// Updates take no place among the 20 new events an hour.
+func TestAliasUpdatesAreNotNewEvents(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.mail(invite{title: "Kickoff"})
+		for i := range 20 {
+			a.mail(invite{title: "Kickoff", start: aliasDay.Add(time.Duration(i+1) * time.Minute), seq: i + 1})
+		}
+		a.mail(invite{uid: "second@example.org", title: "Second"})
+	})
+	a.wantStarts(t, aliasUID, icsTime(aliasDay.Add(20*time.Minute)))
+	a.wantStarts(t, "second@example.org", icsTime(aliasDay))
 }

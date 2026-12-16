@@ -95,6 +95,26 @@ func (f *Fake) AddForwarded(username string, m ForwardedMail) (id string) {
 	return rec.id
 }
 
+// AddOtherMail delivers to username an email with a PDF from anyone, at each
+// of the times at: what a listing holds beside the invitations. It cannot be
+// read.
+func (f *Fake) AddOtherMail(username string, at ...time.Time) {
+	f.t.Helper()
+	addrID := f.firstAddress(username).ID
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mail.forwarded == nil {
+		f.mail.forwarded = map[string][]*forwardedRec{}
+	}
+	for _, t := range at {
+		n := len(f.mail.forwarded[username])
+		f.mail.forwarded[username] = append(f.mail.forwarded[username], &forwardedRec{
+			id: "other-" + strconv.Itoa(n), attID: "other-att-" + strconv.Itoa(n), addrID: addrID, at: t.Truncate(time.Second),
+			m: ForwardedMail{NotSimpleLogin: true, MIMEType: "application/pdf"}, data: []byte{0},
+		})
+	}
+}
+
 // firstAddress is username's address of the lowest order.
 func (f *Fake) firstAddress(username string) gpa.Address {
 	f.t.Helper()

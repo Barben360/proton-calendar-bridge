@@ -35,8 +35,8 @@ func TestAliasesRoundTrip(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	want := store.AliasLog{
-		Position: at,
-		Handled:  map[string]time.Time{"msg-1": at.Add(-time.Hour), "msg-2": at},
+		Position: at, Next: at.Add(-time.Second), Adopting: true,
+		Handled: map[string]time.Time{"msg-1": at.Add(-time.Hour), "msg-2": at},
 		Retries: []store.AliasRetry{{MessageID: "msg-3", UID: "secret-uid-43", Time: at.Add(-time.Minute), First: true, Attempts: 2,
 			Since: at.Add(-time.Second), NextTry: at.Add(time.Minute), OverLimit: true, Kind: store.ActivityAliasCancelled}},
 		Stopped: store.AliasRetry{MessageID: "msg-4", Time: at, Attempts: 1, Since: at, NextTry: at.Add(30 * time.Second)},

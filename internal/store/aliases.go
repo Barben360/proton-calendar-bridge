@@ -18,6 +18,8 @@ type AliasLog struct {
 	Position time.Time            // how far the mail was read; zero: never read
 	Handled  map[string]time.Time // message ID → its time: the emails dealt with
 	Retries  []AliasRetry         // the emails to try again, oldest first
+	Next     time.Time            // where the listing, cut before its end, goes on; zero: it ended
+	Adopting bool                 // that listing is the first reading's, which may adopt an event already there
 	Stopped  AliasRetry           // the email the reading stopped at, as it could not be read; no MessageID: none
 	Added    []time.Time          // when each new event of the last hour was added
 	Events   []AliasEvent         // one record per event
@@ -54,6 +56,8 @@ type AliasEvent struct {
 	AnsweredAt, RestoreUntil, Ends time.Time // Ends zero: no end
 	Deleted                        bool
 	DeletedDates                   []int64
+	RestoreTries                   int       // the failed tries to put back its dates
+	RestoreNext                    time.Time // when the next one is due; zero: now
 }
 
 // Adding reports whether nothing of e was seen in Proton yet: its rows
