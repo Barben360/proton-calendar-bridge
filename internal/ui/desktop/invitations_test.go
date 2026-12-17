@@ -188,6 +188,151 @@ func TestAnswersSwitchShowsOffAfterAnOffThatFailed(t *testing.T) {
 	}
 }
 
+const (
+	aliasesLabel = "Add invitations sent to my SimpleLogin aliases"
+	aliasesLine  = "pcb reads the calendar emails SimpleLogin forwards to you, and no other, to add these events and keep them up to date."
+)
+
+// The aliases switch stands between Proton's own setting and the answers
+// switch, with its sub-line. A tap calls SetAliases for the account shown; a
+// refusal puts the switch back and shows why.
+func TestAliasesToggle(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.MailAvailable = boolPtr(true) })
+	sw := f.toggle(aliasesLabel)
+	if sw.On || sw.Disabled() {
+		t.Fatalf("switch on=%v disabled=%v, want off and usable", sw.On, sw.Disabled())
+	}
+	texts := f.texts()
+	order := []int{slices.Index(texts, "Proton adds invitations to your calendar"), slices.Index(texts, aliasesLabel), slices.Index(texts, aliasesLine), slices.Index(texts, answersLabel)}
+	if order[0] < 0 || !slices.IsSorted(order) {
+		t.Errorf("Proton's setting, the switch, its sub-line and the answers switch are at %v in %q", order, texts)
+	}
+
+	const msg = "Proton does not let pcb read email for this account"
+	f.act.err = &exitcode.Error{Code: exitcode.MustAct, Err: errors.New(msg), Hint: "invitations sent to your aliases stay off"}
+	test.Tap(sw)
+	f.wait()
+	if sw.On {
+		t.Error("the switch stayed on after a refusal")
+	}
+	if !f.has(msg) {
+		t.Errorf("the refusal is not shown: %v", f.texts())
+	}
+	f.tap("OK")
+
+	f.act.err = nil
+	test.Tap(sw)
+	f.wait()
+	if !sw.On {
+		t.Error("the switch is off after a call that worked")
+	}
+	test.Tap(sw)
+	f.wait()
+	if sw.On {
+		t.Error("the switch is on after it was turned off")
+	}
+	if got, want := f.act.got(), []string{"aliases a1 on", "aliases a1 on", "aliases a1 off"}; !slices.Equal(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+}
+
+// Nothing changes when turning it off is refused: the switch still shows on,
+// with the reason.
+func TestAliasesToggleStaysOnAfterARefusedOff(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.Aliases = true })
+	const msg = "the login state file cannot be written"
+	f.act.err = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New(msg), Hint: "check the disk"}
+	sw := f.toggle(aliasesLabel)
+	test.Tap(sw)
+	f.wait()
+	if got := f.act.got(); !slices.Equal(got, []string{"aliases a1 off"}) {
+		t.Fatalf("calls = %v, want one to turn it off", got)
+	}
+	if !sw.On || sw.Disabled() {
+		t.Errorf("switch on=%v disabled=%v, want on and usable", sw.On, sw.Disabled())
+	}
+	if !f.has(msg) {
+		t.Errorf("the refusal is not shown: %v", f.texts())
+	}
+}
+
+// Signed out, the switch cannot be turned on, whatever call of the pane ends;
+// on (a session that expired), it stays usable and a tap turns it off.
+func TestAliasesToggleSignedOut(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.SignedIn = false })
+	if sw := f.toggle(aliasesLabel); sw.On || !sw.Disabled() {
+		t.Errorf("off: switch on=%v disabled=%v, want off and disabled", sw.On, sw.Disabled())
+	}
+	if line := "Sign in to add the invitations sent to your aliases."; !f.hasLine(line) {
+		t.Errorf("off: no sub-line %q in %q", line, f.texts())
+	}
+	test.Tap(f.toggle("CalDAV")) // the pane's controls go busy and come back
+	f.wait()
+	if !f.toggle(aliasesLabel).Disabled() {
+		t.Error("the switch is enabled again after another call")
+	}
+
+	f = answersFixture(t, func(a *ui.AccountView) { a.SignedIn, a.Aliases = false, true })
+	sw := f.toggle(aliasesLabel)
+	if !sw.On || sw.Disabled() {
+		t.Fatalf("on: switch on=%v disabled=%v, want on and usable", sw.On, sw.Disabled())
+	}
+	if line := "Signed out: these events are not kept up to date until you sign in again."; !f.hasLine(line) {
+		t.Errorf("on: no sub-line %q in %q", line, f.texts())
+	}
+	test.Tap(sw)
+	f.wait()
+	if got := f.act.got(); sw.On || !slices.Equal(got, []string{"aliases a1 off"}) {
+		t.Errorf("turned off: switch on=%v, calls %v", sw.On, got)
+	}
+}
+
+// Without mail at Proton the switch cannot be turned on; on, it can still be
+// turned off. Each says so, and a setting not read yet stops nothing.
+func TestAliasesToggleWithoutMail(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		on     bool
+		mail   *bool
+		usable bool
+		line   string
+	}{
+		{"off", false, boolPtr(false), false, "Proton does not let pcb read email for this account."},
+		{"lost while on", true, boolPtr(false), true, "Proton no longer lets pcb read email for this account: these events are not kept up to date until it does."},
+		{"not known yet", false, nil, true, aliasesLine},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := answersFixture(t, func(a *ui.AccountView) { a.Aliases, a.MailAvailable = c.on, c.mail })
+			if sw := f.toggle(aliasesLabel); sw.On != c.on || sw.Disabled() == c.usable {
+				t.Errorf("switch on=%v usable=%v, want on=%v usable=%v", sw.On, !sw.Disabled(), c.on, c.usable)
+			}
+			if !f.hasLine(c.line) {
+				t.Errorf("no sub-line %q in %q", c.line, f.texts())
+			}
+		})
+	}
+}
+
+// What another program set (pcb account aliases) shows at the next view, and
+// the two switches of the block do not follow each other.
+func TestAliasesToggleFollowsTheAccount(t *testing.T) {
+	f := answersFixture(t, func(a *ui.AccountView) { a.MailAvailable = boolPtr(true) })
+	for _, on := range []bool{true, false} {
+		v := twoAccounts()
+		v.Accounts[0].Aliases = on
+		f.w.Update(v)
+		if sw := f.toggle(aliasesLabel); sw.On != on {
+			t.Errorf("set to %v elsewhere, the switch shows %v", on, sw.On)
+		}
+		if f.toggle(answersLabel).On {
+			t.Error("the answers switch shows on with the aliases switch")
+		}
+	}
+	if got := f.act.got(); len(got) != 0 {
+		t.Errorf("showing the switch called %v", got)
+	}
+}
+
 // entries are n activity entries, newest first, one hour apart from at.
 func entries(n int, at time.Time) []service.ActivityView {
 	var out []service.ActivityView
@@ -286,24 +431,24 @@ func TestActivityFollowsTheAccount(t *testing.T) {
 	}
 }
 
-// No control in pcb-ui acts on an event (author's rule): the only control of
-// the invitations block and of the activity is the answers switch.
+// No control in pcb-ui acts on an event (author's rule): the only controls of
+// the invitations block and of the activity are the two switches.
 func TestInvitationsBlockHasNoEventButton(t *testing.T) {
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
 	f := answersFixture(t, func(a *ui.AccountView) { a.Answers, a.Activity, a.MailAvailable = true, entries(3, at), boolPtr(true) })
-	switches := 0
+	var switches []string
 	for _, root := range []fyne.CanvasObject{f.w.pane.invites, f.w.pane.activity} {
 		walk(root, func(o fyne.CanvasObject) {
 			switch c := o.(type) {
 			case *toggle:
-				switches++
+				switches = append(switches, c.Label)
 			case *widget.Button, *widget.Check, *widget.Select, *widget.Entry, *widget.Hyperlink, *widget.RadioGroup:
 				t.Errorf("a control in the invitations block: %T", c)
 			}
 		})
 	}
-	if switches != 1 {
-		t.Errorf("%d switches, want the answers switch alone", switches)
+	if !slices.Equal(switches, []string{aliasesLabel, answersLabel}) {
+		t.Errorf("switches %q, want the aliases and the answers switches alone", switches)
 	}
 }
 

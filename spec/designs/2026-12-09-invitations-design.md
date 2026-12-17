@@ -93,7 +93,7 @@ How an answer given in a calendar app reaches the organizer (author picked A, 20
 - B. Thunderbird sends the reply through its own mail identity (Proton Mail Bridge, paid plans), and pcb only records the status. No mail code in pcb, but it works for Thunderbird with Bridge only, not for agents or Apple Calendar, and pcb cannot know whether a reply went out.
 - C. pcb reads the mailbox and applies organizers' updates itself (the first phase 1). Dropped: Proton does it on its servers.
 
-How much pcb may do unasked (author, 2026-12-08): only what the person caused. pcb applies no invitation email by itself, except external attendees' REPLYs if phase 0 shows Proton does not apply them (§6.6). New invitations reach the calendar through Proton's own setting, never through pcb.
+How much pcb may do unasked (author, 2026-12-08): only what the person caused. pcb applies no invitation email by itself, except external attendees' REPLYs if phase 0 shows Proton does not apply them (§6.6). New invitations reach the calendar through Proton's own setting, never through pcb. (Amended 2026-12-16 for the invitations received on a SimpleLogin alias, behind a switch that is off by default: `spec/designs/2026-12-16-alias-invitations-design.md`, decision 0027.)
 
 ## 5. Phase 0 — what Proton does by itself (experiment E20)
 

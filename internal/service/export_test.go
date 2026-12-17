@@ -73,8 +73,9 @@ func (l *Local) SetPreSendBudget(d time.Duration) { l.preSend = d }
 // SetWriteFault makes fn fail a write's cache steps: stage "pin" (the rows
 // Proton answered as created, before the read-back), "store" (the rows
 // read back), "refresh" (an answer's, before it is planned), "aliases" (any
-// save of aliases.sealed) and "aliases-read" (its read for the calendar's
-// reads, once done); a nil return lets the step run. Set it before Serve.
+// save of aliases.sealed), "aliases-load" (its reads by the reading of the
+// emails, once done) and "aliases-read" (its read for the calendar's reads,
+// once done); a nil return lets the step run. Set it before Serve.
 func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
 
 // HasAlias reports whether the event uid has an alias record.

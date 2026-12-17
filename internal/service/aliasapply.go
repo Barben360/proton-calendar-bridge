@@ -74,6 +74,11 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 		}
 		e, held, added = *x, heldBack(*log, m.UID, f.ID), log.Added
 		if i := slices.IndexFunc(log.Events, func(ev store.AliasEvent) bool { return ev.UID == m.UID }); i >= 0 {
+			// In its turn among the event's emails, and whatever becomes of
+			// its change.
+			if !held {
+				m.takeOver(&log.Events[i])
+			}
 			ev := cloneAliasEvent(log.Events[i])
 			rec = &ev
 		}
@@ -207,7 +212,7 @@ func (l *Local) aliasEntry(ics []byte, kind store.ActivityKind, detail string) *
 		if it.Comp != nil && strings.EqualFold(it.Comp.Name, "VEVENT") {
 			title, _ := it.Comp.Get("SUMMARY")
 			organizer, _ := it.Comp.Get("ORGANIZER")
-			e.Title, e.Counterparty = ical.UnescapeText(title.Value), calAddress(organizer.Value)
+			e.Title, e.Counterparty = cut(ical.UnescapeText(title.Value), maxKept), cut(calAddress(organizer.Value), maxKept)
 			break
 		}
 	}
@@ -308,9 +313,11 @@ type aliasPlace struct {
 //
 // A row the record saw and its calendar lacks is looked for in every other
 // calendar, at Proton: the cache may not show a move yet, and what is taken
-// as deleted is never written again. elsewhere is which dates the calendars
-// not opened hold then: the person moved some of the event's single dates
-// alone.
+// as deleted is never written again. So is an event none of whose rows pcb
+// saw: one the last pass could not read there would be added twice. A calendar
+// that cannot be read is an error: the email waits. elsewhere is which dates
+// the calendars not opened hold then: the person moved some of the event's
+// single dates alone.
 func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEvent) (w *write, g cache.Group, elsewhere datesElsewhere, err error) {
 	fail := func(err error) (*write, cache.Group, datesElsewhere, error) { return nil, cache.Group{}, nil, err }
 	cals, err := l.aliasCalendars(ctx)
@@ -327,21 +334,15 @@ func (l *Local) openAlias(ctx context.Context, m aliasMail, rec *store.AliasEven
 		return fail(err)
 	}
 	here := heldIn(g)
-	var places []aliasPlace
-	wanted := func(aliasHeld) bool { return true }
-	if rec == nil || rec.Adding() { // nothing to take as deleted
-		if !here.empty() {
-			return w, g, nil, nil
-		}
-		places, err = l.cachedPlaces(ctx, cals, m.UID)
-	} else {
+	wanted, enough := func(aliasHeld) bool { return true }, !here.empty()
+	if rec != nil && !rec.Adding() { // its rows may be missing because the person deleted them
 		missing := aliasMissing(*rec, here)
-		if missing.empty() {
-			return w, g, nil, nil
-		}
-		wanted = missing.shares
-		places, err = l.protonPlaces(ctx, w.account, m.UID)
+		wanted, enough = missing.shares, missing.empty()
 	}
+	if enough {
+		return w, g, nil, nil
+	}
+	places, err := l.protonPlaces(ctx, w.account, m.UID)
 	if err != nil {
 		w.unlock()
 		return fail(err)
@@ -606,9 +607,9 @@ func (l *Local) aliasTarget(ctx context.Context, cals []string) (string, error) 
 // rows read again. The first check after RestoreUntil is the last: pcb may
 // have been away until then.
 //
-// A try that failed is made again after the answers' delays, but one that
-// the end of serve cut.
-func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) error {
+// A try that failed is made again after the answers' delays, but one whose
+// error is noFailure: the end of Serve or of the reading's budget cut it.
+func (l *Local) restoreAlias(ctx context.Context, noFailure func(error) bool, ev store.AliasEvent) error {
 	last := !l.o.Now().Before(ev.RestoreUntil)
 	save := func() error {
 		if last {
@@ -617,7 +618,7 @@ func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) er
 		return l.updateAliases(ctx, func(log *store.AliasLog) { keepAliasEvent(log, ev, ev.CalendarID) })
 	}
 	fail := func(err error) error {
-		if serve.Err() != nil {
+		if noFailure(err) {
 			return err
 		}
 		now := l.o.Now()

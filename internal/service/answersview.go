@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -21,7 +20,7 @@ import (
 // PendingAnswer is an answer that is not finished: Stage is
 // StageOutcomeUnknown while its email may or may not have left, and
 // StageNotRecorded once it left (or none was to) and Proton does not hold
-// the answer yet. Title and Counterparty are as stored: the alerts clean
+// the answer yet. Title and Counterparty are cut at maxKept: the alerts clean
 // them. Since is when the answer was given, NextTry when pcb tries again.
 // NoReply is an answer that sends no email.
 type PendingAnswer struct {
@@ -50,7 +49,7 @@ func pendingAnswers(log store.AnswerLog, running func(id string) bool) []Pending
 		if running(in.ID) {
 			continue
 		}
-		p := PendingAnswer{Title: in.Title, Counterparty: in.To, NoReply: in.NoReply, Since: in.Created, NextTry: in.NextTry}
+		p := PendingAnswer{Title: cut(in.Title, maxKept), Counterparty: cut(in.To, maxKept), NoReply: in.NoReply, Since: in.Created, NextTry: in.NextTry}
 		switch {
 		case in.Step == store.StepSending:
 			p.Stage = StageOutcomeUnknown
@@ -192,11 +191,23 @@ const maxShown = 80
 // control character (C0, DEL, C1) and no direction-changing one, cut at
 // maxShown runes with an ellipsis; "" when nothing is left.
 func Display(s string) string {
-	s = clean(s)
-	if utf8.RuneCountInString(s) <= maxShown {
-		return s
+	return cut(clean(s), maxShown)
+}
+
+// maxKept is how many runes of a title or an address an activity entry and a
+// PendingAnswer hold: other people choose their length, and the activity and
+// Health are served whole.
+const maxKept = 300
+
+// cut is s, or its first n runes and an ellipsis when it has more.
+func cut(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i] + "…"
+		}
+		n--
 	}
-	return string([]rune(s)[:maxShown]) + "…"
+	return s
 }
 
 // OneLine is s cleaned as Display cleans it, but whole: for text the person

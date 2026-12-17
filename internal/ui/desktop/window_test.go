@@ -67,6 +67,9 @@ func (f *fakeActions) SetAnswers(_ context.Context, id string, on bool) (bool, e
 	err := f.rec("answers " + id + map[bool]string{true: " on", false: " off"}[on])
 	return on == (err == nil || f.done), err
 }
+func (f *fakeActions) SetAliases(_ context.Context, id string, on bool) error {
+	return f.rec("aliases " + id + map[bool]string{true: " on", false: " off"}[on])
+}
 func (f *fakeActions) SetMCP(_ context.Context, id string, mode service.MCPMode) error {
 	return f.rec("mcp " + id + " " + string(mode))
 }
@@ -448,7 +451,7 @@ func TestReadOnlyReasonShowsOnHover(t *testing.T) {
 	if f.has("An ambiguous gate") {
 		t.Fatalf("the reason shows before any hover: %v", f.texts())
 	}
-	f.w.win.Resize(fyne.NewSize(880, 1000)) // the calendars below the fold of 620 px
+	f.w.win.Resize(fyne.NewSize(880, 1100)) // the calendars below the fold of 620 px
 	tips := f.infoTips()
 	if len(tips) != 1 {
 		t.Fatalf("%d info icons, want 1 (the read-only calendar's)", len(tips))
@@ -524,7 +527,7 @@ func TestReadOnlyReasonShowsOnFocus(t *testing.T) {
 	f := newFixture(t)
 	f.w.Update(twoAccounts())
 	f.w.Show("a1")
-	f.w.win.Resize(fyne.NewSize(880, 1000))
+	f.w.win.Resize(fyne.NewSize(880, 1100))
 	tips := f.infoTips()
 	if len(tips) != 1 {
 		t.Fatalf("%d info icons, want 1", len(tips))

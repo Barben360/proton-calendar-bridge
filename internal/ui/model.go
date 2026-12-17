@@ -92,6 +92,7 @@ type AccountView struct {
 	CalDAV, MCP                bool            // the adapter switches
 	MCPMode                    service.MCPMode // the MCP switch in full: MCP is MCPMode != off
 	Answers                    bool            // the answers switch: pcb sends the replies of the calendar apps
+	Aliases                    bool            // the aliases switch: pcb adds the invitations SimpleLogin forwards
 	LastSync                   *time.Time
 	Progress                   *ProgressView // nil: no pass shown
 	Calendars                  []CalendarView
@@ -100,8 +101,8 @@ type AccountView struct {
 	// ProtonAddsInvitations is Proton's own "add invitations to my calendar"
 	// setting as the last pass read it; nil when not known yet.
 	ProtonAddsInvitations *bool
-	// MailAvailable is whether Proton lets pcb send email for the account,
-	// as the last pass read it; nil when not known yet.
+	// MailAvailable is whether Proton lets pcb use email for the account, to
+	// send as to read, as the last pass read it; nil when not known yet.
 	MailAvailable *bool
 	// AnswersFrom is the account's address: the one replies usually leave
 	// from (each leaves from the address invited, an alias included).
@@ -164,7 +165,7 @@ func hasError(alerts []ctl.Alert) bool {
 func accountView(as ctl.AccountStatus, ln *ctl.Listener, now time.Time) AccountView {
 	a := AccountView{
 		ID: as.ID, Address: as.Address, Username: as.Address, URL: as.URL,
-		SignedIn: as.Phase == "ready", Pending: as.Pending, CalDAV: as.CalDAV, MCP: as.MCP, Answers: as.Answers,
+		SignedIn: as.Phase == "ready", Pending: as.Pending, CalDAV: as.CalDAV, MCP: as.MCP, Answers: as.Answers, Aliases: as.Aliases,
 		Alerts: as.Alerts, Calendars: []CalendarView{},
 	}
 	switch {
@@ -393,6 +394,7 @@ type Actions interface {
 	// SetAnswers returns the switch as it then stands, with an error too:
 	// turned off, it may be off although unfinished answers are left.
 	SetAnswers(ctx context.Context, id string, on bool) (bool, error)
+	SetAliases(ctx context.Context, id string, on bool) error
 	// Password is the account's CalDAV password (the client default,
 	// created when there is none).
 	Password(ctx context.Context, id string) (string, error)
@@ -468,6 +470,15 @@ func (a actions) SetAnswers(ctx context.Context, id string, on bool) (bool, erro
 		return !on, err
 	}
 	return info.Answers, err
+}
+
+func (a actions) SetAliases(ctx context.Context, id string, on bool) error {
+	h, err := a.hub()
+	if err != nil {
+		return err
+	}
+	_, err = h.SetAliases(ctx, id, on)
+	return err
 }
 
 func (a actions) SetMCP(ctx context.Context, id string, mode service.MCPMode) error {

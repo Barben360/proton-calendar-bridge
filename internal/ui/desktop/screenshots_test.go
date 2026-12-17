@@ -44,9 +44,10 @@ func screenshotView() ui.View {
 			{
 				ID: "1a2b3c4d", Address: "alice@proton.me", Short: "synced 1 min ago", Dot: ui.TrayOK,
 				SignedIn: true, CalDAV: true, MCP: true, MCPMode: service.MCPReadWrite, LastSync: &synced, ProtonAddsInvitations: boolPtr(true),
-				Answers: true, MailAvailable: boolPtr(true), AnswersFrom: "alice@proton.me",
+				Aliases: true, Answers: true, MailAvailable: boolPtr(true), AnswersFrom: "alice@proton.me",
 				Activity: []service.ActivityView{
 					{At: synced.Add(-29 * time.Minute), Text: `Planning: "accepted" sent to bob@partner.org and recorded in Proton; its reminders or single dates are not yet`},
+					{At: synced.Add(-3 * time.Hour), Text: "Lunch: Added from your alias"},
 					{At: synced.Add(-26 * time.Hour), Text: `Kickoff: "declined" sent to carol@example.org`},
 				},
 				URL: "http://127.0.0.1:1080/dav/1a2b3c4d/", Username: "alice@proton.me",
@@ -86,10 +87,10 @@ func TestScreenshots(t *testing.T) {
 		setup func(f *fixture)
 	}{
 		{"account", func(f *fixture) {
-			// Taller than the default window, so the answers and the calendars show. The
+			// Taller than the default window, so the switches and the calendars show. The
 			// read-only calendar's info icon shows, but the pointer stays
 			// off it: its tooltip would cover the calendar above.
-			f.w.win.Resize(fyne.NewSize(880, 1140))
+			f.w.win.Resize(fyne.NewSize(880, 1250))
 			f.w.selectAccount("1a2b3c4d")
 			if tips := f.infoTips(); len(tips) != 1 {
 				t.Fatalf("%d info icons in the account picture, want 1", len(tips))

@@ -381,7 +381,7 @@ type listIn struct {
 	Limit     int      `json:"limit,omitempty" jsonschema:"occurrences per page, 1 to 500; 0 or left out: the default, 100"`
 	Cursor    string   `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page, with the same other arguments"`
 	// Invitations is listIn's own: events_search does not take it.
-	Invitations string `json:"invitations,omitempty" jsonschema:"all: only invitations (events organised by someone else, with attendees); unanswered: only those you have not answered; left out: every event"`
+	Invitations string `json:"invitations,omitempty" jsonschema:"all: only invitations (events organised by someone else, with attendees); unanswered: only those you have not answered, cancelled ones left out; left out: every event"`
 }
 
 type searchIn struct {
@@ -794,7 +794,7 @@ type invitationsIn struct {
 	Account        string `json:"account,omitempty" jsonschema:"one account by address or local ID; default every account this session can see"`
 	From           string `json:"from,omitempty" jsonschema:"start: RFC 3339 with an offset, or a wall clock or a date read in the status zone; default now"`
 	To             string `json:"to,omitempty" jsonschema:"end (exclusive), as from; default 90 days after from; at most 366 days after it"`
-	UnansweredOnly bool   `json:"unanswered_only,omitempty" jsonschema:"only the invitations you have not answered"`
+	UnansweredOnly bool   `json:"unanswered_only,omitempty" jsonschema:"only the invitations you have not answered, cancelled ones left out"`
 }
 
 type invitationText struct {
@@ -807,10 +807,11 @@ type invitationEntry struct {
 	ETag       string         `json:"etag"`
 	Account    string         `json:"account"`
 	CalendarID string         `json:"calendar_id"`
-	Start      timeView       `json:"start" jsonschema:"of the occurrence shown: the first in the range"`
+	Start      timeView       `json:"start" jsonschema:"of the occurrence shown: the first in the range that is not cancelled, if any"`
 	End        timeView       `json:"end"`
 	Answer     string         `json:"answer" jsonschema:"your own answer: needs-action, accepted, tentative or declined"`
-	Unanswered bool           `json:"unanswered"`
+	Unanswered bool           `json:"unanswered" jsonschema:"it waits for your answer: never true when the occurrence shown or its whole series is cancelled"`
+	Cancelled  bool           `json:"cancelled,omitempty" jsonschema:"the organizer cancelled the occurrence shown; its series may still be answerable"`
 	Untrusted  invitationText `json:"untrusted"`
 }
 
@@ -830,7 +831,7 @@ func addInvitationsList(ss *session) {
 	addTool(ss, &sdkmcp.Tool{
 		Name: "invitations_list",
 		Description: "The invitations (events organised by someone else that have attendees) over a range, by default from now to 90 days ahead: one entry per event, a series once, " +
-			"with its event_id, the times and your own answer of its first occurrence in the range and whether it is unanswered; unanswered first, then by start. Title and organizer under untrusted.",
+			"with its event_id, the times and your own answer of its first occurrence in the range (the first not cancelled, if any), whether it is unanswered and whether it is cancelled; unanswered first, then by start. Title and organizer under untrusted.",
 		Annotations: readOnly("List invitations"),
 	}, func(ctx context.Context, in invitationsIn) (invitationsOut, string, error) {
 		loc := ss.srv.o.Zone
@@ -887,22 +888,27 @@ func addInvitationsList(ss *session) {
 			}
 			f.answered++
 			skipped += left
-			seen := map[string]bool{}
-			for _, o := range items { // by start: a series is shown by its first occurrence in the range
-				key := o.Ref.CalendarID + "\x00" + o.Ref.UID
-				if seen[key] || o.Invitation == nil {
+			// By start: a series is shown by its first occurrence in the range
+			// that is not cancelled, else by its first one.
+			key := func(o service.AgendaOccurrence) string { return o.Ref.CalendarID + "\x00" + o.Ref.UID }
+			shown := map[string]int{}
+			for i, o := range items {
+				if o.Invitation == nil {
 					continue
 				}
-				seen[key] = true
-				answer := o.Invitation.Answer
-				if in.UnansweredOnly && answer != service.AnswerNeedsAction {
+				if j, ok := shown[key(o)]; !ok || items[j].Invitation.Cancelled && !o.Invitation.Cancelled {
+					shown[key(o)] = i
+				}
+			}
+			for i, o := range items {
+				if o.Invitation == nil || shown[key(o)] != i || in.UnansweredOnly && !o.Invitation.Unanswered() {
 					continue
 				}
 				ref := service.EventRef{CalendarID: o.Ref.CalendarID, UID: o.Ref.UID} // the series: no RecurrenceID
 				start, end := occurrenceTimes(o.Occurrence, sp.loc)
 				found = append(found, foundInvitation{start: o.Occurrence.Start, entry: invitationEntry{
 					EventID: encodeEventID(t.info.ID, ref), ETag: o.ETag, Account: t.info.Address, CalendarID: o.Ref.CalendarID,
-					Start: start, End: end, Answer: answer, Unanswered: answer == service.AnswerNeedsAction,
+					Start: start, End: end, Answer: o.Invitation.Answer, Unanswered: o.Invitation.Unanswered(), Cancelled: o.Invitation.Cancelled,
 					Untrusted: invitationText{Title: o.Summary, Organizer: o.Invitation.Organizer},
 				}})
 			}

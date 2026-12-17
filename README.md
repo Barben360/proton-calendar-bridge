@@ -124,6 +124,7 @@ pcb account answers on       # or the "Answer invitations from my calendar apps"
 - **From your calendar app**: accept, maybe or decline as usual, on the account's own URL (`/dav/<local-id>/`, the one `pcb client show` prints). pcb emails your answer to the organizer and records it in Proton, so your other devices and Proton's apps show it.
 - **From an agent**: `invitations_list` and `invitation_respond`, with a confirmation asked first when the agent's client can ask you ([agents](docs/agents.md#invitations)).
 - **One email per answer**, from the address you were invited on; saving the same answer again sends nothing. Checked live with a Proton and a Google Calendar organizer ([status](docs/status.md#invitations)).
+- **Invitations sent to a SimpleLogin alias**: with a second switch (`pcb account aliases on`, off by default), pcb reads them in your mailbox, adds them to your calendar, keeps them up to date and answers them as the alias ([how, and its limits](docs/thunderbird.md#invitations-sent-to-a-simplelogin-alias)).
 - **What it does not do**: answer one occurrence of a series alone, answer an invitation its organizer cancelled, or change an invitation beyond your answer and your reminders. Proton drops your reminders when the organizer updates the event.
 
 Off (the default), invitations are read-only besides their reminders: answer in Proton's apps. Every detail, and what each error means: [calendar apps](docs/thunderbird.md#answering-invitations-from-thunderbird).

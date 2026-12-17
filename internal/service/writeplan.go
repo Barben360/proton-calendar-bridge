@@ -238,6 +238,10 @@ type Defaults struct {
 	// refused, never ignored. Read with Answers only; nil: none. It never
 	// tells an invitation, as Own does.
 	Keyless func(email string) bool
+	// Alias is the alias the event was invited at ("": none), which Own
+	// takes for the account's: a client that answers as both the alias and
+	// one of the account's addresses answers from the latter.
+	Alias string
 }
 
 func (d Defaults) notifications(allDay bool) []ical.Notification {

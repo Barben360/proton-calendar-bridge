@@ -339,6 +339,8 @@ func TestReadForwardedApplicationICS(t *testing.T) {
 }
 
 func TestParseForwardedHeader(t *testing.T) {
+	const one = "From: A <a@x.test>\r\nX-SimpleLogin-Original-From: org@x.test\r\nX-SimpleLogin-Envelope-To: al@sl.test\r\nReply-To: r@sl.test\r\n"
+	const noReply = "X-SimpleLogin-Original-From: org@x.test\r\nX-SimpleLogin-Envelope-To: al@sl.test\r\n\r\n"
 	for _, tc := range []struct {
 		name, raw, alias, reverse, sender string
 	}{
@@ -347,6 +349,17 @@ func TestParseForwardedHeader(t *testing.T) {
 		{"nothing", "Subject: hi\r\n\r\n", "", "", ""},
 		{"not an address", "X-SimpleLogin-Envelope-To: not an address\r\nReply-To: ???\r\n\r\n", "", "", ""},
 		{"not a header", "\x00\x01 garbage", "", "", ""},
+		{"two aliases", one + "X-SimpleLogin-Envelope-To: other@sl.test\r\n\r\n", "", "", ""},
+		{"two original senders", one + "X-SimpleLogin-Original-From: evil@x.test\r\n\r\n", "", "", ""},
+		{"two reply addresses", one + "reply-to: evil@sl.test\r\n\r\n", "", "", ""},
+		{"two senders", one + "From: evil@x.test\r\n\r\n", "", "", ""},
+		{"one sent twice the same", one + "Reply-To: r@sl.test\r\n\r\n", "", "", ""},
+		{"no reply address: the sender's, rewritten", "From: Org <r@sl.test>\r\n" + noReply, "al@sl.test", "r@sl.test", "org@x.test"},
+		{"no reply address, the sender not rewritten", "From: Org@x.test\r\n" + noReply, "al@sl.test", "", "org@x.test"},
+		{"no reply address, an original sender that does not read", "From: r@sl.test\r\nX-SimpleLogin-Original-From: ???\r\nX-SimpleLogin-Envelope-To: al@sl.test\r\n\r\n", "al@sl.test", "", "r@sl.test"},
+		{"several reply addresses", "From: r@sl.test\r\nReply-To: a@sl.test, b@sl.test\r\n" + noReply, "al@sl.test", "", "org@x.test"},
+		{"an empty reply address", "From: r@sl.test\r\nReply-To: \r\n" + noReply, "al@sl.test", "", "org@x.test"},
+		{"two of another header", one + "Received: a\r\nReceived: b\r\n\r\n", "al@sl.test", "r@sl.test", "org@x.test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, rv, s := mail.ParseForwardedHeader(tc.raw)

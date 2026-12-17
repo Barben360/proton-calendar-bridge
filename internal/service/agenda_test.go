@@ -1130,6 +1130,49 @@ func TestFreeBusyCancelledInvitationFree(t *testing.T) {
 	}
 }
 
+// What the organizer cancelled, an event or one date of a series, is never
+// unanswered: the filter leaves it out, and the list of all the invitations
+// keeps it with the answer stored. A date left live in a cancelled series is
+// busy and not cancelled, but not unanswered either: no answer is taken.
+func TestOccurrencesCancelledInvitationIsNotUnanswered(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, protontest.Options{}, nil)
+	r.signIn(t)
+	lines := []string{"ORGANIZER;CN=Them:mailto:them@example.org", "ATTENDEE;PARTSTAT=NEEDS-ACTION;CN=X:mailto:" + r.loadState(t).Address}
+	add := func(uid string, start int64, extra ...string) {
+		r.f.AddEvent(r.cal, protontest.Event{UID: uid, Start: start, End: start + 3600, Card: card(uid, uid, start, append(extra, lines...)...)})
+	}
+	series := func(uid, title string, start int64, master, date []string) {
+		rid := start + day
+		r.f.AddEvent(r.cal, protontest.Event{UID: uid, Start: start, End: start + 3600, RRule: "FREQ=DAILY;COUNT=2",
+			Card: card(uid, title, start, append(append([]string{"RRULE:FREQ=DAILY;COUNT=2"}, master...), lines...)...)})
+		r.f.AddEvent(r.cal, protontest.Event{UID: uid, Start: rid, End: rid + 3600, RecurrenceID: ptr(rid),
+			Card: card(uid, title+" date", rid, append(append([]string{"RECURRENCE-ID:" + stamp(rid)}, date...), lines...)...)})
+	}
+	cancelled := []string{"STATUS:CANCELLED"}
+	add("single", base, "STATUS:CANCELLED")
+	add("pending", base+3600, "STATUS:CONFIRMED")
+	series("s1", "kept", base+7200, nil, cancelled)
+	series("s2", "gone", base+10800, cancelled, nil)
+	series("s3", "over", base+14400, cancelled, []string{"STATUS:CONFIRMED"})
+	r.sync(t, false)
+	list := func(mode string) map[string]string {
+		got := map[string]string{}
+		for _, o := range occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + 5*day), Invitations: mode}).Items {
+			got[o.Summary] = fmt.Sprintf("%s cancelled %t busy %t", o.Invitation.Answer, o.Invitation.Cancelled, o.Busy)
+		}
+		return got
+	}
+	live, over := "needs-action cancelled false busy true", "needs-action cancelled true busy false"
+	if got, want := list(service.InvitationsUnanswered), map[string]string{"pending": live, "kept": live}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("unanswered: %v, want %v", got, want)
+	}
+	all := map[string]string{"single": over, "pending": live, "kept": live, "kept date": over, "gone": over, "gone date": live, "over": over, "over date": live}
+	if got := list(service.InvitationsAll); fmt.Sprint(got) != fmt.Sprint(all) {
+		t.Errorf("all: %v, want %v", got, all)
+	}
+}
+
 // An exception that changes the account's answer shows its own in the list;
 // the other occurrences show the series'.
 func TestOccurrencesInvitationAnswerPerException(t *testing.T) {

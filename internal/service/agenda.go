@@ -93,8 +93,8 @@ type OccurrencesRequest struct {
 	Loc       *time.Location
 	Text      string
 	// Invitations keeps invitations only: InvitationsAll (any), or
-	// InvitationsUnanswered (those the account has not answered). "": every
-	// event.
+	// InvitationsUnanswered (those the account has not answered and the
+	// organizer has not cancelled). "": every event.
 	Invitations string
 	Limit       int
 	Cursor      string
@@ -117,10 +117,21 @@ const (
 // InvitationInfo says an event is someone else's invitation (invitedBy:
 // its ORGANIZER is set and is not one of the account's addresses, and it
 // has an ATTENDEE). Answer is the account's own answer (accountAnswer, one
-// of the Answer values).
+// of the Answer values). Cancelled: its own STATUS is CANCELLED, as Busy
+// reads it.
 type InvitationInfo struct {
 	Organizer string `json:"organizer"`
 	Answer    string `json:"answer"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+	// SeriesCancelled: the organizer cancelled the whole series (or the single
+	// event), so that no answer is taken, be this date left live.
+	SeriesCancelled bool `json:"series_cancelled,omitempty"`
+}
+
+// Unanswered reports whether the invitation waits for the account's answer,
+// which a cancelled one does not.
+func (i InvitationInfo) Unanswered() bool {
+	return i.Answer == AnswerNeedsAction && !i.Cancelled && !i.SeriesCancelled
 }
 
 // invitationOf judges src (a component of data, its master) as an
@@ -138,7 +149,8 @@ func invitationOf(src, data EventData, own func(string) bool) *InvitationInfo {
 	if !ok {
 		return nil
 	}
-	return &InvitationInfo{Organizer: email, Answer: accountAnswer(src, data, own)}
+	return &InvitationInfo{Organizer: email, Answer: accountAnswer(src, data, own),
+		Cancelled: src.Status == "CANCELLED", SeriesCancelled: data.Status == "CANCELLED"}
 }
 
 // attendeesOf is src's ATTENDEEs, data's (its series') when it has none.
@@ -424,7 +436,7 @@ func (l *Local) Occurrences(ctx context.Context, req OccurrencesRequest) (Occurr
 	return l.occurrences(ctx, req, func(o *AgendaOccurrence, src *EventData) bool {
 		switch {
 		case req.Invitations != "" && o.Invitation == nil,
-			req.Invitations == InvitationsUnanswered && o.Invitation.Answer != AnswerNeedsAction:
+			req.Invitations == InvitationsUnanswered && !o.Invitation.Unanswered():
 			return false
 		}
 		return text == "" || strings.Contains(strings.ToLower(src.Summary), text) ||
@@ -1146,9 +1158,10 @@ func (l *Local) RespondInvitation(ctx context.Context, ref EventRef, answer Invi
 }
 
 // respondPlan is the AnswerWrite of an agent's answer to the invitation ref
-// names, built from the cached rows (answerFrom picks the address, then
-// answerWriteFor, routeAnswer), and the object's ETag; one other than want (when not
-// empty) is ErrPreconditionFailed. On success the calendar's lock is held:
+// names, built from the cached rows (answerFrom picks the address, one of the
+// account's before the alias of the event's record, then answerWriteFor,
+// routeAnswer), and the object's ETag; one other than want (when not empty) is
+// ErrPreconditionFailed. On success the calendar's lock is held:
 // the caller unlocks w. ref names the series: an occurrence is
 // RefuseInvitationOccurrence, before anything is read.
 func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer InvitationAnswer, want string) (*write, AnswerWrite, string, error) {
@@ -1185,11 +1198,15 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 		w.unlock()
 		return nil, AnswerWrite{}, "", err
 	}
-	own, keyless := l.ownFor(ref.UID), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
+	account, keyless := l.ownAddresses(), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
+	own := l.ownWith(account, ref.UID)
 	var a AnswerWrite
 	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
 		g := OpenGroup(st.group, k)
-		from, err := answerFrom(g, own, keyless)
+		from, err := answerFrom(g, account, keyless)
+		if _, ok := errors.AsType[*WriteRefusal](err); ok { // from none of the account's: from the alias, if it is invited
+			from, err = answerFrom(g, own, keyless)
+		}
 		if err == nil {
 			a, err = answerWriteFor(g, answer, from, own)
 		}

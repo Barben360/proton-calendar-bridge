@@ -435,12 +435,13 @@ func TestAlertsAnswerTitleIsCleaned(t *testing.T) {
 
 // TestAliasMailAlert: a warning once the invitations sent to the aliases
 // could not be read for an hour, gone after a success, none with the switch
-// off.
+// off. Its fix is the mail's, or the one Health gives for aliases.sealed.
 func TestAliasMailAlert(t *testing.T) {
 	t.Parallel()
+	fix := ""
 	alerts := func(on bool, since *time.Time) []ctl.Alert {
 		h := serving(cal(nil))
-		h.AliasesOn, h.AliasMailFailingSince = on, since
+		h.AliasesOn, h.AliasMailFailingSince, h.AliasFileFix = on, since, fix
 		var out []ctl.Alert
 		for _, a := range ctl.Alerts(ctl.AlertInput{Account: "acc", Login: service.Status{Phase: "ready"}, Health: h, Now: now}) {
 			if a.Code == ctl.CodeAliasMailUnread {
@@ -452,7 +453,7 @@ func TestAliasMailAlert(t *testing.T) {
 	ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
 	want := []ctl.Alert{{Account: "acc", Code: "alias-mail-unread", Severity: "warning",
 		Message: "pcb could not read the invitations sent to your aliases for an hour: their events may be out of date",
-		Fix:     "run pcb login; if it stays, run pcb account aliases off"}}
+		Fix:     "run pcb login; if it stays, wait, as pcb tries again by itself, or run pcb account aliases off"}}
 	if got := alerts(true, ago(59*time.Minute)); len(got) != 0 {
 		t.Errorf("after 59 minutes: %+v, want none", got)
 	}
@@ -461,6 +462,10 @@ func TestAliasMailAlert(t *testing.T) {
 	}
 	if got := alerts(true, ago(30*time.Hour)); !slices.Equal(got, want) {
 		t.Errorf("after 30 hours: %+v, want one alert", got)
+	}
+	fix, want[0].Fix = "upgrade pcb", "upgrade pcb"
+	if got := alerts(true, ago(time.Hour)); !slices.Equal(got, want) {
+		t.Errorf("aliases.sealed not read: %+v, want %+v", got, want)
 	}
 	if got := alerts(true, nil); len(got) != 0 {
 		t.Errorf("after a success: %+v, want none", got)

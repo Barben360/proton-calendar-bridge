@@ -1,6 +1,7 @@
 package protontest
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -39,13 +40,16 @@ const almostAllMail = "15"
 // ForwardedMail is a forwarded email for AddForwarded. Alias, ReverseAlias and
 // Sender are written as they are into the headers X-SimpleLogin-Envelope-To,
 // Reply-To and X-SimpleLogin-Original-From (they may carry a display name; an
-// empty one leaves its header out). ICS is the calendar attachment, sealed to
-// the user's address key; MIMEType is its type (default text/calendar). At is
+// empty one leaves its header out). From is the sender of the email itself
+// (default: the forwarder), Extra more header lines after those. ICS is the
+// calendar attachment, sealed to the user's address key; MIMEType is its type (default text/calendar). At is
 // the delivery time (default: the fake's now), Flags Proton's message flags.
 // NotSimpleLogin makes Proton's own mark of the sender 0, Spam files the email
 // under Spam.
 type ForwardedMail struct {
 	Alias, ReverseAlias, Sender, Subject, ICS string
+	From                                      string
+	Extra                                     []string
 	At                                        time.Time
 	Flags                                     int64
 	NotSimpleLogin, Spam                      bool
@@ -150,7 +154,8 @@ func publicRing(addr gpa.Address) (*crypto.KeyRing, error) {
 }
 
 func forwardedHeader(m ForwardedMail) string {
-	lines := []string{"From: \"Forwarder\" <forwarder@forwarding.test>", "Subject: " + m.Subject}
+	from := cmp.Or(m.From, `"Forwarder" <forwarder@forwarding.test>`)
+	lines := []string{"From: " + from, "Subject: " + m.Subject}
 	for _, h := range [][2]string{
 		{"X-SimpleLogin-Envelope-To", m.Alias}, {"Reply-To", m.ReverseAlias}, {"X-SimpleLogin-Original-From", m.Sender},
 	} {
@@ -158,6 +163,7 @@ func forwardedHeader(m ForwardedMail) string {
 			lines = append(lines, h[0]+": "+h[1])
 		}
 	}
+	lines = append(lines, m.Extra...)
 	return strings.Join(lines, "\r\n") + "\r\n\r\n"
 }
 

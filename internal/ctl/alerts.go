@@ -225,14 +225,19 @@ func answerAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix
 
 // aliasAlerts raises the alert of the invitations sent to the account's
 // aliases: a warning once pcb could not read them for an hour, since the
-// events may be out of date. With the switch off, none.
+// events may be out of date. The fix is the mail's, or the one Health gives
+// when the cause is aliases.sealed. With the switch off, none.
 func aliasAlerts(h *service.Health, now time.Time, add func(code, sev, msg, fix, cal string)) {
 	if !h.AliasesOn || h.AliasMailFailingSince == nil || now.Sub(*h.AliasMailFailingSince) < aliasMailUnreadAfter {
 		return
 	}
+	fix := "run pcb login; if it stays, wait, as pcb tries again by itself, or run pcb account aliases off"
+	if h.AliasFileFix != "" {
+		fix = h.AliasFileFix
+	}
 	add(CodeAliasMailUnread, SeverityWarning,
 		"pcb could not read the invitations sent to your aliases for an hour: their events may be out of date",
-		"run pcb login; if it stays, run pcb account aliases off", "")
+		fix, "")
 }
 
 // lastGood is the later of Serve's start and the last successful sync,

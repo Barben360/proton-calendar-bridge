@@ -22,6 +22,8 @@ var notified = map[string]bool{
 	// The answers' alerts. A second pending answer raises the same code, so
 	// it adds no notification: the window lists them all.
 	ctl.CodeAnswerOutcomeUnknown: true, ctl.CodeAnswerNotRecorded: true, ctl.CodeMailScopeMissing: true,
+	// A warning, but meetings may be shown at the wrong time meanwhile.
+	ctl.CodeAliasMailUnread: true,
 }
 
 // Notifier decides which alerts of a View are new. An alert whose send

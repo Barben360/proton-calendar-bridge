@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"slices"
@@ -21,6 +22,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/ctl"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -41,7 +43,8 @@ var aliasDay = time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 // aliasRig is a rig with the aliases switch on. Its calls are not paced.
 type aliasRig struct {
 	*answerRig
-	sent int // invitations made: the minutes of their DTSTAMPs
+	sent int          // invitations made: the minutes of their DTSTAMPs
+	cuts atomic.Int32 // requests at which cutAt ended a budget
 }
 
 // newAliasRig starts Serve after setup, which may add calendars, emails and
@@ -663,6 +666,30 @@ func TestAliasGoneAndUnusableEmails(t *testing.T) {
 	}
 }
 
+// Anybody who knows an alias can send a title as long as a calendar file may
+// be. The activity, which is served whole, keeps the start of it, and of the
+// organizer's address; a title of 300 characters is whole.
+func TestAliasActivityKeepsTheStartOfATitle(t *testing.T) {
+	t.Parallel()
+	const reason = "the alias is not among the guests"
+	whole, name := strings.Repeat("é", 300), strings.Repeat("o", 400)+"@example.org"
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		for _, title := range []string{strings.Repeat("é", 400_000), whole} {
+			ics := strings.ReplaceAll(a.ics(invite{title: title}), aliasAddr, "someone@example.org")
+			a.forward(strings.ReplaceAll(ics, aliasOrganizer, name))
+		}
+	})
+	got := a.answerLog(t).Activity
+	if len(got) != 2 {
+		t.Fatalf("%d lines of activity, want 2", len(got))
+	}
+	for i, title := range []string{whole + "…", whole} {
+		if e := got[i]; e.Title != title || e.Counterparty != name[:300]+"…" || e.Detail != reason {
+			t.Errorf("line %d: a title of %d bytes, from %q, %q; want %d bytes, the address cut, %q", i, len(e.Title), e.Counterparty, e.Detail, len(title), reason)
+		}
+	}
+}
+
 // The rate limit's wait is kept: nothing is asked of Proton for the aliases
 // before its end, and nothing is lost.
 func TestAliasRetryAfterHonoured(t *testing.T) {
@@ -992,6 +1019,50 @@ func TestAliasTwentyAnHour(t *testing.T) {
 	a.wantStarts(t, uid(24), icsTime(aliasDay.Add(time.Hour)))
 }
 
+// A pass reads the log as often whatever waits in it: an email that is not due
+// yet, over the hourly limit or behind another of its event costs no reading.
+func TestAliasWaitingEmailsCostNoReading(t *testing.T) {
+	t.Parallel()
+	var loads atomic.Int32
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.svc.SetWriteFault(func(stage string) error {
+			if stage == "aliases-load" {
+				loads.Add(1)
+			}
+			return nil
+		})
+	})
+	count := func() int32 {
+		loads.Store(0)
+		a.pass(t, 10*time.Second)
+		return loads.Load()
+	}
+	none := count()
+	if none == 0 {
+		t.Fatal("no reading of the log was counted")
+	}
+	now := a.clk.Now()
+	if err := a.aliases().Update(t.Context(), func(l *store.AliasLog) error {
+		l.Added = slices.Repeat([]time.Time{now}, 20)
+		for i := range 50 {
+			later := store.AliasRetry{MessageID: fmt.Sprintf("later-%d", i), UID: fmt.Sprintf("later-%d", i), Time: now, NextTry: now.Add(time.Hour)}
+			over := store.AliasRetry{MessageID: fmt.Sprintf("over-%d", i), UID: fmt.Sprintf("over-%d", i), Time: now, NextTry: now, OverLimit: true}
+			behind := store.AliasRetry{MessageID: fmt.Sprintf("behind-%d", i), UID: "later-0", Time: now}
+			l.Retries = append(l.Retries, later, over, behind)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	opened := a.opened()
+	if n := count(); n != none {
+		t.Errorf("the log is read %d times with 150 emails waiting, want %d as with none", n, none)
+	}
+	if n := a.opened() - opened; n != 0 || len(a.aliasLog(t).Retries) != 150 {
+		t.Errorf("%d messages opened, %d emails waiting; want none and 150", n, len(a.aliasLog(t).Retries))
+	}
+}
+
 // The emails over the limit are opened again only for a free place.
 func TestAliasLimitFreedOneByOne(t *testing.T) {
 	t.Parallel()
@@ -1067,6 +1138,205 @@ func TestAliasMailFailureKeepsPass(t *testing.T) {
 	if s := a.health(t).AliasMailFailingSince; s != nil {
 		t.Errorf("failing since %v with the switch off", s)
 	}
+}
+
+// aliasAlerts are the alerts of the aliases' mail, as the account shows them.
+func (a *aliasRig) aliasAlerts(t *testing.T) []ctl.Alert {
+	t.Helper()
+	h := a.health(t)
+	return slices.DeleteFunc(ctl.Alerts(ctl.AlertInput{Account: "acc", Login: service.Status{Phase: "ready"}, Health: &h, Now: a.clk.Now()}),
+		func(al ctl.Alert) bool { return al.Code != ctl.CodeAliasMailUnread })
+}
+
+// aliasFix is the way out the alert names, "" without an alert.
+func (a *aliasRig) aliasFix(t *testing.T) string {
+	t.Helper()
+	switch got := a.aliasAlerts(t); len(got) {
+	case 0:
+		return ""
+	case 1:
+		return got[0].Fix
+	default:
+		t.Fatalf("alerts %+v, want one", got)
+		return ""
+	}
+}
+
+// What the alert says to do, by cause.
+const (
+	aliasMailFix   = "run pcb login; if it stays, wait, as pcb tries again by itself, or run pcb account aliases off"
+	aliasDamageFix = "the file aliases.sealed is damaged: restore it from a backup, or run pcb logout, pcb login, then pcb account aliases on (the logout also turns the answers switch off and deletes the unfinished answers, the activity and what pcb kept of these events)"
+)
+
+// The alert names the way out of its cause. A logout, which deletes the
+// unfinished answers, the activity and the records, cures a damaged
+// aliases.sealed alone.
+func TestAliasAlertNamesTheWayOut(t *testing.T) {
+	t.Parallel()
+	inFile := func(content string) func(*testing.T, *aliasRig) {
+		return func(t *testing.T, a *aliasRig) {
+			if err := os.WriteFile(a.aliases().Path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		fail func(t *testing.T, a *aliasRig)
+		want func(fix string) bool
+	}{
+		"mail refused": {func(_ *testing.T, a *aliasRig) { a.f.DenyMail(true) }, func(fix string) bool { return fix == aliasMailFix }},
+		"mail limited": {func(_ *testing.T, a *aliasRig) {
+			a.hook(nil, failing(http.StatusTooManyRequests, func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/mail/") }))
+		}, func(fix string) bool { return fix == aliasMailFix }},
+		"damaged": {inFile("garbage"), func(fix string) bool { return fix == aliasDamageFix }},
+		"newer":   {inFile(`{"version":99}`), func(fix string) bool { return fix == "upgrade pcb" }},
+		"not readable": {func(t *testing.T, a *aliasRig) { // a directory: root reads any file
+			if err := errors.Join(os.Remove(a.aliases().Path), os.Mkdir(a.aliases().Path, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}, func(fix string) bool { return strings.Contains(fix, "check the permissions of the state directory") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+			tc.fail(t, a)
+			a.pass(t, time.Minute)
+			a.pass(t, time.Hour)
+			fix := a.aliasFix(t)
+			if !tc.want(fix) {
+				t.Errorf("fix = %q", fix)
+			}
+			if strings.Contains(fix, "logout") != (name == "damaged") {
+				t.Errorf("fix = %q: a logout is the way out of a damaged file alone", fix)
+			}
+		})
+	}
+}
+
+// The way out follows the last reading, the failing time stays the first
+// one's: also when the file opens again but an email that could not be read
+// is not due.
+func TestAliasAlertFollowsTheLastReading(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		id := a.mail(invite{title: "Kickoff"})
+		a.hook(nil, failing(http.StatusServiceUnavailable, isRead(id)))
+	})
+	since := a.clk.Now()
+	want := func(when, fix string) {
+		t.Helper()
+		if got := a.aliasFix(t); got != fix {
+			t.Errorf("%s: fix = %q, want %q", when, got, fix)
+		}
+		if s := a.health(t).AliasMailFailingSince; s == nil || !s.Equal(since) {
+			t.Errorf("%s: failing since %v, want %v", when, s, since)
+		}
+	}
+	a.pass(t, time.Hour)
+	want("an email that cannot be read", aliasMailFix)
+	path := a.aliases().Path
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.pass(t, 30*time.Second)
+	want("then the file damaged", aliasDamageFix)
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := a.opened()
+	a.pass(t, 30*time.Second)
+	if a.opened() != opened {
+		t.Fatal("the email was tried: this is not the case to check")
+	}
+	want("then the file back", aliasMailFix)
+}
+
+// A file that reads but cannot be written fails when there is something to
+// write alone: the passes in between, which list nothing, do not change what
+// the alert says.
+func TestAliasAlertStaysBetweenTwoListings(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, nil)
+	a.svc.SetWriteFault(func(stage string) error {
+		if stage == "aliases" {
+			return &fs.PathError{Op: "open", Path: "aliases.sealed", Err: fs.ErrPermission}
+		}
+		return nil
+	})
+	a.mail(invite{title: "Kickoff"})
+	a.pass(t, time.Minute)
+	a.pass(t, time.Hour)
+	for _, d := range []time.Duration{0, 30 * time.Second, 30 * time.Second} {
+		if d > 0 {
+			a.pass(t, d)
+		}
+		if fix := a.aliasFix(t); !strings.Contains(fix, "check the permissions of the state directory") {
+			t.Errorf("fix = %q, want the permissions named", fix)
+		}
+	}
+}
+
+// aliases.sealed that cannot be opened stops the reading: after an hour the
+// alert says so. It clears once the file reads again, or by the way out it
+// names: a logout, a login and the switch turned on.
+func TestAliasLogUnreadableRaisesTheAlert(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+	path := a.aliases().Path
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damage := func() {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("garbage"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage()
+	a.pass(t, time.Minute)
+	a.pass(t, 59*time.Minute)
+	if got := a.aliasAlerts(t); len(got) != 0 {
+		t.Errorf("59 minutes after the first failure: %+v, want no alert", got)
+	}
+	a.pass(t, time.Minute)
+	if got := a.aliasAlerts(t); len(got) != 1 {
+		t.Fatalf("an hour after the first failure: %+v, want one alert", got)
+	}
+
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.pass(t, time.Minute)
+	if s := a.health(t).AliasMailFailingSince; s != nil {
+		t.Errorf("failing since %v though the file reads again", s)
+	}
+
+	damage()
+	a.pass(t, time.Minute)
+	a.pass(t, time.Hour)
+	if got := a.aliasAlerts(t); len(got) != 1 {
+		t.Fatalf("damaged again for an hour: %+v, want one alert", got)
+	}
+	a.stop(t)
+	a.reopen(t)
+	if _, err := a.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	a.clk.advance(2 * time.Minute) // the login guard
+	a.signIn(t)
+	a.setSwitch(t, true)
+	a.mail(invite{uid: "second@example.org", title: "Second"})
+	a.restart(t)
+	a.pass(t, 2*time.Hour)
+	if s := a.health(t).AliasMailFailingSince; s != nil {
+		t.Errorf("failing since %v after a logout and a login", s)
+	}
+	a.wantStarts(t, "second@example.org", icsTime(aliasDay))
 }
 
 // A reading is cut at its time limit, which leaves room in a minute for the
@@ -1418,6 +1688,80 @@ func TestAliasMoveTheCacheDoesNotShow(t *testing.T) {
 	})
 }
 
+// An event without a record, or whose write pcb could not confirm, is looked
+// for at Proton too: another calendar may have it that the last pass could not
+// read, and the event would then be in both.
+func TestAliasNewEventAlreadyThereTheCacheDoesNotShow(t *testing.T) {
+	t.Parallel()
+	const there = "Kickoff: Ignored: the event was already in your calendar"
+	setup := func(t *testing.T) (a *aliasRig, other string) {
+		a = newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+			other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		})
+		return a, other
+	}
+	// unsynced makes the passes miss what happens in the calendar id, and its
+	// rows of the event unreadable when rows says so.
+	unsynced := func(id string, rows bool) func(*http.Request) (*http.Response, error) {
+		return failing(http.StatusBadRequest, func(r *http.Request) bool {
+			return strings.Contains(r.URL.Path, id+"/modelevents") || rows && strings.Contains(r.URL.Path, id+"/events") && r.URL.Query().Get("UID") == aliasUID
+		})
+	}
+	pass := func(t *testing.T, a *aliasRig, d time.Duration) { // one that may not get through
+		t.Helper()
+		a.clk.advance(d)
+		a.s.nextAny(t, false)
+	}
+	own := protontest.Event{UID: aliasUID, Start: aliasDay.Unix(), End: aliasDay.Unix() + 1800}
+	t.Run("in a calendar that failed to sync", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.f.AddEvent(other, own)
+		a.hook(nil, unsynced(other, false))
+		a.mail(invite{title: "Kickoff"})
+		pass(t, a, time.Minute)
+		a.wantStarts(t, aliasUID)
+		a.wantActivity(t, there)
+	})
+	t.Run("in a calendar that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.f.AddEvent(other, own)
+		a.hook(nil, unsynced(other, true))
+		a.mail(invite{title: "Kickoff"})
+		pass(t, a, time.Minute)
+		a.wantStarts(t, aliasUID)
+		a.wantActivity(t)
+		if r := a.aliasLog(t).Retries; len(r) != 1 || r[0].Attempts != 1 || !r[0].NextTry.Equal(a.clk.Now().Add(30*time.Second)) {
+			t.Fatalf("to try again %+v; want the email, after 30 seconds", r)
+		}
+		a.hook(nil, nil)
+		pass(t, a, 30*time.Second)
+		a.wantStarts(t, aliasUID)
+		a.wantActivity(t, there)
+	})
+	t.Run("moved there before its write was confirmed", func(t *testing.T) {
+		t.Parallel()
+		a, other := setup(t)
+		a.lostWrite()
+		a.mail(invite{title: "Kickoff"})
+		a.pass(t, time.Minute)
+		if !a.event(t, aliasUID).Adding() {
+			t.Fatal("the scenario needs a record that saw no row")
+		}
+		a.f.DeleteEvent(a.cal, a.proton(t, aliasUID)[0].ID)
+		a.f.AddEvent(other, protontest.Event{UID: aliasUID, Start: aliasDay.Unix(), End: aliasDay.Unix() + 1800, Card: card(aliasUID, "Kickoff", aliasDay.Unix(),
+			"SEQUENCE:0", "ORGANIZER;CN=Organizer:mailto:"+aliasOrganizer, aliasGuestLine)})
+		a.tr.set(a.roundTrip)
+		a.hook(nil, unsynced(other, false))
+		pass(t, a, time.Minute)
+		a.wantStarts(t, aliasUID)
+		if ev := a.event(t, aliasUID); ev.CalendarID != other || ev.Adding() {
+			t.Errorf("the record %+v, want it to follow the event to the other calendar", ev)
+		}
+	})
+}
+
 // Of an event of single dates, one moved alone to another calendar is not a
 // deleted one: its updates go there, the other date's stay.
 func TestAliasSingleDateMovedAlone(t *testing.T) {
@@ -1598,8 +1942,8 @@ func TestAliasLandedThenEmailDeleted(t *testing.T) {
 	a.wantStarts(t, aliasUID)
 }
 
-// A listing that the time limit cuts goes on where it stopped, a minute
-// later, and ends; it stays the first reading's, which adopts.
+// A listing that the time limit cuts after an email goes on where it stopped,
+// at the next pass, and ends; it stays the first reading's, which adopts.
 func TestAliasLongListingGoesOn(t *testing.T) {
 	t.Parallel()
 	const late = "late@example.org"
@@ -1646,10 +1990,6 @@ func TestAliasLongListingGoesOn(t *testing.T) {
 	a.wantStarts(t, aliasUID, icsTime(aliasDay))
 	if pages != 31 {
 		t.Fatalf("%d pages listed, want the first call's 20 and 11 of the second", pages)
-	}
-	a.pass(t, 59*time.Second)
-	if pages != 31 {
-		t.Errorf("the mailbox is listed again within a minute of a call that failed")
 	}
 	a.pass(t, time.Second)
 	if got := begins; len(got) != 4 || got[2] != got[1] || got[1] <= got[0] || got[3] <= got[2] {
@@ -1932,13 +2272,20 @@ func (a *aliasRig) unreadableByUID(cal string, also func(*http.Request) *http.Re
 	return &n
 }
 
-// A refused event while another calendar can never be read: the change is
+// A refused event while another calendar cannot be read any more: the change is
 // not sent again, and the email ends all the same.
 func TestAliasRefusedWhileACalendarCannotBeRead(t *testing.T) {
 	t.Parallel()
 	later := aliasDay.AddDate(0, 1, 0)
+	var other string
 	a := newAliasRig(t, refuseEntry(1), func(a *aliasRig) {
-		a.unreadableByUID(a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"}), nil)
+		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		a.tr.set(func(r *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+			if a.isSync(r) { // the change Proton refuses: read until then
+				defer a.unreadableByUID(other, nil)
+			}
+			return send()
+		})
 		a.mail(invite{title: "Kickoff", start: later})
 		a.mail(invite{title: "Kickoff later", start: later.Add(time.Hour), seq: 1})
 	})
@@ -1951,6 +2298,9 @@ func TestAliasRefusedWhileACalendarCannotBeRead(t *testing.T) {
 	a.wantActivity(t)
 	a.wantStarts(t, aliasUID)
 	a.pass(t, 24*time.Hour)
+	a.wantActivity(t, "Kickoff: Ignored: Proton Calendar refused the change")
+	a.tr.set(a.roundTrip)
+	a.pass(t, time.Minute)
 	a.wantActivity(t, "Kickoff: Ignored: Proton Calendar refused the change", "Kickoff later: Added from your alias")
 	a.wantStarts(t, aliasUID, icsTime(later.Add(time.Hour)))
 	if r := a.aliasLog(t).Retries; len(r) != 0 {
