@@ -1,6 +1,6 @@
 package service
 
-// Deleting someone else's invitation (decision 0025, RFC 6638 §3.2.2.3). The
+// Deleting someone else's invitation (decision 0028, RFC 6638 §3.2.2.3). The
 // organizer keeps a guest who deletes the event without a word, so one still
 // to come is declined first, like any answer (answers.go), and then deleted.
 // Where the organizer has nothing to learn, or pcb cannot tell them, the
@@ -16,6 +16,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
@@ -98,10 +99,14 @@ func (l *Local) declineOf(w *write, uid string, g cache.Group) (a *AnswerWrite, 
 	if err != nil {
 		return nil, false, err
 	}
-	account, keyless := l.ownAddresses(), l.keylessAddresses() // before withKeys: they take the keys' lock themselves
-	own := l.ownWith(account, uid)
+	in, err := l.intentOf(w.calID, uid)
+	if err != nil {
+		return nil, false, err
+	}
+	by := decliner{account: l.ownAddresses(), keyless: l.keylessAddresses(), given: in} // before withKeys: they take the keys' lock themselves
+	by.own = l.ownWith(by.account, uid)
 	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
-		a, open = declineBefore(OpenGroup(g, k), account, own, keyless, l.o.Now())
+		a, open = declineBefore(OpenGroup(g, k), by, l.o.Now())
 		return nil
 	})
 	if err != nil || a == nil || !on {
@@ -117,40 +122,109 @@ func (l *Local) declineOf(w *write, uid string, g cache.Group) (a *AnswerWrite, 
 	return a, open, nil
 }
 
+// decliner is whom a decline can come from.
+type decliner struct {
+	// account are the account's addresses, own those and the alias of the
+	// event's record, keyless those pcb cannot send from.
+	account, own, keyless func(string) bool
+	// given is the unfinished answer to the event, nil if none: the organizer
+	// may have it already, though no row says so yet.
+	given *store.AnswerIntent
+}
+
+// expected ranks how much the organizer counts on acc: 2 when it accepted
+// (maybe included), 1 unanswered, 0 declined.
+func (d decliner) expected(acc account) int {
+	status := acc.att.Status
+	if d.given != nil && strings.EqualFold(d.given.From, acc.email) && status == mail.AnswerDeclined.Status() {
+		status = mail.Answer(d.given.Answer).Status()
+	}
+	switch status {
+	case mail.AnswerDeclined.Status():
+		return 0
+	case mail.AnswerAccepted.Status(), mail.AnswerTentative.Status():
+		return 2
+	}
+	return 1
+}
+
+// from is the address that declines on the row r: of those pcb can send from,
+// the one the organizer counts on most, then an address of the account
+// before the alias, then the first line's. One email is enough: it is the
+// same person. "" when there is none; declined says all have declined.
+func (d decliner) from(r *row) (email string, declined bool) {
+	list, err := accountsOn(r, func(e string) bool { return d.own(e) || d.keyless(e) })
+	if err != nil {
+		return "", false
+	}
+	best, invited, open := 0, false, false
+	for _, acc := range list {
+		if acc.att == nil {
+			continue
+		}
+		invited = true
+		n := 2 * d.expected(acc)
+		if n == 0 {
+			continue
+		}
+		open = true
+		if d.keyless(acc.email) || !d.own(acc.email) {
+			continue
+		}
+		if d.account(acc.email) {
+			n++
+		}
+		if n > best {
+			best, email = n, acc.email
+		}
+	}
+	return email, invited && !open
+}
+
 // declineBefore is declineOf on g, opened (OpenGroup), but for the switch and
-// the alias's route. account are the account's addresses, own those and the
-// alias of the event's record. A group it cannot read is no invitation to it:
-// one can delete an event one cannot read (ruling M4-R27).
-func declineBefore(g Group, account, own, keyless func(string) bool, now time.Time) (a *AnswerWrite, open bool) {
-	rows, inv, err := checkGroup(g, account)
+// the alias's route. A group it cannot read is no invitation to it: one can
+// delete an event one cannot read (ruling M4-R27).
+func declineBefore(g Group, by decliner, now time.Time) (a *AnswerWrite, open bool) {
+	rows, inv, err := checkGroup(g, by.account)
 	if err != nil || !inv {
 		return nil, false
 	}
 	master, exceptions := splitRows(rows)
 	if master == nil {
-		return nil, false // dates of a series alone: Proton's web app answers none either
-	}
-	if st, ok := master.stored.Get("STATUS"); ok && strings.EqualFold(st.Value, "CANCELLED") {
+		// Dates of a series alone, which pcb cannot answer (answerFrom).
+		for _, x := range exceptions {
+			if _, declined := by.from(x); !declined && toCome(x, nil, now) {
+				return nil, true
+			}
+		}
 		return nil, false
 	}
-	if ends := answerEnds(master, exceptions); !ends.IsZero() && !ends.After(now) {
+	if !toCome(master, exceptions, now) {
 		return nil, false
 	}
-	from, err := answerFrom(g, account, keyless)
-	if err != nil {
-		from, err = answerFrom(g, own, keyless)
-	}
-	if err != nil {
-		return nil, true
-	}
-	d, err := answerWriteFor(g, mail.AnswerDeclined, from, own)
-	if err != nil {
-		return nil, true
-	}
-	if d.Previous == mail.AnswerDeclined.Status() {
+	from, declined := by.from(master)
+	if declined {
 		return nil, false
+	}
+	d, err := answerWriteFor(g, mail.AnswerDeclined, from, by.own)
+	if err != nil {
+		return nil, true // no address to decline from included
 	}
 	return &d, true
+}
+
+// anywhere is the zone where a day ends last (UTC-12): a time that names no
+// instant is over once it is there.
+var anywhere = time.FixedZone("UTC-12", -12*3600)
+
+// toCome reports whether the event of row r, with its changed dates, is
+// neither cancelled nor over. An end pcb cannot tell is still to come.
+func toCome(r *row, exceptions map[int64]*row, now time.Time) bool {
+	if st, ok := r.stored.Get("STATUS"); ok && strings.EqualFold(st.Value, "CANCELLED") {
+		return false
+	}
+	ends := answerEnds(r, exceptions, anywhere)
+	return ends.IsZero() || ends.After(now)
 }
 
 // ErrDeclinedNotDeleted: the organizer was told that the person declines, but
@@ -196,14 +270,17 @@ func (l *Local) declineAndDelete(ctx context.Context, calID, uid, name string, a
 	if err != nil {
 		return told, failed(l.unsent(ctx, pre, calID, err))
 	}
-	if out.Dropped != "" {
-		again, _, err := l.declineOf(w, uid, st.group)
-		if err != nil {
-			return told, failed(err)
-		}
-		if again != nil {
-			return told, failed(preconditionFailed())
-		}
+	changed, err := l.changedSince(w, uid, st.group, a)
+	if err == nil && !changed && out.Dropped != "" {
+		var again *AnswerWrite // an answer given elsewhere meanwhile
+		again, _, err = l.declineOf(w, uid, st.group)
+		changed = again != nil
+	}
+	if err != nil {
+		return told, failed(err)
+	}
+	if changed {
+		return told, failed(preconditionFailed())
 	}
 	if err := l.execute(ctx, w, uid, st.group, p, true); err != nil {
 		return told, failed(err)
@@ -211,12 +288,30 @@ func (l *Local) declineAndDelete(ctx context.Context, calID, uid, name string, a
 	return told, nil
 }
 
+// changedSince reports whether the rows g of the event uid are another
+// version of the meeting than the one a declines (sameMeeting), which then
+// asks for an answer again. One that can be answered no more, as a cancelled
+// one, does not.
+func (l *Local) changedSince(w *write, uid string, g cache.Group, a AnswerWrite) (changed bool, err error) {
+	own := l.ownFor(uid) // before withKeys: it takes the keys' lock itself
+	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
+		now, err := answerWriteFor(OpenGroup(g, k), a.Answer, a.From, own)
+		changed = err == nil && !a.sameMeeting(now)
+		return nil
+	})
+	return changed, err
+}
+
 // declinedNotDeleted is err, a delete that failed after its decline left,
-// saying so.
+// saying so. The decline changed the event's ETag.
 func declinedNotDeleted(err error) error {
 	var ee *exitcode.Error
 	if !errors.As(err, &ee) {
 		return err
 	}
-	return writeFail(ee.Code, fmt.Errorf("%w: %w", ErrDeclinedNotDeleted, ee.Err), "read the event again, then delete it again")
+	hint := "read the event again, then delete it again"
+	if ee.Hint != "" && !errors.Is(err, ErrPreconditionFailed) {
+		hint = ee.Hint + " (read the event again first)"
+	}
+	return writeFail(ee.Code, fmt.Errorf("%w: %w", ErrDeclinedNotDeleted, ee.Err), hint)
 }

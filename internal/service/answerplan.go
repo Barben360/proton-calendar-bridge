@@ -415,7 +415,7 @@ func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer,
 	out := AnswerWrite{
 		MasterID: master.ID, AttendeeID: acc.att.ID, From: acc.email, Organizer: to,
 		Answer: answer, Previous: acc.att.Status, Upgrade: addressKeyPacket(master.meta.AddressKeyPacket),
-		Sequence: seq, Title: title, Event: master.stored.Clone(), Ends: answerEnds(master, exceptions),
+		Sequence: seq, Title: title, Event: master.stored.Clone(), Ends: answerEnds(master, exceptions, time.UTC),
 	}
 	for _, rid := range sortedKeys(exceptions) {
 		x := exceptions[rid]
@@ -434,19 +434,20 @@ func answerWriteRows(master *row, exceptions map[int64]*row, answer mail.Answer,
 // included (alerts end with the event, design §6.4); zero for a rule
 // without end (its expansion passes MaxSeriesOccurrences), and for an end
 // pcb cannot tell (a rule it does not expand, more than
-// MaxSeriesOccurrences occurrences).
-func answerEnds(master *row, exceptions map[int64]*row) time.Time {
+// MaxSeriesOccurrences occurrences). All-day and floating times are read in
+// loc.
+func answerEnds(master *row, exceptions map[int64]*row, loc *time.Location) time.Time {
 	overrides := make([]ical.Component, 0, len(exceptions))
 	for _, rid := range sortedKeys(exceptions) {
 		overrides = append(overrides, exceptions[rid].stored)
 	}
-	return lastEnd(master.stored, overrides)
+	return lastEnd(master.stored, overrides, loc)
 }
 
 // lastEnd is answerEnds on VEVENTs: a series, or a single event, and its
 // changed dates; a zero master stands for changed dates alone.
-func lastEnd(master ical.Component, overrides []ical.Component) time.Time {
-	occ, truncated, err := ical.Expand(master, overrides, beginning, farFuture, time.UTC, MaxSeriesOccurrences)
+func lastEnd(master ical.Component, overrides []ical.Component, loc *time.Location) time.Time {
+	occ, truncated, err := ical.Expand(master, overrides, beginning, farFuture, loc, MaxSeriesOccurrences)
 	if err != nil || truncated {
 		return time.Time{}
 	}

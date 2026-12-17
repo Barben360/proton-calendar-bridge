@@ -51,6 +51,8 @@ type writeStub struct {
 	deletes []deleteCall
 	// deletePreview is what any delete tells, beside deleting.
 	deletePreview service.DeletePreview
+	// declineUnsent: the decline a delete announced could never leave.
+	declineUnsent bool
 	written       int   // writes that changed an event
 	noETag        bool  // the ETag cannot be read back after a write
 	err           error // a write fails with it, once the ETag matched
@@ -155,7 +157,7 @@ func (a *stubAgenda) DeleteEvent(_ context.Context, ref service.EventRef, etag s
 	}
 	delete(a.events, ref.CalendarID+"|"+ref.UID)
 	a.w.written++
-	return decline, nil
+	return decline && !a.w.declineUnsent, nil
 }
 
 // PreviewDelete answers deletePreview for any event the stub holds.

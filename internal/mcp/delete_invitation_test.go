@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/mcp"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -122,5 +124,37 @@ func TestDeleteInvitationDeclinedNotDeleted(t *testing.T) {
 	terr := mustFail(t, cs, "event_delete", deleteArgs, "conflict")
 	if !strings.Contains(terr.Message, "was told") || !strings.Contains(terr.Message, "not deleted") {
 		t.Errorf("message %q does not say what was done and what was not", terr.Message)
+	}
+}
+
+// The person agreed to an email that could not leave after all: the result
+// says so.
+func TestDeleteInvitationSaysTheAgreedEmailDidNotLeave(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	alice.w.deletePreview, alice.w.declineUnsent = declines, true
+	g := grant(mcp.CapFreeBusy, mcp.CapRead, mcp.CapWrite, mcp.CapDelete, mcp.CapRespond)
+	cs, _ := newRig(t, hub).connectAsking(t, g, "2025-11-25", "accept")
+	res, err := cs.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "event_delete", Arguments: deleteArgs})
+	if err != nil || res.IsError {
+		t.Fatalf("delete = %+v, %v", res, err)
+	}
+	if text := res.Content[0].(*sdkmcp.TextContent).Text; !strings.Contains(text, "no email was sent") {
+		t.Errorf("text %q does not say that no email was sent", text)
+	}
+}
+
+// A delete that failed after the decline for a reason of its own keeps the
+// way past it.
+func TestDeleteInvitationDeclinedNotDeletedKeepsTheHint(t *testing.T) {
+	hub := respondHub()
+	alice := hub.agendas["a1"]
+	alice.w.deletePreview = declines
+	alice.w.failWrite = &exitcode.Error{Code: exitcode.Blocked, Err: fmt.Errorf("%w: %w", service.ErrDeclinedNotDeleted, service.ErrHumanVerification),
+		Hint: "complete the verification"}
+	g := grant(mcp.CapFreeBusy, mcp.CapRead, mcp.CapWrite, mcp.CapDelete, mcp.CapRespond)
+	cs, _ := newRig(t, hub).connectAsking(t, g, "2025-11-25", "accept")
+	if terr := mustFail(t, cs, "event_delete", deleteArgs, "must-act"); !strings.Contains(terr.Hint, "complete the verification") {
+		t.Errorf("hint %q lost the way out", terr.Hint)
 	}
 }

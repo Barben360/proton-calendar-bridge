@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -369,4 +370,185 @@ func TestDeleteAnInvitationGoneMeanwhile(t *testing.T) {
 	}, nil)
 	wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
 	a.wantDeleted(t, "send")
+}
+
+// The person declined, then accepted: that email left, but Proton could not
+// record it yet and still says declined. The organizer counts on them, so
+// the delete declines again.
+func TestDeleteDeclinesWhenALaterAnswerIsNotRecordedYet(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(new(string), func(e *protontest.Event) {
+		e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"), meAttendee("DECLINED"), 1)
+	}))
+	a.pendingStatus(t, partstat(t, a.get(t), "DECLINED", "ACCEPTED"))
+	if p, err := a.svc.PreviewDelete(t.Context(), a.ref()); err != nil || !p.Declines {
+		t.Errorf("preview = %+v, %v; want the decline announced", p, err)
+	}
+	a.hook(nil, nil)
+	wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
+	sent := a.f.SentMail()
+	if len(sent) != 2 || !strings.Contains(sent[1].ICS, "PARTSTAT=DECLINED") {
+		t.Fatalf("%d emails, want the acceptance then a decline", len(sent))
+	}
+	if n := len(a.proton(t, invUID)); n != 0 {
+		t.Errorf("%d rows left, want none", n)
+	}
+}
+
+// Invited on two of the account's addresses, the one the organizer counts on
+// declines, and the delete is silent only once neither is expected.
+func TestDeleteDeclinesAsTheAddressExpected(t *testing.T) {
+	t.Parallel()
+	const second = "second@example.org"
+	for name, c := range map[string]struct{ first, second, from string }{
+		"the second accepted":     {"NEEDS-ACTION", "ACCEPTED", second},
+		"the first declined":      {"DECLINED", "TENTATIVE", second},
+		"the second unanswered":   {"DECLINED", "NEEDS-ACTION", second},
+		"the first accepted":      {"ACCEPTED", "NEEDS-ACTION", answerMe},
+		"both accepted":           {"ACCEPTED", "ACCEPTED", answerMe},
+		"both declined: no email": {"DECLINED", "DECLINED", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+				f.AddAddress(f.Username, second)
+				e := invitation()
+				e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"),
+					meAttendee(c.first)+"\r\nATTENDEE;PARTSTAT="+c.second+";X-PM-TOKEN=toksecond:mailto:"+second, 1)
+				f.AddEvent(cal, e)
+			})
+			wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
+			sent := a.f.SentMail()
+			switch {
+			case c.from == "" && len(sent) != 0:
+				t.Errorf("%d emails, want none", len(sent))
+			case c.from != "" && (len(sent) != 1 || sent[0].From != c.from):
+				t.Errorf("sent %+v, want one email from %s", sent, c.from)
+			}
+			if n := len(a.proton(t, invUID)); n != 0 {
+				t.Errorf("%d rows left, want none", n)
+			}
+		})
+	}
+}
+
+// An all-day or floating time names no instant: such an invitation is over
+// once it is everywhere on Earth, not once it is in UTC.
+func TestDeleteAnInvitationWithoutAZone(t *testing.T) {
+	t.Parallel()
+	allDay := func(e *protontest.Event) {
+		e.Start, e.End, e.FullDay = base-8*3600, base+16*3600, true // 2027-01-15
+		e.Card = strings.Replace(strings.Replace(e.Card, "DTSTART:"+stamp(base), "DTSTART;VALUE=DATE:20270115", 1),
+			"DTEND:"+stamp(base+3600), "DTEND;VALUE=DATE:20270116", 1)
+	}
+	floating := func(e *protontest.Event) {
+		e.Card = strings.Replace(strings.Replace(e.Card, "DTSTART:"+stamp(base), "DTSTART:"+strings.TrimSuffix(stamp(base), "Z"), 1),
+			"DTEND:"+stamp(base+3600), "DTEND:"+strings.TrimSuffix(stamp(base+3600), "Z"), 1)
+	}
+	for name, c := range map[string]struct {
+		change func(*protontest.Event)
+		at     int64
+		emails int
+	}{
+		"all-day, its evening in Los Angeles": {allDay, base + 17*3600, 1},
+		"all-day, over everywhere":            {allDay, base + 28*3600, 0},
+		"floating, not yet there in Honolulu": {floating, base + 5*3600, 1},
+		"floating, over everywhere":           {floating, base + 13*3600, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, seedInvitation(new(string), c.change))
+			a.clk.advance(time.Unix(c.at, 0).Sub(a.clk.Now()))
+			wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
+			if n := len(a.f.SentMail()); n != c.emails {
+				t.Errorf("%d emails, want %d", n, c.emails)
+			}
+			if n := len(a.proton(t, invUID)); n != 0 {
+				t.Errorf("%d rows left, want none", n)
+			}
+		})
+	}
+}
+
+// Invited to one date of a series, which pcb cannot answer: the person is
+// told that the organizer will not know, while there is still something to
+// know.
+func TestPreviewDeleteOfOneDateAlone(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		partstat, status string
+		over             bool
+		want             service.DeletePreview
+	}{
+		"to come":   {partstat: "ACCEPTED", want: service.DeletePreview{Untold: true}},
+		"declined":  {partstat: "DECLINED"},
+		"cancelled": {partstat: "ACCEPTED", status: "STATUS:CANCELLED"},
+		"over":      {partstat: "ACCEPTED", over: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+				rid := base
+				e := invitation()
+				e.RecurrenceID = &rid
+				lines := []string{"SEQUENCE:1", "RECURRENCE-ID:" + stamp(rid), "ORGANIZER;CN=Boss:mailto:" + answerBoss, bossAttendee, meAttendee(c.partstat)}
+				if c.status != "" {
+					lines = append(lines, c.status)
+				}
+				e.Card = card(invUID, "Board review", base, lines...)
+				f.AddEvent(cal, e)
+			})
+			if c.over {
+				a.clk.advance(time.Unix(base+3600, 0).Sub(a.clk.Now()))
+			}
+			if p, err := a.svc.PreviewDelete(t.Context(), a.ref()); err != nil || p != c.want {
+				t.Errorf("preview = %+v, %v; want %+v", p, err, c.want)
+			}
+			wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
+			if n := len(a.f.SentMail()); n != 0 {
+				t.Errorf("%d emails, want none", n)
+			}
+		})
+	}
+}
+
+// The organizer moves the event while Proton cannot record the decline: the
+// version nobody saw is not deleted.
+func TestDeleteStopsWhenTheEventMovedAndTheStatusWaits(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAnswerRig(t, seedInvitation(&id))
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if !isStatus(req) {
+			return nil, nil
+		}
+		a.f.UpdateEvent(a.cal, id, bumped())
+		return protonSays(req, http.StatusServiceUnavailable, 0), nil
+	})
+	told, err := a.svc.DeleteEvent(t.Context(), a.ref(), a.object(t, invUID).ETag, service.ScopeSeries, true)
+	if !told || !errors.Is(err, service.ErrDeclinedNotDeleted) || !errors.Is(err, service.ErrPreconditionFailed) {
+		t.Fatalf("delete = %v, %v; want told, not deleted, a conflict", told, err)
+	}
+	a.wantKept(t)
+}
+
+// Proton asks for a human verification on the delete, after the decline:
+// the error still says how to get past it.
+func TestDeclinedNotDeletedKeepsTheWayOut(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(new(string)))
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if a.isSync(req) {
+			return protonSays(req, http.StatusUnprocessableEntity, 9001), nil
+		}
+		return nil, nil
+	})
+	_, err := a.svc.DeleteEvent(t.Context(), a.ref(), a.object(t, invUID).ETag, service.ScopeSeries, true)
+	var ee *exitcode.Error
+	if !errors.Is(err, service.ErrDeclinedNotDeleted) || !errors.Is(err, service.ErrHumanVerification) || !errors.As(err, &ee) {
+		t.Fatalf("delete = %v, want declined, not deleted, a human verification", err)
+	}
+	if !strings.Contains(ee.Hint, "verification") || !strings.Contains(ee.Hint, "read the event again") {
+		t.Errorf("hint %q, want the verification and the fresh read", ee.Hint)
+	}
 }

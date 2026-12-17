@@ -732,6 +732,8 @@ type deleteOut struct {
 	Scope      string `json:"scope"`
 	Deleted    bool   `json:"deleted"`
 	Declined   bool   `json:"declined" jsonschema:"true: the organizer was emailed that the person declines the invitation"`
+	// unsent: the person was told of that email, and it did not leave.
+	unsent bool
 }
 
 // confirmKey names the delete's question in InputRequests.
@@ -756,8 +758,11 @@ func addEventDelete(ss *session) {
 			return ask.result(confirmKey), deleteOut{}, nil
 		}
 		text := "event deleted (" + out.Scope + ")"
-		if out.Declined {
+		switch {
+		case out.Declined:
 			text += "; its organizer was told that the person declines"
+		case out.unsent:
+			text += "; no email was sent to its organizer"
 		}
 		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: text}}}, out, nil
 	})
@@ -858,14 +863,16 @@ func (ss *session) deleteEvent(ctx context.Context, req *sdkmcp.CallToolRequest,
 	if errors.Is(err, service.ErrDeclinedNotDeleted) {
 		te := *toToolError(err)
 		te.Message = "the organizer was told that the person declines, but the event was not deleted"
-		te.Hint = "read the event again with event_get for its current etag, then call event_delete again"
+		if te.Class == classConflict { // any other cause has its own way out
+			te.Hint = "read the event again with event_get for its current etag, then call event_delete again"
+		}
 		return deleteOut{}, nil, &te
 	}
 	if err != nil {
 		// Only the write sees Proton's etag (as event_update's write).
 		return deleteOut{}, nil, sinceAsked(req, confirmKey, writeError(err, in.EventID), declined)
 	}
-	return deleteOut{EventID: in.EventID, Account: tgt.info.Address, CalendarID: tgt.ref.CalendarID, Scope: string(scope), Deleted: true, Declined: told}, nil, nil
+	return deleteOut{EventID: in.EventID, Account: tgt.info.Address, CalendarID: tgt.ref.CalendarID, Scope: string(scope), Deleted: true, Declined: told, unsent: p.Declines && !told}, nil, nil
 }
 
 // mayDecline refuses a delete that emails an organizer to a grant that may
