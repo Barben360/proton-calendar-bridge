@@ -2835,8 +2835,6 @@ func TestInvitationAlarmPutWritesPersonal(t *testing.T) {
 	_, err := r.put(t, "i@x.ics", edit(t, edit(t, obj.Data, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), "SUMMARY:Board", "SUMMARY:Mine now"),
 		service.Precondition{IfMatch: obj.ETag})
 	wantRefused(t, err, service.RefuseInvitation)
-	err = r.svc.DeleteObject(t.Context(), r.cal, "i@x.ics", service.Precondition{IfMatch: obj.ETag})
-	wantRefused(t, err, service.RefuseInvitation)
 	nothingSent(t, "refusals", 0)
 
 	if _, err := r.put(t, "i@x.ics", edit(t, noise, "TRIGGER:-PT30M", "TRIGGER:-PT10M"), service.Precondition{IfMatch: obj.ETag}); err != nil {
@@ -2941,7 +2939,7 @@ func TestOrganizerWithoutAttendeesStaysEditable(t *testing.T) {
 // An agent's edit (UpdateEvent, the MCP event_update) of an invitation
 // follows the CalDAV rule: alarms alone are written through PUT
 // …/personal; a title, alarms on one occurrence of a series (a new
-// exception) and a delete are refused pcb:invitation.
+// exception) and the delete of one occurrence are refused pcb:invitation.
 func TestAgentEditOfAnInvitation(t *testing.T) {
 	t.Parallel()
 	const me = "pcbfake@proton.local"
@@ -2968,7 +2966,7 @@ func TestAgentEditOfAnInvitation(t *testing.T) {
 	occ.RecurrenceID = &service.EventTime{At: at(base + 7*day)}
 	_, err = r.svc.UpdateEvent(t.Context(), occ, obj.ETag, service.ScopeOccurrence, service.EventFields{Alarms: &[]int{5}}, false)
 	agentRefused(t, err)
-	err = r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries)
+	_, err = r.svc.DeleteEvent(t.Context(), occ, obj.ETag, service.ScopeOccurrence, true)
 	agentRefused(t, err)
 	if n := len(r.f.SyncCalls()) + len(r.f.PersonalCalls()); n != 0 {
 		t.Fatalf("%d calls sent for refused edits", n)

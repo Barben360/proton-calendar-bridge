@@ -275,7 +275,7 @@ func TestAccountAPIMethodsReachTheirAccount(t *testing.T) {
 	if d, err := G.Event(ctx, ref); err != nil || d.Data.Summary != "Renamed" {
 		t.Errorf("after UpdateEvent the event is %+v, %v", d.Data, err)
 	}
-	if err := G.DeleteEvent(ctx, ref, upd.ETag, service.ScopeSeries); err != nil {
+	if _, err := G.DeleteEvent(ctx, ref, upd.ETag, service.ScopeSeries, false); err != nil {
 		t.Fatalf("DeleteEvent: %v", err)
 	}
 	if n := len(r.rows(t, userA, ref.UID)); n != 0 {
@@ -419,7 +419,11 @@ func TestAccountAPIAfterRemoveFindsNoAccount(t *testing.T) {
 			_, err := g.UpdateEvent(ctx, ref, "", service.ScopeSeries, service.EventFields{Summary: ptr("x")}, false)
 			return err
 		},
-		"DeleteEvent": func(_ service.API, g service.Agenda) error { return g.DeleteEvent(ctx, ref, "", service.ScopeSeries) },
+		"DeleteEvent": func(_ service.API, g service.Agenda) error {
+			_, err := g.DeleteEvent(ctx, ref, "", service.ScopeSeries, false)
+			return err
+		},
+		"PreviewDelete": func(_ service.API, g service.Agenda) error { _, err := g.PreviewDelete(ctx, ref); return err },
 	}
 	// Before the removal each answers something else than ErrNoAccount.
 	for name, call := range calls {

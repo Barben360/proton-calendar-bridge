@@ -596,29 +596,6 @@ func TestWriteDefaultsAnswersNeedAccountURL(t *testing.T) {
 	}
 }
 
-// Deleting an invitation stays refused (design §6.3), whatever its shape:
-// the switch does not reach PlanDelete.
-func TestInvitationDeleteStillRefused(t *testing.T) {
-	auto := upgradedInvitation()
-	auto.invitation = true
-	answered := externalInvitation()
-	answered.attendees = strings.Replace(externalStatus, `"tokme","Status":0`, `"tokme","Status":3`, 1)
-	for name, g := range map[string]Group{
-		"an external organizer's":  group(t, externalInvitation()),
-		"answered":                 group(t, answered),
-		"a Proton organizer's":     group(t, auto),
-		"a series with exceptions": group(t, seriesInvitation(3, map[int]int{22: 0})...),
-	} {
-		t.Run(name, func(t *testing.T) {
-			p, err := PlanDelete(g, ownTest)
-			refusedWith(t, err, RefuseInvitation)
-			if len(p.Ops) != 0 {
-				t.Errorf("a refused delete has ops %s", describe(p))
-			}
-		})
-	}
-}
-
 // Two of the account's addresses invited: each has its own line, token and
 // status, and the answer is the line's that changed.
 

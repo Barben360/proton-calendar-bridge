@@ -461,7 +461,7 @@ func (pl *aliasPlanner) setEnds() {
 		}
 	}
 	if pl.series.Name != "" || len(dates) > 0 {
-		pl.ev.Ends = lastEnd(pl.series, dates)
+		pl.ev.Ends = lastEnd(pl.series, dates, time.UTC)
 	}
 }
 
@@ -629,7 +629,7 @@ func (m aliasMail) over(now time.Time) bool {
 	for _, we := range m.In.Exceptions {
 		dates = append(dates, we.Comp)
 	}
-	end := lastEnd(master, dates)
+	end := lastEnd(master, dates, time.UTC)
 	return !end.IsZero() && !end.After(now)
 }
 

@@ -289,8 +289,16 @@ type Agenda interface {
 	UpdateEvent(ctx context.Context, ref EventRef, etag string, scope EditScope, f EventFields, dryRun bool) (UpdateResult, error)
 	// DeleteEvent deletes the event (scope series) or the occurrence
 	// ref.RecurrenceID names (scope occurrence: an EXDATE), if its ETag is
-	// still etag.
-	DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope) error
+	// still etag. An invitation may have to be declined first
+	// (PreviewDelete): decline says the person agreed to that email; without
+	// it such a delete is ErrPreconditionFailed, and nothing is done. A
+	// decline that fails is a refusal of RespondInvitation's, the event kept;
+	// ErrDeclinedNotDeleted is a delete that failed after it. told: the
+	// organizer was told.
+	DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope, decline bool) (told bool, err error)
+	// PreviewDelete says whom deleting the event ref names (its whole
+	// object) tells, on the rows pcb holds; it writes nothing.
+	PreviewDelete(ctx context.Context, ref EventRef) (DeletePreview, error)
 	// PreviewRespond plans the account's answer to the invitation ref names
 	// (its series: an occurrence is RefuseInvitationOccurrence) as
 	// RespondInvitation would, and sends nothing: what the person is asked
@@ -986,22 +994,27 @@ func (l *Local) UpdateEvent(ctx context.Context, ref EventRef, etag string, scop
 
 // DeleteEvent implements Agenda: the whole object (series), or an EXDATE
 // written with PutObject (occurrence).
-func (l *Local) DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope) error {
+func (l *Local) DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope, decline bool) (told bool, err error) {
 	obj, err := l.editTarget(ctx, ref, etag, scope)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if scope == ScopeSeries {
-		return writeError(l.DeleteObject(ctx, ref.CalendarID, obj.Name, Precondition{IfMatch: etag}))
+		d := declineAsk
+		if decline {
+			d = declineAgreed
+		}
+		told, err := l.deleteObject(ctx, ref.CalendarID, obj.Name, Precondition{IfMatch: etag}, d)
+		return told, writeError(err)
 	}
 	body, err := ical.DeleteOccurrence(obj.Data, *ref.RecurrenceID, l.o.Now())
 	if err != nil {
-		return editRefused(err)
+		return false, editRefused(err)
 	}
 	if _, err := l.PutObject(ctx, ref.CalendarID, obj.Name, body, Precondition{IfMatch: etag}); err != nil {
-		return writeError(err)
+		return false, writeError(err)
 	}
-	return nil
+	return false, nil
 }
 
 func checkRef(ref EventRef) error {

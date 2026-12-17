@@ -120,7 +120,16 @@ The result's `reply` says what happened: `sent` (the email left and Proton holds
 
 #### Alarms and deletes on invitations
 
-Invitations are alarms-only: `event_update` on one (including one you accepted in Proton's web app) answers `refused` with reason `pcb:invitation` unless it changes only `alarms`, which is written; `alarms` on one occurrence of a recurring invitation (`scope: occurrence`) is refused too when the organizer has not changed that occurrence, as it would add an exception to their event. When the organizer changes the meeting (moves it, edits it), Proton drops the alarms set on it, so they must be set again after each change (pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132). `event_delete` on an invitation is `refused` (`pcb:invitation`): decline it instead (`invitation_respond`, or Proton's web app). `event_get` still shows `read_only: false` on an invitation (that flag is the calendar's): the `invitation` field is what tells it apart.
+Invitations are alarms-only: `event_update` on one (including one you accepted in Proton's web app) answers `refused` with reason `pcb:invitation` unless it changes only `alarms`, which is written; `alarms` on one occurrence of a recurring invitation (`scope: occurrence`) is refused too when the organizer has not changed that occurrence, as it would add an exception to their event. When the organizer changes the meeting (moves it, edits it), Proton drops the alarms set on it, so they must be set again after each change (pcb restoring them is tracked in https://github.com/Barben360/proton-calendar-bridge/issues/132). `event_get` still shows `read_only: false` on an invitation (that flag is the calendar's): the `invitation` field is what tells it apart.
+
+`event_delete` with `scope: series` deletes an invitation. One still to come that you have not declined is first declined, when the account's [answers](#answering-an-invitation) switch is on: pcb emails the organizer, then deletes the event (`declined: true` in the result).
+
+- You are told before you confirm: the question ends with `pcb first emails its organizer, "<organizer>", that you decline, from <address>.`, or with `Its organizer is not told.` when the switch is off or pcb cannot answer as the invited address. An event pcb cannot decrypt shows as such, and the question says nothing of an organizer.
+- Cancelled, already declined or past, the invitation is only deleted, and nobody is emailed. Invited on several of your addresses, you have declined once one of them did and none of the others accepted or said maybe.
+- When it emails the organizer, the delete needs `respond` too (`pcb:needs-respond`), and `unconfirmed-respond` if the client cannot ask you (`pcb:unconfirmed-respond`).
+- If you agreed to the email but it could not leave at all (it would have shown the organizer an address of yours behind an alias), the event is deleted and the result says no email was sent.
+- If the email fails, the event stays, with the same reasons as an answer (`pcb:reply-not-sent` and the others). If the email left but the delete failed, the message says so; deleting again sends no second email, unless the organizer changed the event meanwhile or another of your addresses had accepted it too.
+- One occurrence of a recurring invitation cannot be deleted alone (`pcb:invitation`).
 
 ### Free and busy
 
@@ -133,7 +142,7 @@ Invitations are alarms-only: `event_update` on one (including one you accepted i
 | `freebusy` | `status`, `calendars_list`, `free_busy` (busy times only) |
 | `read` (includes `freebusy`) | + `events_list`, `event_get`, `events_search`, `invitations_list` |
 | `write` (includes `read`) | + `event_create`, `event_update` (except a change that removes future occurrences of a series, which needs `delete`) |
-| `delete` (needs `write`) | + `event_delete`, and an `event_update` that removes future occurrences of a series ([deletes](#deletes-and-sign-outs-ask-you)) |
+| `delete` (needs `write`) | + `event_delete` (with `respond` too for an [invitation it declines](#alarms-and-deletes-on-invitations)), and an `event_update` that removes future occurrences of a series ([deletes](#deletes-and-sign-outs-ask-you)) |
 | `unconfirmed-delete` (includes `delete`) | the same tools, and a delete, a sign-out or a series change that removes future occurrences goes through even when the client cannot ask you to confirm it ([deletes](#deletes-and-sign-outs-ask-you)) |
 | `respond` (includes `read`) | + `invitation_respond` ([answering an invitation](#answering-an-invitation)) |
 | `unconfirmed-respond` (includes `respond`) | the same tool, and an answer goes through even when the client cannot ask you to confirm it |

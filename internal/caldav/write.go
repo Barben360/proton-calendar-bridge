@@ -110,7 +110,11 @@ func (s *server) delete(w http.ResponseWriter, r *http.Request, t target) {
 		s.refuse(w, r, c.ID, privilegesRefusal(r))
 		return
 	}
-	if err := s.api.DeleteObject(r.Context(), c.ID, t.name, cond); err != nil {
+	ctx := r.Context()
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Schedule-Reply")), "F") {
+		ctx = service.WithoutReply(ctx)
+	}
+	if err := s.api.DeleteObject(ctx, c.ID, t.name, cond); err != nil {
 		s.writeFail(w, r, c, err)
 		return
 	}

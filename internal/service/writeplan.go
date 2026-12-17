@@ -499,34 +499,18 @@ func resignable(p cards.Part) error {
 
 // PlanDelete plans the DELETE of the whole object: every row of the group,
 // in one call (deleting a master alone would orphan its exceptions,
-// research E.2). A delete re-signs and re-encrypts nothing, so the trust
-// checks of a PUT (placeholder, undecryptable, unverified, not ours) do not
-// apply: one can delete an event one cannot read (ruling M4-R27). Someone
-// else's invitation is still refused, whatever its key packets (design
-// §6.1): a row with an AddressKeyPacket, read from the row as received
-// (that field alone, whatever the others hold) whether it opens or not, or
-// a row that opens and is an invitation by invitedBy (an ORGANIZER that
-// is not one of own's addresses, and an ATTENDEE). A row that is not a
-// JSON object, which the cache never holds, an empty group (the executor
-// answers 404 first) and no own are faults.
-func PlanDelete(current Group, own func(string) bool) (WritePlan, error) {
-	switch {
-	case len(current.Rows) == 0:
+// research E.2). A delete re-signs and re-encrypts nothing, so no check of a
+// PUT applies: one can delete an event one cannot read (ruling M4-R27), and
+// someone else's invitation, whose organizer is told apart
+// (declineAndDelete). An empty group (the executor answers 404 first) is a
+// fault.
+func PlanDelete(current Group) (WritePlan, error) {
+	if len(current.Rows) == 0 {
 		return WritePlan{}, errors.New("planning a delete: the event has no rows")
-	case own == nil:
-		return WritePlan{}, errors.New("planning a delete: the account's addresses are unknown")
 	}
 	p := WritePlan{Ops: make([]events.Op, len(current.Rows))}
 	for i := range current.Rows {
-		r := &current.Rows[i]
-		var meta struct{ AddressKeyPacket json.RawMessage }
-		switch {
-		case json.Unmarshal(r.Raw, &meta) != nil:
-			return WritePlan{}, errors.New("planning a delete: a row is not an event row")
-		case invitationRow(r, meta.AddressKeyPacket, own):
-			return WritePlan{}, refused(RefuseInvitation, "the event is an invitation from someone else")
-		}
-		p.Ops[i] = events.Op{Delete: &events.Delete{ID: r.ID}}
+		p.Ops[i] = events.Op{Delete: &events.Delete{ID: current.Rows[i].ID}}
 	}
 	return p, nil
 }
