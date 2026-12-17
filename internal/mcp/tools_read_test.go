@@ -600,7 +600,8 @@ func TestInvitationsListSeriesOnceUnansweredFirst(t *testing.T) {
 
 // A cancelled invitation cannot be answered: never unanswered, it stays in
 // the whole list, marked, with its answer as stored. A series is shown by its
-// first occurrence that is not cancelled.
+// first occurrence that is not cancelled, and a date left live in a cancelled
+// series is not marked, but not unanswered.
 func TestInvitationsListCancelled(t *testing.T) {
 	hub, a := invitationsHub()
 	for i := range a.occ {
@@ -608,6 +609,11 @@ func TestInvitationsListCancelled(t *testing.T) {
 		case o.Ref.UID == "early-pending@x", o.Ref.UID == "single-accepted@x", o.Ref.UID == "series@x" && i == 0:
 			o.Invitation.Cancelled = true
 		}
+	}
+	for i := range 2 {
+		o := occ("cal-a", "gone@x", "Retro", time.Date(2026, 11, 16+i, 12, 0, 0, 0, time.UTC), time.Hour)
+		o.Invitation = &service.InvitationInfo{Organizer: "boss@example.org", Answer: service.AnswerNeedsAction, Cancelled: i == 0, SeriesCancelled: true}
+		a.occ = append(a.occ, o)
 	}
 	cs := newRig(t, hub).connect(t, readGrant, mcp.EntryStdio)
 	show := func(args map[string]any) []string {
@@ -626,7 +632,8 @@ func TestInvitationsListCancelled(t *testing.T) {
 	}
 	want := append(slices.Clone(pending),
 		"Briefing 2026-11-16T07:00:00+01:00 needs-action false true",
-		"Lunch 2026-11-16T08:00:00+01:00 accepted false true")
+		"Lunch 2026-11-16T08:00:00+01:00 accepted false true",
+		"Retro 2026-11-17T13:00:00+01:00 needs-action false <nil>")
 	if got := show(map[string]any{}); !slices.Equal(got, want) {
 		t.Errorf("the list gave %q, want %q", got, want)
 	}
@@ -640,8 +647,8 @@ func TestInvitationsListCancelled(t *testing.T) {
 	if got := show(map[string]any{"unanswered_only": true}); !slices.Equal(got, pending[:1]) {
 		t.Errorf("unanswered_only gave %q, want %q", got, pending[:1])
 	}
-	if got, want := show(map[string]any{}), "Weekly sync 2026-11-16T09:00:00+01:00 needs-action false true"; len(got) != 4 || !slices.Contains(got, want) {
-		t.Errorf("the list gave %q, want 4 with %q", got, want)
+	if got, want := show(map[string]any{}), "Weekly sync 2026-11-16T09:00:00+01:00 needs-action false true"; len(got) != 5 || !slices.Contains(got, want) {
+		t.Errorf("the list gave %q, want 5 with %q", got, want)
 	}
 }
 

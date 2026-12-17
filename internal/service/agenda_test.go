@@ -1132,8 +1132,8 @@ func TestFreeBusyCancelledInvitationFree(t *testing.T) {
 
 // What the organizer cancelled, an event or one date of a series, is never
 // unanswered: the filter leaves it out, and the list of all the invitations
-// keeps it with the answer stored. A date kept in a cancelled series is
-// cancelled too, as it cannot be answered.
+// keeps it with the answer stored. A date left live in a cancelled series is
+// busy and not cancelled, but not unanswered either: no answer is taken.
 func TestOccurrencesCancelledInvitationIsNotUnanswered(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, protontest.Options{}, nil)
@@ -1154,19 +1154,20 @@ func TestOccurrencesCancelledInvitationIsNotUnanswered(t *testing.T) {
 	add("pending", base+3600, "STATUS:CONFIRMED")
 	series("s1", "kept", base+7200, nil, cancelled)
 	series("s2", "gone", base+10800, cancelled, nil)
+	series("s3", "over", base+14400, cancelled, []string{"STATUS:CONFIRMED"})
 	r.sync(t, false)
 	list := func(mode string) map[string]string {
 		got := map[string]string{}
 		for _, o := range occurrences(t, r.svc, service.OccurrencesRequest{From: at(base - day), To: at(base + 5*day), Invitations: mode}).Items {
-			got[o.Summary] = fmt.Sprintf("%s cancelled %t", o.Invitation.Answer, o.Invitation.Cancelled)
+			got[o.Summary] = fmt.Sprintf("%s cancelled %t busy %t", o.Invitation.Answer, o.Invitation.Cancelled, o.Busy)
 		}
 		return got
 	}
-	live, over := "needs-action cancelled false", "needs-action cancelled true"
+	live, over := "needs-action cancelled false busy true", "needs-action cancelled true busy false"
 	if got, want := list(service.InvitationsUnanswered), map[string]string{"pending": live, "kept": live}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("unanswered: %v, want %v", got, want)
 	}
-	all := map[string]string{"single": over, "pending": live, "kept": live, "kept date": over, "gone": over, "gone date": over}
+	all := map[string]string{"single": over, "pending": live, "kept": live, "kept date": over, "gone": over, "gone date": live, "over": over, "over date": live}
 	if got := list(service.InvitationsAll); fmt.Sprint(got) != fmt.Sprint(all) {
 		t.Errorf("all: %v, want %v", got, all)
 	}

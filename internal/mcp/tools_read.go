@@ -810,8 +810,8 @@ type invitationEntry struct {
 	Start      timeView       `json:"start" jsonschema:"of the occurrence shown: the first in the range that is not cancelled, if any"`
 	End        timeView       `json:"end"`
 	Answer     string         `json:"answer" jsonschema:"your own answer: needs-action, accepted, tentative or declined"`
-	Unanswered bool           `json:"unanswered" jsonschema:"it waits for your answer: never true of a cancelled one"`
-	Cancelled  bool           `json:"cancelled,omitempty" jsonschema:"the organizer cancelled it: it cannot be answered"`
+	Unanswered bool           `json:"unanswered" jsonschema:"it waits for your answer: never true when the occurrence shown or its whole series is cancelled"`
+	Cancelled  bool           `json:"cancelled,omitempty" jsonschema:"the organizer cancelled the occurrence shown; its series may still be answerable"`
 	Untrusted  invitationText `json:"untrusted"`
 }
 
