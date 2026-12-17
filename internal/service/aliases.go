@@ -59,6 +59,7 @@ type aliasReading struct {
 	listed bool
 	unread error
 	more   bool          // the listing is to go on, at the next pass
+	tried  int           // the emails dealt with so far, the current one included, and the records left to settle
 	wait   time.Duration // how long Proton asked to wait, which ends the reading
 }
 
@@ -195,6 +196,16 @@ func (r *aliasReading) ended(ctx context.Context) bool {
 // stopping reports whether Serve ends: what it cuts did not fail.
 func (r *aliasReading) stopping() bool { return r.serve.Err() != nil }
 
+// cut reports whether err only says that the budget ended on an email after
+// others had taken their part of it: no failure of that email, with which the
+// next reading starts again. The first one tried had the whole budget, so it
+// did fail: else an email that always takes longer would hold the mailbox for
+// ever, unseen. An answer got before the end is no cut, nor is a write that
+// may have landed (ErrWriteNotConfirmed).
+func (r *aliasReading) cut(ctx context.Context, err error) bool {
+	return r.tried > 1 && ctx.Err() != nil && (errors.Is(err, errCancelled) || errors.Is(err, context.Canceled))
+}
+
 // retry tries the emails of Retries that are due, oldest first. One whose
 // event has an earlier email there waits for it, whatever its own time. The
 // log is read again only after a try: those that wait, maybe by the hundred,
@@ -213,6 +224,7 @@ func (r *aliasReading) retry(ctx context.Context) error {
 			continue
 		}
 		if e.Refused != nil {
+			r.tried++
 			if err := r.refused(ctx, e, now); err != nil {
 				return err
 			}
@@ -299,7 +311,8 @@ func (r *aliasReading) list(ctx context.Context) error {
 // take deals with the emails listed that are new; done says each one is
 // handled or in Retries. One that cannot be read stops the reading there, as
 // its event is not known: the later ones wait for its next try,
-// aliasHoldTries times.
+// aliasHoldTries times. One that the budget cut (cut) stops it too, with
+// nothing recorded: it is listed again.
 func (r *aliasReading) take(ctx context.Context, emails []mail.Listed, first bool) (done bool, err error) {
 	log, err := r.l.loadAliases()
 	if err != nil {
@@ -331,6 +344,9 @@ func (r *aliasReading) take(ctx context.Context, emails []mail.Listed, first boo
 		if unread == nil {
 			continue
 		}
+		if r.cut(ctx, unread) {
+			return false, nil
+		}
 		if e.Attempts+1 < aliasHoldTries {
 			return false, r.stopAt(ctx, e, unread)
 		}
@@ -344,6 +360,7 @@ func (r *aliasReading) take(ctx context.Context, emails []mail.Listed, first boo
 // handle reads the email e and applies it. unread is why it could not be
 // read, when a later try may: nothing is recorded then.
 func (r *aliasReading) handle(ctx context.Context, e store.AliasRetry) (unread, err error) {
+	r.tried++
 	f, err := r.l.readForwarded(ctx, r.account, e.MessageID)
 	switch {
 	case errors.Is(err, mail.ErrMessageGone):
@@ -351,7 +368,7 @@ func (r *aliasReading) handle(ctx context.Context, e store.AliasRetry) (unread, 
 	case errors.Is(err, mail.ErrUnusable):
 		return nil, r.l.aliasDone(ctx, e, nil, r.l.unreadable())
 	case err != nil:
-		if !r.stopping() {
+		if !r.stopping() && !r.cut(ctx, err) {
 			r.noteUnread(err)
 		}
 		return err, nil
@@ -375,9 +392,10 @@ func (r *aliasReading) noteUnread(err error) {
 // the answers' delays, or Proton's Retry-After if longer. It is given up,
 // with the activity over, when Proton or pcb refuses the change for good or
 // it is givenUp; its event's record then keeps what Proton holds
-// (settleAlias). A try that Serve's end cut is none.
+// (settleAlias). A try that Serve's end or the budget (cut) cut is none: e
+// stays due.
 func (r *aliasReading) failed(ctx context.Context, e store.AliasRetry, cause error, over *store.ActivityEntry) error {
-	if r.stopping() {
+	if r.stopping() || r.cut(ctx, cause) {
 		return nil
 	}
 	log, err := r.l.loadAliases()
@@ -408,7 +426,8 @@ func (r *aliasReading) failed(ctx context.Context, e store.AliasRetry, cause err
 
 // refused ends the tries of e, whose change is not sent any more, once its
 // event's record is settled. While Proton cannot be read for that, e waits
-// as after any failure; given up, it ends without (finish tries on).
+// as after any failure; given up, it ends without (finish tries on). When
+// the budget cut that (cut), e stays due, its refusal known.
 func (r *aliasReading) refused(ctx context.Context, e store.AliasRetry, now time.Time) error {
 	err := r.settle(ctx, e.UID)
 	switch {
@@ -416,6 +435,8 @@ func (r *aliasReading) refused(ctx context.Context, e store.AliasRetry, now time
 		return r.l.aliasDone(ctx, e, nil, e.Refused)
 	case r.stopping():
 		return nil
+	case r.cut(ctx, err):
+		return r.l.updateAliases(ctx, func(log *store.AliasLog) { *queued(log, e) = e })
 	}
 	return r.later(ctx, e, now, ProtonRetryAfter(err))
 }
@@ -460,10 +481,10 @@ func (r *aliasReading) stopAt(ctx context.Context, e store.AliasRetry, cause err
 	return r.l.updateAliases(ctx, func(log *store.AliasLog) { log.Stopped = e })
 }
 
-// settle is settleAlias, whose failure is logged too.
+// settle is settleAlias, whose failure is logged too, but for a cut.
 func (r *aliasReading) settle(ctx context.Context, uid string) error {
 	err := r.l.settleAlias(ctx, r.account, uid)
-	if err != nil && !r.stopping() {
+	if err != nil && !r.stopping() && !r.cut(ctx, err) {
 		r.wait = max(r.wait, ProtonRetryAfter(err))
 		r.l.serveLog().Warn("what Proton holds of an alias invitation could not be read", "error_class", errorClass(err), "cause", answerCause(err), "error", unclassified(err))
 	}
@@ -486,8 +507,9 @@ func (r *aliasReading) settleLeft(ctx context.Context) error {
 		if r.ended(ctx) {
 			return nil
 		}
+		r.tried++
 		err := r.settle(ctx, ev.UID)
-		if err == nil || r.stopping() {
+		if err == nil || r.stopping() || r.cut(ctx, err) {
 			continue
 		}
 		putOff(&ev, now, err)

@@ -256,6 +256,9 @@ func usage(msg, hint string) *exitcode.Error   { return fail(exitcode.Usage, msg
 func mustAct(msg, hint string) *exitcode.Error { return fail(exitcode.MustAct, msg, hint) }
 func blocked(msg, hint string) *exitcode.Error { return fail(exitcode.Blocked, msg, hint) }
 
+// errCancelled is the cause of mapError's error for a context that ended.
+var errCancelled = errors.New("the operation was cancelled or timed out")
+
 // mapError turns any failure into an *exitcode.Error with a hint. keyFile is
 // named when the sealed store cannot be opened.
 func mapError(err error, keyFile string) error {
@@ -281,7 +284,7 @@ func mapError(err error, keyFile string) error {
 		}
 		return ee
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return blocked("the operation was cancelled or timed out", "run the command again")
+		return &exitcode.Error{Code: exitcode.Blocked, Err: errCancelled, Hint: "run the command again"}
 	case cf != nil:
 		return withClass(cf, classCache)
 	case errors.Is(err, auth.ErrBadCredentials):
