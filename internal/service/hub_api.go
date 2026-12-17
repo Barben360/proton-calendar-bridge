@@ -288,13 +288,22 @@ func (x accountAPI) UpdateEvent(ctx context.Context, ref EventRef, etag string, 
 	return x.a.local.UpdateEvent(ctx, ref, etag, scope, f, dryRun)
 }
 
-func (x accountAPI) DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope) error {
+func (x accountAPI) DeleteEvent(ctx context.Context, ref EventRef, etag string, scope EditScope, decline bool) (told bool, err error) {
 	leave, err := x.a.enter()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer leave()
-	return x.a.local.DeleteEvent(ctx, ref, etag, scope)
+	return x.a.local.DeleteEvent(ctx, ref, etag, scope, decline)
+}
+
+func (x accountAPI) PreviewDelete(ctx context.Context, ref EventRef) (DeletePreview, error) {
+	leave, err := x.a.enter()
+	if err != nil {
+		return DeletePreview{}, err
+	}
+	defer leave()
+	return x.a.local.PreviewDelete(ctx, ref)
 }
 
 func (x accountAPI) PreviewRespond(ctx context.Context, ref EventRef, answer InvitationAnswer) (RespondPreview, error) {

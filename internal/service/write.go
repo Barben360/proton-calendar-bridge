@@ -153,12 +153,13 @@ const (
 // they have the body: the CalDAV adapter keeps the response writable at
 // least that long (ruling M4-R42).
 //
-// An answer to an invitation takes the longest: the PUT's preparation and
-// the answer's own (its turn, the organizer's keys, the calendar's lock, the
-// refresh), each within preSendBudget, its upgrade and email within
-// sendBudget, the read of a send cut short or the delete of its draft, then
-// the status write, each within readBackTimeout.
-const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout
+// Deleting an invitation that is declined first takes the longest: the
+// DELETE's preparation and the answer's own (its turn, the organizer's keys,
+// the calendar's lock, the refresh), each within preSendBudget, its upgrade
+// and email within sendBudget, the read of a send cut short or the delete of
+// its draft, then the status write, each within readBackTimeout; then a
+// delete's three budgets.
+const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout + (preSendBudget + sendBudget + readBackTimeout)
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}
@@ -1064,14 +1065,21 @@ func storedOtherwise(uid, name string, st objectState) bool {
 
 // DeleteObject implements API.
 func (l *Local) DeleteObject(ctx context.Context, calID, name string, cond Precondition) error {
+	_, err := l.deleteObject(ctx, calID, name, cond, decliningOf(ctx))
+	return err
+}
+
+// deleteObject is DeleteObject, declining first an invitation that needs it,
+// as d allows (declineAndDelete); told says its organizer was told.
+func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Precondition, d declining) (told bool, err error) {
 	if l.closed.Load() {
-		return errClosed()
+		return false, errClosed()
 	}
 	if err := l.waitingErr(); err != nil {
-		return err
+		return false, err
 	}
 	if err := l.onWriter(func(*cache.Cache, *served) error { return nil }); err != nil {
-		return err
+		return false, err
 	}
 	// No check of the name: it is only looked up, any length (a served
 	// name may be longer than an alias may).
@@ -1079,14 +1087,26 @@ func (l *Local) DeleteObject(ctx context.Context, calID, name string, cond Preco
 	defer cancel()
 	w, err := l.beginWrite(pre, calID)
 	if err != nil {
-		return l.unsent(ctx, pre, calID, err)
+		return false, l.unsent(ctx, pre, calID, err)
 	}
 	defer w.unlock()
 	uid, st, p, err := l.prepareDelete(pre, w, name, cond)
 	if err != nil {
-		return l.unsent(ctx, pre, calID, err)
+		return false, l.unsent(ctx, pre, calID, err)
 	}
-	return l.execute(ctx, w, uid, st.group, p, true)
+	if d != declineNever {
+		a, _, err := l.declineOf(w, uid, st.group)
+		switch {
+		case err != nil:
+			return false, err
+		case a != nil && d == declineAsk:
+			return false, preconditionFailed()
+		case a != nil:
+			w.unlock() // the answer waits for its turn, then takes the lock itself
+			return l.declineAndDelete(ctx, calID, uid, name, *a)
+		}
+	}
+	return false, l.execute(ctx, w, uid, st.group, p, true)
 }
 
 // prepareDelete is DeleteObject up to the Sync call, on pre (ctx with the
@@ -1123,8 +1143,7 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 	if err := checkPrecondition(cond, true, etag); err != nil {
 		return "", objectState{}, planned{}, err
 	}
-	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
-	p, err := l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g, own) })
+	p, err := l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g) })
 	if err != nil {
 		return "", objectState{}, planned{}, err
 	}

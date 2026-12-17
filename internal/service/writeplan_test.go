@@ -1106,7 +1106,7 @@ func TestAttendeeChangeIsRefused(t *testing.T) {
 }
 
 // Constraints, research B.3: a row with an AddressKeyPacket is someone
-// else's invitation: neither rewritten nor deleted.
+// else's invitation: never rewritten. It can be deleted, opened or not.
 func TestInvitationRowIsRefused(t *testing.T) {
 	g := group(t, seed{id: "row-m", parts: masterParts(), invitation: true})
 	if g.Rows[0].Placeholder {
@@ -1114,16 +1114,13 @@ func TestInvitationRowIsRefused(t *testing.T) {
 	}
 	_, err := Plan(g, parse(t, cal(with(t, masterBody(), map[string]string{"SUMMARY:Standup": "SUMMARY:Planning"}))), planDefaults(t))
 	refusedWith(t, err, RefuseInvitation)
-	_, err = PlanDelete(g, ownTest)
-	refusedWith(t, err, RefuseInvitation)
+	deletesEveryRow(t, g)
 	t.Run("an invitation that does not open", func(t *testing.T) {
-		// Ruling M4-R27: a delete skips the trust checks, never this one.
 		g := group(t, seed{id: "row-m", parts: masterParts()}, seed{id: "row-b", parts: masterParts(), strangerInvitation: true})
 		if !g.Rows[1].Placeholder {
 			t.Fatal("precondition: the invitation row opens")
 		}
-		_, err := PlanDelete(g, ownTest)
-		refusedWith(t, err, RefuseInvitation)
+		deletesEveryRow(t, g)
 	})
 }
 
@@ -1219,7 +1216,7 @@ func titleEdit(t *testing.T) string {
 // in order (ruling M4-R27: a delete skips the trust checks).
 func deletesEveryRow(t *testing.T, g Group) {
 	t.Helper()
-	p, err := PlanDelete(g, ownTest)
+	p, err := PlanDelete(g)
 	if err != nil {
 		t.Fatalf("PlanDelete: %v", err)
 	}
@@ -1547,14 +1544,14 @@ func TestCreateDeleteAndDuplicateMasters(t *testing.T) {
 	}
 	g := group(t, seed{id: "row-a", parts: masterParts(), lastEdit: 200}, seed{id: "row-b", parts: masterParts(), lastEdit: 100},
 		seed{id: "row-x22", rid: rid(22), parts: exceptionParts(22, "SEQUENCE:2")})
-	d, err := PlanDelete(g, ownTest)
+	d, err := PlanDelete(g)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := describe(d); got != "[delete:row-a delete:row-b delete:row-x22]" {
 		t.Errorf("delete ops = %s", got)
 	}
-	if _, err := PlanDelete(Group{UID: planUID}, ownTest); err == nil {
+	if _, err := PlanDelete(Group{UID: planUID}); err == nil {
 		t.Error("PlanDelete of no rows succeeded")
 	}
 	u := plan(t, g, cal(with(t, masterBody(), map[string]string{"SUMMARY:Standup": "SUMMARY:Planning"}), exceptionBody(22, "SEQUENCE:2")))
@@ -1649,16 +1646,10 @@ func TestOddRowShapes(t *testing.T) {
 	})
 	t.Run("an address key packet of another type", func(t *testing.T) {
 		g := group(t, seed{id: "row-m", parts: masterParts(), fields: map[string]any{"AddressKeyPacket": map[string]int{"x": 1}}})
-		_, err := PlanDelete(g, ownTest)
-		refusedWith(t, err, RefuseInvitation)
+		deletesEveryRow(t, g)
 	})
 	t.Run("a row that is not JSON", func(t *testing.T) {
-		g := OpenGroup(cache.Group{UID: planUID, Rows: []cache.StoredRow{{ID: "row-m", UID: planUID, Raw: []byte("not json")}}}, groupKeys(t))
-		_, err := PlanDelete(g, ownTest)
-		var r *WriteRefusal
-		if err == nil || errors.As(err, &r) {
-			t.Errorf("err = %v, want a fault", err)
-		}
+		deletesEveryRow(t, OpenGroup(cache.Group{UID: planUID, Rows: []cache.StoredRow{{ID: "row-m", UID: planUID, Raw: []byte("not json")}}}, groupKeys(t)))
 	})
 }
 
@@ -1674,7 +1665,7 @@ func TestPlanNeedsTheWriteTime(t *testing.T) {
 }
 
 // Without the account's addresses no event can be told an invitation or
-// not (design §6.1): a fault, never a guess, for a PUT and a DELETE.
+// not (design §6.1): a fault, never a guess.
 func TestPlanNeedsTheAccountsAddresses(t *testing.T) {
 	d := planDefaults(t)
 	d.Own = nil
@@ -1683,9 +1674,6 @@ func TestPlanNeedsTheAccountsAddresses(t *testing.T) {
 	var r *WriteRefusal
 	if err == nil || errors.As(err, &r) {
 		t.Errorf("Plan: err = %v, want a fault", err)
-	}
-	if _, err := PlanDelete(g, nil); err == nil || errors.As(err, &r) {
-		t.Errorf("PlanDelete: err = %v, want a fault", err)
 	}
 }
 
@@ -2165,36 +2153,6 @@ func TestOrganizerWithoutAttendeesNotInvitation(t *testing.T) {
 	}
 	if !claimsInvitation(lenient(invitationBody()), ownTest) {
 		t.Error("an invitation's body does not claim one")
-	}
-}
-
-// Deleting an invitation stays refused whatever its key packets: an
-// upgraded one (no AddressKeyPacket) as an auto-added one; an exception row
-// alone is enough.
-func TestInvitationDeleteRefused(t *testing.T) {
-	for name, g := range map[string]Group{
-		"upgraded": group(t, upgradedInvitation()),
-		"parts signed by the account, organised elsewhere": group(t, seed{id: "row-m", parts: invitationParts(), attendees: meStatus}),
-		"an exception organised elsewhere": group(t, seed{id: "row-m", parts: seriesParts("SEQUENCE:1")},
-			seed{id: "row-x22", rid: rid(22), parts: map[ical.PartKind]string{
-				ical.SharedSigned:    frag("UID:"+planUID, stamp, "SEQUENCE:1", "RECURRENCE-ID;TZID=Europe/Paris:20261122T100000", "DTSTART;TZID=Europe/Paris:20261122T100000", "DTEND;TZID=Europe/Paris:20261122T110000", "ORGANIZER:mailto:"+organizerEmail),
-				ical.SharedEncrypted: frag("UID:"+planUID, stamp, "SUMMARY:Standup"),
-				ical.CalendarSigned:  frag("UID:"+planUID, stamp, "STATUS:CONFIRMED"),
-				ical.Attendees:       frag("UID:"+planUID, stamp, "ATTENDEE;CN=Me;ROLE=REQ-PARTICIPANT;X-PM-TOKEN=tokme:mailto:"+meEmail),
-			}, attendees: meStatus}),
-	} {
-		t.Run(name, func(t *testing.T) {
-			for _, r := range g.Rows {
-				if r.Placeholder {
-					t.Fatal("precondition: a row does not open")
-				}
-			}
-			p, err := PlanDelete(g, ownTest)
-			refusedWith(t, err, RefuseInvitation)
-			if len(p.Ops) != 0 {
-				t.Errorf("a refused delete has ops %s", describe(p))
-			}
-		})
 	}
 }
 

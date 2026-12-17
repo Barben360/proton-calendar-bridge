@@ -296,7 +296,7 @@ func deleteEventCmd() *cobra.Command {
 	var yes bool
 	c := &cobra.Command{
 		Use:   "delete-event",
-		Short: "Delete one event row, such as an invitation pcb refuses to delete, after checking its UID hash (writes; needs --yes)",
+		Short: "Delete one event row after checking its UID hash (writes; needs --yes)",
 		Args:  cli.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := stateDirGiven(cmd); err != nil {

@@ -588,6 +588,10 @@ func (ss *session) updateEvent(ctx context.Context, req *sdkmcp.CallToolRequest,
 // under a grant that may not delete.
 const reasonNeedsDelete = "pcb:needs-delete"
 
+// reasonNeedsRespond is the refusal of the delete of an invitation that is
+// declined first, under a grant that may not answer.
+const reasonNeedsRespond = "pcb:needs-respond"
+
 // mayDrop holds an update that removes dropped occurrences after now from
 // the series d (service.DroppedUnknown: some) to a delete's rules: the
 // grant must hold delete; then the person confirms it when the client can
@@ -727,6 +731,7 @@ type deleteOut struct {
 	CalendarID string `json:"calendar_id"`
 	Scope      string `json:"scope"`
 	Deleted    bool   `json:"deleted"`
+	Declined   bool   `json:"declined" jsonschema:"true: the organizer was emailed that the person declines the invitation"`
 }
 
 // confirmKey names the delete's question in InputRequests.
@@ -736,7 +741,8 @@ func addEventDelete(ss *session) {
 	t := &sdkmcp.Tool{
 		Name: "event_delete",
 		Description: "Delete an event, its whole series or one occurrence, if it is still as read (etag; else a conflict and nothing is deleted). " +
-			"The person may be asked to confirm; declined, nothing is deleted.",
+			"The person may be asked to confirm; declined, nothing is deleted. " +
+			"Deleting someone else's invitation still to come first emails its organizer that the person declines, when answering is on for the account; only whole invitations can be deleted, never one occurrence.",
 		Annotations: writing("Delete an event", true),
 	}
 	t.Description += " " + untrustedNote
@@ -749,7 +755,11 @@ func addEventDelete(ss *session) {
 		case ask != nil:
 			return ask.result(confirmKey), deleteOut{}, nil
 		}
-		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "event deleted (" + out.Scope + ")"}}}, out, nil
+		text := "event deleted (" + out.Scope + ")"
+		if out.Declined {
+			text += "; its organizer was told that the person declines"
+		}
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: text}}}, out, nil
 	})
 }
 
@@ -814,6 +824,17 @@ func (ss *session) deleteEvent(ctx context.Context, req *sdkmcp.CallToolRequest,
 	if err != nil {
 		return deleteOut{}, nil, err
 	}
+	var p service.DeletePreview // an occurrence is never an invitation's
+	if scope == service.ScopeSeries {
+		if p, err = tgt.ag.PreviewDelete(ctx, tgt.ref); err != nil {
+			return deleteOut{}, nil, writeError(err, in.EventID)
+		}
+		if p.Declines {
+			if err := ss.mayDecline(req); err != nil {
+				return deleteOut{}, nil, err
+			}
+		}
+	}
 	declined := refusedErr("the deletion was not confirmed: nothing was deleted",
 		"the person declined it; do not retry unless they ask for it again")
 	if asksForm(req) {
@@ -824,20 +845,52 @@ func (ss *session) deleteEvent(ctx context.Context, req *sdkmcp.CallToolRequest,
 		if d.ETag != in.ETag {
 			return deleteOut{}, nil, sinceAsked(req, confirmKey, writeError(&toolError{Class: classConflict}, in.EventID), declined)
 		}
-		state, err := digest("event_delete", in, d.ETag)
+		state, err := digest("event_delete", in, d.ETag, p)
 		if err != nil {
 			return deleteOut{}, nil, err
 		}
-		ask, err := confirmed(req, confirmKey, deletePrompt(d.Data, tgt.ref, scope), state, declined)
+		ask, err := confirmed(req, confirmKey, deletePrompt(d.Data, tgt.ref, scope)+deleteTells(p), state, declined)
 		if ask != nil || err != nil {
 			return deleteOut{}, ask, err
 		}
 	}
-	if err := tgt.ag.DeleteEvent(ctx, tgt.ref, in.ETag, scope); err != nil {
+	told, err := tgt.ag.DeleteEvent(ctx, tgt.ref, in.ETag, scope, p.Declines)
+	if errors.Is(err, service.ErrDeclinedNotDeleted) {
+		te := *toToolError(err)
+		te.Message = "the organizer was told that the person declines, but the event was not deleted"
+		te.Hint = "read the event again with event_get for its current etag, then call event_delete again"
+		return deleteOut{}, nil, &te
+	}
+	if err != nil {
 		// Only the write sees Proton's etag (as event_update's write).
 		return deleteOut{}, nil, sinceAsked(req, confirmKey, writeError(err, in.EventID), declined)
 	}
-	return deleteOut{EventID: in.EventID, Account: tgt.info.Address, CalendarID: tgt.ref.CalendarID, Scope: string(scope), Deleted: true}, nil, nil
+	return deleteOut{EventID: in.EventID, Account: tgt.info.Address, CalendarID: tgt.ref.CalendarID, Scope: string(scope), Deleted: true, Declined: told}, nil, nil
+}
+
+// mayDecline refuses a delete that emails an organizer to a grant that may
+// not answer invitations, or may not when nobody can be asked.
+func (ss *session) mayDecline(req *sdkmcp.CallToolRequest) error {
+	if !ss.grant.has(CapRespond) {
+		return &toolError{Class: classRefused, Reason: reasonNeedsRespond,
+			Message: "deleting this invitation also emails its organizer that the person declines, which only a grant that may answer invitations can do: nothing was changed",
+			Hint: "have the person delete it, or allow answers: re-create the token with pcb mcp token add NAME --allow ...,respond " +
+				"(pcb mcp --allow ...,respond for stdio); do not retry as is"}
+	}
+	return ss.mayActUnaskedWith(req, CapUnconfirmedRespond, reasonUnconfirmedRespond, "delete, which emails the organizer that the person declines,", "answers")
+}
+
+// deleteTells is what the question about a delete adds on whom it tells: ""
+// when it is no invitation, or one whose organizer has nothing to learn. The
+// organizer is a third party's text, as in respondPrompt.
+func deleteTells(p service.DeletePreview) string {
+	switch {
+	case p.Declines:
+		return fmt.Sprintf(" pcb first emails its organizer, %q, that you decline, from %s.", service.Display(p.Organizer), service.Display(p.From))
+	case p.Untold:
+		return " Its organizer is not told."
+	}
+	return ""
 }
 
 // question is a form the person is asked, and state, the digest of what it

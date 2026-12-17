@@ -108,7 +108,12 @@ type API interface {
 	// ObjectName) with body, one VCALENDAR. A create at a name that is not
 	// the canonical name of the body's UID records the name as its alias.
 	PutObject(ctx context.Context, calID, name string, body []byte, cond Precondition) (PutResult, error)
-	// DeleteObject deletes the object at name: every row of its UID.
+	// DeleteObject deletes the object at name: every row of its UID. Someone
+	// else's invitation still to come is declined first, by email, when ctx
+	// is a request on the account's own URLs (WithAccountURL, without
+	// WithoutReply) and the answers switch is on: a decline that fails is an
+	// answer's refusal, and the object stays. Past, cancelled or declined, or
+	// when pcb cannot answer it, it is only deleted.
 	DeleteObject(ctx context.Context, calID, name string, cond Precondition) error
 	// The client methods manage the CalDAV app passwords in
 	// <state>/clients.json. They need no login and no network, and logout

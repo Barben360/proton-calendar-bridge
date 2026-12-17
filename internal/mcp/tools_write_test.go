@@ -38,9 +38,10 @@ type updateCall struct {
 }
 
 type deleteCall struct {
-	ref   service.EventRef
-	etag  string
-	scope service.EditScope
+	ref     service.EventRef
+	etag    string
+	scope   service.EditScope
+	decline bool
 }
 
 // writeStub is what a stubAgenda was asked to write, and how it answers.
@@ -48,9 +49,11 @@ type writeStub struct {
 	creates []createCall
 	updates []updateCall
 	deletes []deleteCall
-	written int   // writes that changed an event
-	noETag  bool  // the ETag cannot be read back after a write
-	err     error // a write fails with it, once the ETag matched
+	// deletePreview is what any delete tells, beside deleting.
+	deletePreview service.DeletePreview
+	written       int   // writes that changed an event
+	noETag        bool  // the ETag cannot be read back after a write
+	err           error // a write fails with it, once the ETag matched
 	// A dry run's before and after; the stored event when nil.
 	before, after *service.EventData
 	dropped       int // a dry run's count of occurrences the change removes
@@ -140,19 +143,29 @@ func (a *stubAgenda) UpdateEvent(_ context.Context, ref service.EventRef, etag s
 	return service.UpdateResult{ETag: d.ETag}, nil
 }
 
-func (a *stubAgenda) DeleteEvent(_ context.Context, ref service.EventRef, etag string, scope service.EditScope) error {
+func (a *stubAgenda) DeleteEvent(_ context.Context, ref service.EventRef, etag string, scope service.EditScope, decline bool) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.w.deletes = append(a.w.deletes, deleteCall{ref, etag, scope})
+	a.w.deletes = append(a.w.deletes, deleteCall{ref, etag, scope, decline})
 	if _, err := a.target(ref, etag); err != nil {
-		return err
+		return false, err
 	}
 	if a.w.failWrite != nil {
-		return a.w.failWrite
+		return false, a.w.failWrite
 	}
 	delete(a.events, ref.CalendarID+"|"+ref.UID)
 	a.w.written++
-	return nil
+	return decline, nil
+}
+
+// PreviewDelete answers deletePreview for any event the stub holds.
+func (a *stubAgenda) PreviewDelete(_ context.Context, ref service.EventRef) (service.DeletePreview, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.events[ref.CalendarID+"|"+ref.UID]; !ok {
+		return service.DeletePreview{}, noObject()
+	}
+	return a.w.deletePreview, nil
 }
 
 func (a *stubAgenda) writes() writeStub {

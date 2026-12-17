@@ -1204,9 +1204,10 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   and at most twice, plus 5xx retries) so that nothing is stored between a
   write's refresh and its plan; a write waiting behind it gives up at its
   pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), and an answer to
-  an invitation up to 160 s (twice 20, 60, twice 30; §9), longer than
+  an invitation up to 160 s (twice 20, 60, twice 30; §9), and the DELETE of an
+  invitation it declines first up to 270 s (both), longer than
   the listener's 60 s write timeout: PUT and DELETE extend their response's
-  write deadline to 200 s, so a write that landed delivers its answer
+  write deadline to 310 s, so a write that landed delivers its answer
   (M4-R42) [verified: `TestSlowWriteStillDeliversItsAnswer`].
 - Read-your-writes: the written rows are in the cache before the answer, and a
   later feed read of the same row finds the same ETag and changes nothing
@@ -1749,6 +1750,10 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   `TestDeleteStillAsksWithOptIn`, `TestRemoteTokenWithoutOptInRefusesUnconfirmedDelete`, `TestRelayCarriesAConfirmation`]. Claude Code 2.1.325
   declares form elicitation and asked exactly `Delete the event on 2026-11-15 10:00 Europe/Paris: «pcb-m8 renamed»?`
   (decline: refused, nothing deleted; accept: deleted) `[verified: live 2026-11-14, spec/experiments/M8-live.md]`; what other clients declare is not known.
+  The delete of an invitation that is declined first (decision 0028, `Agenda.PreviewDelete`) adds ` pcb first emails its organizer,
+  "<organizer>", that you decline, from <from>.`, and one still to come whose organizer is not told ` Its organizer is not told.`;
+  the first needs `respond` (`pcb:needs-respond`) and, unasked, `unconfirmed-respond` [verified: `TestDeleteInvitationAsksAboutTheDecline`,
+  `TestDeleteInvitationNeedsTheGrantsOfAnAnswer`].
 - **Answering an invitation** (`invitation_respond`, 2026-12-12; invitations design §6.5). Input `event_id`, `answer`
   (`accepted`, `tentative`, `declined`: the schema's enum), `comment` (at most 500 characters: the schema's bound). The checks
   run in `event_delete`'s order: a client without form elicitation is `refused` before anything is read (reason

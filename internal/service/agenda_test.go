@@ -319,7 +319,7 @@ func TestOccurrenceIDsKeepTheSeriesForm(t *testing.T) {
 	// The ID is enough to delete that occurrence.
 	obj := r.object(t, "tz@x")
 	rid := east["tz@x"]
-	if err := r.svc.DeleteEvent(t.Context(), service.EventRef{CalendarID: r.cal, UID: "tz@x", RecurrenceID: &rid}, obj.ETag, service.ScopeOccurrence); err != nil {
+	if _, err := r.svc.DeleteEvent(t.Context(), service.EventRef{CalendarID: r.cal, UID: "tz@x", RecurrenceID: &rid}, obj.ETag, service.ScopeOccurrence, false); err != nil {
 		t.Fatalf("DeleteEvent(occurrence): %v", err)
 	}
 	contains(t, "the series", r.object(t, "tz@x").Data, "EXDATE;TZID=Europe/Paris:20270122T090000")
@@ -648,7 +648,7 @@ func TestDeleteOneOccurrence(t *testing.T) {
 		t.Fatalf("%d occurrences, want 3", len(p.Items))
 	}
 	second := p.Items[1]
-	if err := r.svc.DeleteEvent(t.Context(), second.Ref, second.ETag, service.ScopeOccurrence); err != nil {
+	if _, err := r.svc.DeleteEvent(t.Context(), second.Ref, second.ETag, service.ScopeOccurrence, false); err != nil {
 		t.Fatalf("DeleteEvent(occurrence): %v", err)
 	}
 	var starts []time.Time
@@ -660,9 +660,9 @@ func TestDeleteOneOccurrence(t *testing.T) {
 	}
 	contains(t, "Proton's master", []byte(strings.Join(raws(r.proton(t, "s@x")), "")), "EXDATE")
 	// The old ETag no longer holds; a missing recurrence ID is refused.
-	err := r.svc.DeleteEvent(t.Context(), p.Items[2].Ref, second.ETag, service.ScopeOccurrence)
+	_, err := r.svc.DeleteEvent(t.Context(), p.Items[2].Ref, second.ETag, service.ScopeOccurrence, false)
 	wantIs(t, err, service.ErrPreconditionFailed)
-	err = r.svc.DeleteEvent(t.Context(), service.EventRef{CalendarID: r.cal, UID: "s@x"}, r.object(t, "s@x").ETag, service.ScopeOccurrence)
+	_, err = r.svc.DeleteEvent(t.Context(), service.EventRef{CalendarID: r.cal, UID: "s@x"}, r.object(t, "s@x").ETag, service.ScopeOccurrence, false)
 	_ = wantExit(t, err, exitcode.Usage)
 }
 
@@ -681,7 +681,7 @@ func TestDeleteSeries(t *testing.T) {
 	obj := r.object(t, "s@x")
 	// An occurrence's ref names its series too.
 	ref := service.EventRef{CalendarID: r.cal, UID: "s@x", RecurrenceID: &service.EventTime{At: at(base + 7*day)}}
-	if err := r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries); err != nil {
+	if _, err := r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, false); err != nil {
 		t.Fatalf("DeleteEvent(series): %v", err)
 	}
 	if rows := r.proton(t, "s@x"); len(rows) != 0 {
@@ -690,7 +690,7 @@ func TestDeleteSeries(t *testing.T) {
 	if got := summaries(occurrences(t, r.svc, req).Items); !slices.Equal(got, []string{"Kept"}) {
 		t.Errorf("after the delete: %v", got)
 	}
-	err := r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries)
+	_, err := r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, false)
 	wantIs(t, err, service.ErrNoSuchObject)
 }
 
@@ -709,7 +709,7 @@ func TestAgendaWritesNeedServe(t *testing.T) {
 	wantIs(t, err, service.ErrNotServing)
 	_, err = r.svc.UpdateEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, service.EventFields{Summary: ptr("Dinner")}, false)
 	wantIs(t, err, service.ErrNotServing)
-	err = r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries)
+	_, err = r.svc.DeleteEvent(t.Context(), ref, obj.ETag, service.ScopeSeries, false)
 	wantIs(t, err, service.ErrNotServing)
 	if len(r.f.SyncCalls()) != 0 {
 		t.Error("a write outside Serve reached Proton")
@@ -809,7 +809,7 @@ func TestDSTOverlapOverrideIsTheOccurrence(t *testing.T) {
 		t.Fatalf("after the update: %v", got)
 	}
 
-	if err := r.svc.DeleteEvent(t.Context(), p.Items[0].Ref, p.Items[0].ETag, service.ScopeOccurrence); err != nil {
+	if _, err := r.svc.DeleteEvent(t.Context(), p.Items[0].Ref, p.Items[0].ETag, service.ScopeOccurrence, false); err != nil {
 		t.Fatalf("DeleteEvent(occurrence): %v", err)
 	}
 	if got := summaries(occurrences(t, r.svc, req).Items); len(got) != 0 {
