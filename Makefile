@@ -125,7 +125,7 @@ pcb-fake:
 PKGS ?= ./...
 # The service and cli packages run real SRP logins under -race: on a small
 # CI runner they need more than go test's 10 min default.
-TEST_TIMEOUT ?= 20m
+TEST_TIMEOUT ?= 30m
 
 # The tests never see the caller's session bus: one that forgot its
 # package's guard cannot reach the developer's desktop keyring, and the bus

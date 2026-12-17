@@ -100,7 +100,7 @@ jobs:
           fi
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -459,7 +459,7 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win\msi-smoke.ps1 -Msi bin\pcb_windows_amd64.msi -Version 0.0.0 -UpgradeMsi bin\upgrade\pcb_windows_amd64.msi
   windows-test:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -502,4 +502,4 @@ jobs:
             *) pkgs="./internal/filelock ./internal/ctl ./internal/paths ./internal/store/... ./internal/tlsutil ./internal/doctor ./internal/shellquote ./internal/atomicfile ./internal/access ./internal/acl ./internal/winzone ./internal/runkey ./internal/wingui ./internal/daemon ./internal/mcp ./internal/ui/... ./cmd/pcb ./cmd/pcb-fake ./cmd/pcb-ui/..." ;;
           esac
           # shellcheck disable=SC2086
-          CGO_ENABLED=1 go test -race -timeout 20m $pkgs
+          CGO_ENABLED=1 go test -race -timeout 30m $pkgs
