@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-17
 - **Decided by**: author (that it is allowed, and the table below); the agent's calls are marked [call]
-- **Status**: accepted, built, live check to come; amends 0025 and `spec/designs/2026-12-09-invitations-design.md` §6.3, which refused it
+- **Status**: accepted, built, checked live (`spec/experiments/E23-delete-invitations-live.md`); amends 0025 and `spec/designs/2026-12-09-invitations-design.md` §6.3, which refused it
 
 0025 refused the DELETE of someone else's invitation (`pcb:invitation`): declining was the answer. That left cancelled invitations, which cannot be answered either, in the calendar for good, and was an agent's call the author found too strict.
 
