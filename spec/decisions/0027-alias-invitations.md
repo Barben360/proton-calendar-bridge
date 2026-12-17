@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-16
 - **Decided by**: author (automatic, behind a switch that is off by default; the limit on forged senders; the design approved), the rest the agent's calls, marked [call] in the design
-- **Status**: accepted, built, tested against the fake Proton; the live check of the whole is to come (https://github.com/Barben360/proton-calendar-bridge/issues/153). Amends decision 0025 ("Reading the mailbox" and "invitations forwarded from another address", both under *Not done*) and `spec/designs/2026-12-09-invitations-design.md` §4 (new invitations never reach the calendar through pcb)
+- **Status**: accepted, built (https://github.com/Barben360/proton-calendar-bridge/issues/153), checked live on 2026-12-17 (`spec/experiments/E22-alias-invitations-live.md`). Amends decision 0025 ("Reading the mailbox" and "invitations forwarded from another address", both under *Not done*) and `spec/designs/2026-12-09-invitations-design.md` §4 (new invitations never reach the calendar through pcb)
 
 Design: `spec/designs/2026-12-16-alias-invitations-design.md`, whose §9 holds what was measured before building. Proton matches a guest against the account's own addresses. So it neither adds an invitation sent to an alias, nor applies its changes, nor lets its web app answer it.
 

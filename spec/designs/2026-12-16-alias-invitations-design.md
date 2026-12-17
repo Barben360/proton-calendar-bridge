@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-16
 - **Issue**: https://github.com/Barben360/proton-calendar-bridge/issues/153
-- **Status**: approved by the author, 2026-12-16; amended the same day with the results of phase 0 (§9)
+- **Status**: approved by the author, 2026-12-16; amended the same day with the results of phase 0 (§9); built, and checked live on 2026-12-17 (`spec/experiments/E22-alias-invitations-live.md`)
 - **Amends once built**: decision 0025 ("Reading the mailbox" and "invitations forwarded from another address", both under *Not done*), the rule of `2026-12-09-invitations-design.md` §4 ("New invitations reach the calendar through Proton's own setting, never through pcb"), `docs/security.md` ("pcb reads no message but the reply it wrote itself")
 
 Marks: **[author]** decided by the author; **[call]** the agent's call, open to correction; **[live]** measured on 2026-12-16 on the test account (§9); **[source]** read in SimpleLogin's public code, not measured.
@@ -200,4 +200,4 @@ On 2026-12-16, on the test account, with Google Calendar as the organizer and Si
 | Default alarms | `null` is accepted and kept |
 | A Proton organizer | same headers, one `text/calendar` attachment, the organizer as sender; the event is written, and the organizer's calendar shows the alias as accepted. Its move arrives as a `REQUEST` with a higher `SEQUENCE` and `NEEDS-ACTION`; Proton leaves the stored event at its old time. Its file carries `X-PM-SESSION-KEY` and the guest's `X-PM-TOKEN`: the first is never stored, the second computed again |
 
-Not measured, moved to the live check of phase 4: how Proton's apps show a cancelled alias event, and a forged sender (known from SimpleLogin's source only).
+Moved to the live check of phase 4 (E22): how Proton's apps show a cancelled alias event. Still not measured: a forged sender (known from SimpleLogin's source only).

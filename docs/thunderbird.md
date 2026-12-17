@@ -232,6 +232,7 @@ It is off by default and needs Proton to allow mail for the account. Which email
 - The organizer sees the alias, not your Proton address: the email goes through SimpleLogin, which passes it on as the alias. If the organizer invited your Proton address to the event too, you answer from that address, directly.
 - pcb sends nothing if the reply would show one of the account's addresses, for example in the event's title or place, or in a comment an agent adds (`pcb:reply-not-sent`). Answering again does not help: take the address out of the comment, or reply to the email in Proton Mail. An address that merely contains yours there is refused too, such as `jean-marc@example.org` when yours is `marc@example.org`. The event's identifier (UID), the organizer's address and the alias do not count: every answer repeats them. pcb does not recognise other spellings of yours: `marc+work@example.org`, or the same name on another Proton domain.
 - If Thunderbird does not offer to answer, restart it: it may not know yet that this alias is you.
+- If the organizer does not see your answer though the activity says `sent`, ask them to look in their spam folder: an email passed on by SimpleLogin can land there, and pcb cannot know.
 - An answer given with a link in the email goes to the organizer, not to pcb: your calendar shows it with the organizer's next update at best.
 
 Limits:
@@ -240,7 +241,7 @@ Limits:
 - An email in Spam or Trash is not read, nor one that Proton flags as phishing or as failing the sender's DMARC check, nor one whose subject SimpleLogin starts with `[Possible phishing attempt]`. The activity does not list them. An invitation you move out of Spam is read only if you do so soon: once pcb has seen an email with an attachment that arrived more than 10 minutes after it, it no longer looks that far back. If SimpleLogin encrypts what it forwards with your PGP key, pcb does not see the invitation.
 - At most 20 new events an hour for each account; the others are added later.
 - An email pcb fails to read or apply is tried again after 30 seconds, 2 minutes, 10 minutes, then every hour, and given up after 7 days. A change Proton refuses for good is given up at once. The activity says so.
-- An invitation is left out when your Proton address is invited too (Proton adds that one), or when Proton cannot store how it repeats.
+- An invitation is left out when your Proton address is invited too (Proton adds that one, or takes over the event pcb had added), or when Proton cannot store how it repeats.
 - An invitation whose event is already in your calendar is left out too, except at the first reading, when pcb takes the event up if it names the same organizer and alias and the email comes from the organizer's own address.
 - When two of your aliases are invited to one event, pcb adds it once, and only the emails to the alias it came through update it.
 - An invitation to a single date of a series is shown but cannot be answered (`pcb:invitation-occurrence`).
