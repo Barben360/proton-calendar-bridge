@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,7 +137,7 @@ type decliner struct {
 // (maybe included), 1 unanswered, 0 declined.
 func (d decliner) expected(acc account) int {
 	status := acc.att.Status
-	if d.given != nil && strings.EqualFold(d.given.From, acc.email) && status == mail.AnswerDeclined.Status() {
+	if d.given != nil && strings.EqualFold(d.given.From, acc.email) && d.given.Answer != string(mail.AnswerDeclined) {
 		status = mail.Answer(d.given.Answer).Status()
 	}
 	switch status {
@@ -150,35 +151,36 @@ func (d decliner) expected(acc account) int {
 
 // from is the address that declines on the row r: of those pcb can send from,
 // the one the organizer counts on most, then an address of the account
-// before the alias, then the first line's. One email is enough: it is the
-// same person. "" when there is none; declined says all have declined.
+// before the alias, then the first line's; "" when there is none. One email
+// is enough, as it is the same person: once an address declined, those that
+// never answered do not count. declined says that the organizer expects none.
 func (d decliner) from(r *row) (email string, declined bool) {
 	list, err := accountsOn(r, func(e string) bool { return d.own(e) || d.keyless(e) })
 	if err != nil {
 		return "", false
 	}
-	best, invited, open := 0, false, false
+	list = slices.DeleteFunc(list, func(acc account) bool { return acc.att == nil })
+	declined = slices.ContainsFunc(list, func(acc account) bool { return d.expected(acc) == 0 })
+	least := 1
+	if declined {
+		least = 2
+	}
+	best := 0
 	for _, acc := range list {
-		if acc.att == nil {
+		n := d.expected(acc)
+		if n < least {
 			continue
 		}
-		invited = true
-		n := 2 * d.expected(acc)
-		if n == 0 {
-			continue
-		}
-		open = true
-		if d.keyless(acc.email) || !d.own(acc.email) {
-			continue
-		}
+		declined = false
+		n *= 2
 		if d.account(acc.email) {
 			n++
 		}
-		if n > best {
+		if n > best && d.own(acc.email) && !d.keyless(acc.email) {
 			best, email = n, acc.email
 		}
 	}
-	return email, invited && !open
+	return email, declined
 }
 
 // declineBefore is declineOf on g, opened (OpenGroup), but for the switch and

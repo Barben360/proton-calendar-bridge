@@ -124,11 +124,11 @@ Invitations are alarms-only: `event_update` on one (including one you accepted i
 
 `event_delete` with `scope: series` deletes an invitation. One still to come that you have not declined is first declined, when the account's [answers](#answering-an-invitation) switch is on: pcb emails the organizer, then deletes the event (`declined: true` in the result).
 
-- You are told before you confirm: the question ends with `pcb first emails its organizer, "<organizer>", that you decline, from <address>.`, or with `Its organizer is not told.` when the switch is off or pcb cannot answer as the invited address.
-- Cancelled, already declined or past, the invitation is only deleted, and nobody is emailed.
+- You are told before you confirm: the question ends with `pcb first emails its organizer, "<organizer>", that you decline, from <address>.`, or with `Its organizer is not told.` when the switch is off or pcb cannot answer as the invited address. An event pcb cannot decrypt shows as such, and the question says nothing of an organizer.
+- Cancelled, already declined or past, the invitation is only deleted, and nobody is emailed. Invited on several of your addresses, you have declined once one of them did and none of the others accepted or said maybe.
 - When it emails the organizer, the delete needs `respond` too (`pcb:needs-respond`), and `unconfirmed-respond` if the client cannot ask you (`pcb:unconfirmed-respond`).
 - If you agreed to the email but it could not leave at all (it would have shown the organizer an address of yours behind an alias), the event is deleted and the result says no email was sent.
-- If the email fails, the event stays, with the same reasons as an answer (`pcb:reply-not-sent` and the others). If the email left but the delete failed, the message says so; deleting again sends no second email, unless the organizer changed the event meanwhile.
+- If the email fails, the event stays, with the same reasons as an answer (`pcb:reply-not-sent` and the others). If the email left but the delete failed, the message says so; deleting again sends no second email, unless the organizer changed the event meanwhile or another of your addresses had accepted it too.
 - One occurrence of a recurring invitation cannot be deleted alone (`pcb:invitation`).
 
 ### Free and busy

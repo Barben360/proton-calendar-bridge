@@ -395,28 +395,37 @@ func TestDeleteDeclinesWhenALaterAnswerIsNotRecordedYet(t *testing.T) {
 	}
 }
 
+const secondMe = "second@example.org"
+
+// onTwo is the invitation, sent to a second address of the account too.
+func onTwo(first, second string) func(*protontest.Fake, string) {
+	return func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, secondMe)
+		e := invitation()
+		e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"),
+			meAttendee(first)+"\r\nATTENDEE;PARTSTAT="+second+";X-PM-TOKEN=toksecond:mailto:"+secondMe, 1)
+		f.AddEvent(cal, e)
+	}
+}
+
 // Invited on two of the account's addresses, the one the organizer counts on
-// declines, and the delete is silent only once neither is expected.
+// declines. Once one declined, the other counts only if it accepted: pcb
+// answers from one address, and the other then stays unanswered.
 func TestDeleteDeclinesAsTheAddressExpected(t *testing.T) {
 	t.Parallel()
-	const second = "second@example.org"
 	for name, c := range map[string]struct{ first, second, from string }{
-		"the second accepted":     {"NEEDS-ACTION", "ACCEPTED", second},
-		"the first declined":      {"DECLINED", "TENTATIVE", second},
-		"the second unanswered":   {"DECLINED", "NEEDS-ACTION", second},
-		"the first accepted":      {"ACCEPTED", "NEEDS-ACTION", answerMe},
-		"both accepted":           {"ACCEPTED", "ACCEPTED", answerMe},
-		"both declined: no email": {"DECLINED", "DECLINED", ""},
+		"the second accepted":                       {"NEEDS-ACTION", "ACCEPTED", secondMe},
+		"the first declined, the second maybe":      {"DECLINED", "TENTATIVE", secondMe},
+		"the first accepted":                        {"ACCEPTED", "NEEDS-ACTION", answerMe},
+		"both accepted":                             {"ACCEPTED", "ACCEPTED", answerMe},
+		"both unanswered":                           {"NEEDS-ACTION", "NEEDS-ACTION", answerMe},
+		"the first declined, the second unanswered": {"DECLINED", "NEEDS-ACTION", ""},
+		"the second declined, the first unanswered": {"NEEDS-ACTION", "DECLINED", ""},
+		"both declined":                             {"DECLINED", "DECLINED", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
-				f.AddAddress(f.Username, second)
-				e := invitation()
-				e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"),
-					meAttendee(c.first)+"\r\nATTENDEE;PARTSTAT="+c.second+";X-PM-TOKEN=toksecond:mailto:"+second, 1)
-				f.AddEvent(cal, e)
-			})
+			a := newAnswerRig(t, onTwo(c.first, c.second))
 			wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
 			sent := a.f.SentMail()
 			switch {
@@ -429,6 +438,64 @@ func TestDeleteDeclinesAsTheAddressExpected(t *testing.T) {
 				t.Errorf("%d rows left, want none", n)
 			}
 		})
+	}
+}
+
+// Deleting again after a delete Proton refused sends nothing more, though
+// the other address never answered.
+func TestDeleteAgainOnTwoAddressesSendsNothingMore(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"ACCEPTED", "NEEDS-ACTION"} {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			a := newAnswerRig(t, onTwo(first, "NEEDS-ACTION"))
+			a.hook(nil, func(req *http.Request) (*http.Response, error) {
+				if a.isSync(req) {
+					return protonSays(req, http.StatusUnprocessableEntity, 2001), nil
+				}
+				return nil, nil
+			})
+			if rec := a.deleteDAV(t); rec.Code < 400 {
+				t.Fatalf("answered %d for a delete Proton refused", rec.Code)
+			}
+			a.hook(nil, nil)
+			wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
+			if n := len(a.f.SentMail()); n != 1 {
+				t.Errorf("%d emails, want 1", n)
+			}
+		})
+	}
+}
+
+// The acceptance that left but is not recorded yet says which address the
+// organizer counts on, though neither row status does.
+func TestDeleteDeclinesAsTheAddressJustAccepted(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+		f.AddAddress(f.Username, secondMe)
+		e := invitation()
+		e.Card = strings.Replace(e.Card, meAttendee("NEEDS-ACTION"),
+			"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=toksecond:mailto:"+secondMe+"\r\n"+meAttendee("NEEDS-ACTION"), 1)
+		f.AddEvent(cal, e)
+	})
+	a.pendingStatus(t, nil)
+	a.hook(nil, nil)
+	wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
+	sent := a.f.SentMail()
+	if len(sent) != 2 || sent[1].From != answerMe || !strings.Contains(sent[1].ICS, "PARTSTAT=DECLINED") {
+		t.Fatalf("sent %+v, want the acceptance then a decline, both from %s", sent, answerMe)
+	}
+}
+
+// The event names the alias first, then the account's own address, neither
+// answered: the account's declines, as for an answer.
+func TestDeleteDeclinesAsTheAccountBeforeTheAlias(t *testing.T) {
+	t.Parallel()
+	a := adopted(t, nil, aliasGuestLine+"\r\n"+meAttendee("NEEDS-ACTION"))
+	wantAnswer(t, a.deleteDAV(t), http.StatusNoContent, "")
+	sent := a.f.SentMail()
+	if len(sent) != 1 || sent[0].From != answerMe || !slices.Equal(sent[0].To, []string{aliasOrganizer}) {
+		t.Fatalf("sent %+v, want one email from the account's address to the organizer", sent)
 	}
 }
 
