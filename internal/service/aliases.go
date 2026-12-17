@@ -10,10 +10,12 @@ package service
 // again.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
@@ -582,12 +584,131 @@ func (l *Local) updateAliases(ctx context.Context, fn func(*store.AliasLog)) err
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
 	defer cancel()
 	return l.onWriter(func(*cache.Cache, *served) error {
-		err := l.aliases.Update(ctx, func(log *store.AliasLog) error { fn(log); return nil })
+		var records map[string]store.AliasEvent
+		err := l.aliases.Update(ctx, func(log *store.AliasLog) error {
+			fn(log)
+			records = recordsOf(*log)
+			return nil
+		})
 		if err != nil {
 			return storeError(err, l.keyFile())
 		}
+		l.aliasMu.Lock()
+		l.aliasCopy, l.aliasFailed = records, time.Time{}
+		l.aliasMu.Unlock()
 		return nil
 	})
+}
+
+// aliasLoadRetry is how long a log that cannot be opened counts as no alias
+// before it is opened again.
+const aliasLoadRetry = time.Minute
+
+// recordsOf is the records of log by UID. They share the log's slices and
+// maps, which nothing changes after the log is saved or dropped.
+func recordsOf(log store.AliasLog) map[string]store.AliasEvent {
+	out := make(map[string]store.AliasEvent, len(log.Events))
+	for _, ev := range log.Events {
+		out[ev.UID] = ev
+	}
+	return out
+}
+
+// aliasRecords is the copy of the log's records, opened on first use (a
+// one-shot command and the tools never run updateAliases) and replaced by each
+// update: a read of the calendar costs no file access and no decryption. Once
+// there it is never read again from the file: only Serve writes the log, and
+// one process serves a state. The log is opened without aliasMu held, as a
+// keyring may take its time; what an update or a logout did meanwhile wins
+// over what was read. A log that cannot be opened counts as no alias, with one
+// line in the log, and is tried again a minute later. The records are never to
+// be changed.
+func (l *Local) aliasRecords() map[string]store.AliasEvent {
+	for {
+		l.aliasMu.RLock()
+		m, failed, forgotten := l.aliasCopy, l.aliasFailed, l.aliasForgotten
+		l.aliasMu.RUnlock()
+		if m != nil || !failed.IsZero() && l.o.Now().Sub(failed) < aliasLoadRetry {
+			return m
+		}
+		log, err := l.aliases.Load()
+		err = cmp.Or(err, l.fault("aliases-read"))
+		if m, done := l.publishAliases(log, err, failed, forgotten); done {
+			return m
+		}
+	}
+}
+
+// publishAliases makes log, read without aliasMu held, or its failure err, the
+// copy of the records, unless the copy changed since: failed and forgotten are
+// aliasFailed and aliasForgotten as they were before the read. done is false
+// when a logout came in between: log is the old login's, to be read again.
+func (l *Local) publishAliases(log store.AliasLog, err error, failed time.Time, forgotten uint64) (m map[string]store.AliasEvent, done bool) {
+	l.aliasMu.Lock()
+	defer l.aliasMu.Unlock()
+	switch {
+	case l.aliasForgotten != forgotten:
+		return nil, false
+	case l.aliasCopy != nil || !l.aliasFailed.Equal(failed): // another read, or an update, was first
+		return l.aliasCopy, true
+	case err != nil:
+		// No alias, and no record, address or title in the line.
+		l.log().Warn("the alias log cannot be opened, so no alias is recognised", "reason", keyCause(err))
+		l.aliasFailed = l.o.Now()
+		return nil, true
+	}
+	l.aliasCopy, l.aliasFailed = recordsOf(log), time.Time{}
+	return l.aliasCopy, true
+}
+
+// forgetAliases drops the copy of the log's records (a logout wiped the log).
+func (l *Local) forgetAliases() {
+	l.aliasMu.Lock()
+	l.aliasCopy, l.aliasFailed = nil, time.Time{}
+	l.aliasForgotten++
+	l.aliasMu.Unlock()
+}
+
+// aliasFor is the record of the event uid, if it has one. It is the copy of
+// the log in memory: see aliasRecords. The record is never to be changed.
+func (l *Local) aliasFor(uid string) (store.AliasEvent, bool) {
+	ev, ok := l.aliasRecords()[uid]
+	return ev, ok
+}
+
+// ownFor is ownAddresses for the event uid: the account's addresses and, when
+// the event has a record, the alias it was invited at, whatever the aliases
+// switch says (turned off, the event stays the person's). Code with no single
+// event at hand keeps ownAddresses.
+func (l *Local) ownFor(uid string) func(string) bool {
+	return l.ownWith(l.ownAddresses(), uid)
+}
+
+// ownWith is ownFor over own, the result of ownAddresses: it reads no file,
+// for the code that goes through many events.
+func (l *Local) ownWith(own func(string) bool, uid string) func(string) bool {
+	ev, ok := l.aliasFor(uid)
+	if !ok || ev.Alias == "" {
+		return own
+	}
+	alias := strings.ToLower(ev.Alias)
+	return func(email string) bool { return own(email) || strings.ToLower(email) == alias }
+}
+
+// aliasAddresses is the aliases of the records that are not deleted, by
+// address, while the switch is on.
+func (l *Local) aliasAddresses() []string {
+	if !l.aliasesOn() {
+		return nil
+	}
+	var out []string
+	for _, ev := range l.aliasRecords() {
+		if !ev.Deleted && ev.Alias != "" {
+			out = append(out, ev.Alias)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int { return cmp.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return out
 }
 
 // aliasCall runs op on the session of account (Serve's).

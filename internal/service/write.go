@@ -1035,7 +1035,7 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	if err := checkPrecondition(cond, st.live, etag); err != nil {
 		return objectState{}, planned{}, err
 	}
-	own := l.ownAddresses() // before l.plan: it takes the keys' lock itself
+	own := l.ownFor(in.UID) // before l.plan: it takes the keys' lock itself
 	answers, keyless := l.answersOn(), l.keylessAddresses()
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(pre, a, l.o.Now(), own, answers)

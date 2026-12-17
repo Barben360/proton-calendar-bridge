@@ -63,7 +63,7 @@ func (a *answerRig) after(t *testing.T, d time.Duration) time.Duration {
 // status is the account's status on the row id, as Proton holds it.
 func (a *answerRig) status(t *testing.T, id string) int {
 	t.Helper()
-	for _, row := range a.proton(t, invUID) {
+	for _, row := range a.proton(t, a.uid) {
 		var f struct {
 			Attendees []struct {
 				ID, Token string
@@ -74,7 +74,7 @@ func (a *answerRig) status(t *testing.T, id string) int {
 			t.Fatal(err)
 		}
 		for _, at := range f.Attendees {
-			if row.ID == id && at.Token == "tokme" {
+			if row.ID == id && at.Token == a.token {
 				return at.Status
 			}
 		}
@@ -142,6 +142,12 @@ func isStatus(req *http.Request) bool {
 	return req.Method == http.MethodPut && strings.Contains(req.URL.Path, "/attendees/")
 }
 
+// isRecord reports whether req writes an answer's status: the attendee's of
+// a direct invitation, the rows again for an alias's.
+func isRecord(req *http.Request) bool {
+	return isStatus(req) || req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/events/sync")
+}
+
 func isPersonal(req *http.Request) bool {
 	return req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/personal")
 }
@@ -205,7 +211,7 @@ func (a *answerRig) restart(t *testing.T) {
 // stays as it was at that moment. It returns the intent left.
 func (a *answerRig) killedAt(t *testing.T, reached bool, at func(*http.Request) bool) store.AnswerIntent {
 	t.Helper()
-	return a.killedOn(t, partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED"), reached, at)
+	return a.killedOn(t, a.accepted(t), reached, at)
 }
 
 // killedOn is killedAt for the answer in the PUT body.
@@ -287,9 +293,26 @@ func TestAnswerTimedOutSendCompletesLater(t *testing.T) {
 }
 
 // pcb dies at each step of an answer, and the next start takes it from
-// there: at most one email in all, never one for a draft that reads sent.
+// there: at most one email in all, never one for a draft that reads sent. An
+// invitation from an alias goes through the same steps, but for the upgrade,
+// on its own route.
 func TestRestartResumesEachStep(t *testing.T) {
 	t.Parallel()
+	type invited struct {
+		name     string
+		rig      func(t *testing.T) (a *answerRig, restart func(*testing.T))
+		from, to string
+		record   string               // how the status is written
+		before   []store.ActivityKind // of the event itself
+	}
+	direct := invited{"direct", func(t *testing.T) (*answerRig, func(*testing.T)) {
+		a := newAnswerRig(t, seedInvitation(nil, autoAdded))
+		return a, a.restart
+	}, answerMe, answerBoss, "attendees", nil}
+	alias := invited{"alias", func(t *testing.T) (*answerRig, func(*testing.T)) {
+		a := answeringRig(t, func(a *aliasRig) { a.mail(invite{title: "Kickoff"}) })
+		return a.answerRig, a.restart
+	}, answerMe, aliasReverse, "sync", []store.ActivityKind{store.ActivityAliasAdded}}
 	resumed := []store.ActivityKind{store.ActivityReplySent, store.ActivityStatusRecorded}
 	for _, tc := range []struct {
 		name    string
@@ -302,55 +325,74 @@ func TestRestartResumesEachStep(t *testing.T) {
 		left    store.AnswerStep
 		log     []store.ActivityKind
 	}{
-		{"prepared", isUpgrade, false, store.StepPrepared, 1, 3, []string{"upgrade", "send", "attendees"}, "", resumed},
-		{"prepared, the upgrade applied", isUpgrade, true, store.StepPrepared, 1, 3, []string{"send", "attendees"}, "", resumed},
-		{"upgraded", isNewDraft, false, store.StepUpgraded, 1, 3, []string{"send", "attendees"}, "", resumed},
-		{"upgraded, a draft made", isNewDraft, true, store.StepUpgraded, 1, 3, []string{"send", "attendees"}, "", resumed},
-		{"drafted", isUpload, false, store.StepDrafted, 1, 3, []string{"send", "attendees"}, "", resumed},
-		{"drafted, its ICS uploaded", isUpload, true, store.StepDrafted, 1, 3, []string{"send", "attendees"}, "", resumed},
-		{"sending, sent", isSend, true, store.StepSending, 1, 3, []string{"attendees"}, "", resumed},
+		{"prepared", isUpgrade, false, store.StepPrepared, 1, 3, []string{"upgrade", "send", "record"}, "", resumed},
+		{"prepared, the upgrade applied", isUpgrade, true, store.StepPrepared, 1, 3, []string{"send", "record"}, "", resumed},
+		{"upgraded", isNewDraft, false, store.StepUpgraded, 1, 3, []string{"send", "record"}, "", resumed},
+		{"upgraded, a draft made", isNewDraft, true, store.StepUpgraded, 1, 3, []string{"send", "record"}, "", resumed},
+		{"drafted", isUpload, false, store.StepDrafted, 1, 3, []string{"send", "record"}, "", resumed},
+		{"drafted, its ICS uploaded", isUpload, true, store.StepDrafted, 1, 3, []string{"send", "record"}, "", resumed},
+		{"sending, sent", isSend, true, store.StepSending, 1, 3, []string{"record"}, "", resumed},
 		{"sending, not sent", isSend, false, store.StepSending, 0, 0, nil, store.StepSending, nil},
-		{"sent", isStatus, false, store.StepSent, 1, 3, []string{"attendees"}, "", resumed},
-		{"sent, the status applied", isStatus, true, store.StepSent, 1, 3, nil, "", resumed},
+		{"sent", isRecord, false, store.StepSent, 1, 3, []string{"record"}, "", resumed},
+		{"sent, the status applied", isRecord, true, store.StepSent, 1, 3, nil, "", resumed},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var id string
-			a := newAnswerRig(t, seedInvitation(&id, autoAdded))
-			in := a.killedAt(t, tc.reached, tc.at)
-			if in.Step != tc.step {
-				t.Fatalf("precondition: killed at %s, want %s", in.Step, tc.step)
+		for _, inv := range []invited{direct, alias} {
+			step := tc.step
+			switch {
+			case inv.record != "sync":
+			case tc.step == store.StepPrepared:
+				continue // an alias's row is never upgraded
+			case tc.step == store.StepUpgraded:
+				step = store.StepPrepared
 			}
-			a.restart(t)
-			wait := a.idle(t)
-			sent := a.f.SentMail()
-			if len(sent) != tc.emails {
-				t.Fatalf("%d emails, want %d", len(sent), tc.emails)
-			}
-			if in.DraftID != "" && len(sent) == 1 && sent[0].DraftID != in.DraftID {
-				t.Error("the email left from another draft than the one recorded")
-			}
-			if o := a.order(); !slices.Equal(o, tc.writes) {
-				t.Errorf("writes after the restart %v, want %v", o, tc.writes)
-			}
-			if st := a.status(t, id); st != tc.status {
-				t.Errorf("status %d, want %d", st, tc.status)
-			}
-			got := a.wantLog(t, tc.left, tc.log...)
-			if tc.left == "" {
-				if wait != 0 {
-					t.Errorf("the worker waits %v, want nothing left", wait)
+			t.Run(inv.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				a, restart := inv.rig(t)
+				id := a.proton(t, a.uid)[0].ID
+				in := a.killedAt(t, tc.reached, tc.at)
+				if in.Step != step {
+					t.Fatalf("precondition: killed at %s, want %s", in.Step, step)
 				}
-				contains(t, "the next GET", a.get(t), "PARTSTAT=ACCEPTED:mailto:"+answerMe)
-				return
-			}
-			if wait != 2*time.Minute || got.Attempts != 1 || !got.NextTry.Equal(a.clk.Now().Add(wait)) {
-				t.Errorf("waits %v, intent %+v; want its second try in 2 min", wait, got)
-			}
-			if a.draft(t, in.DraftID) != mail.StateDraft || a.deletes() != 0 {
-				t.Error("the draft of a send that may yet leave was touched")
-			}
-		})
+				restart(t)
+				wait := a.idle(t)
+				sent := a.f.SentMail()
+				if len(sent) != tc.emails {
+					t.Fatalf("%d emails, want %d", len(sent), tc.emails)
+				}
+				if len(sent) == 1 && (sent[0].From != inv.from || !slices.Equal(sent[0].To, []string{inv.to})) {
+					t.Errorf("sent from %s to %v, want from %s to %s", sent[0].From, sent[0].To, inv.from, inv.to)
+				}
+				if in.DraftID != "" && len(sent) == 1 && sent[0].DraftID != in.DraftID {
+					t.Error("the email left from another draft than the one recorded")
+				}
+				writes := slices.Clone(tc.writes)
+				for i, w := range writes {
+					if w == "record" {
+						writes[i] = inv.record
+					}
+				}
+				if o := a.order(); !slices.Equal(o, writes) {
+					t.Errorf("writes after the restart %v, want %v", o, writes)
+				}
+				if st := a.status(t, id); st != tc.status {
+					t.Errorf("status %d, want %d", st, tc.status)
+				}
+				got := a.wantLog(t, tc.left, slices.Concat(inv.before, tc.log)...)
+				if tc.left == "" {
+					if wait != 0 {
+						t.Errorf("the worker waits %v, want nothing left", wait)
+					}
+					contains(t, "the next GET", a.get(t), a.line("ACCEPTED"))
+					return
+				}
+				if wait != 2*time.Minute || got.Attempts != 1 || !got.NextTry.Equal(a.clk.Now().Add(wait)) {
+					t.Errorf("waits %v, intent %+v; want its second try in 2 min", wait, got)
+				}
+				if a.draft(t, in.DraftID) != mail.StateDraft || a.deletes() != 0 {
+					t.Error("the draft of a send that may yet leave was touched")
+				}
+			})
+		}
 	}
 }
 

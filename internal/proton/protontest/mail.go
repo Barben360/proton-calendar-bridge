@@ -39,19 +39,21 @@ import (
 //     it by ID. It answers {Sent: {ID, Subject}}.
 
 // SentMail is one email the fake let leave: by a draft's send (DraftID) or
-// send/direct (Direct). From and To are the addresses, Schemes the package
+// send/direct (Direct). From and To are the addresses, FromName the sender's
+// display name as pcb wrote it, Schemes the package
 // type of each recipient (gpa.EncryptionScheme), Subject the draft's or the
 // direct message's; Body and ICS are the text and calendar part a recipient
 // decrypts (ICS is empty when the package gives no key to the attachment).
 type SentMail struct {
-	DraftID string
-	Direct  bool
-	From    string
-	To      []string
-	Schemes map[string]int
-	Subject string
-	Body    string
-	ICS     string
+	DraftID  string
+	Direct   bool
+	From     string
+	FromName string
+	To       []string
+	Schemes  map[string]int
+	Subject  string
+	Body     string
+	ICS      string
 }
 
 // mailState is the fake's mail, under Fake.mu.
@@ -249,7 +251,7 @@ func (f *Fake) serveSendDraft(w http.ResponseWriter, r *http.Request, id string)
 	}
 	m.DraftID, m.Subject = id, got.Message.Subject
 	if got.Message.Sender != nil {
-		m.From = got.Message.Sender.Address
+		m.From, m.FromName = got.Message.Sender.Address, got.Message.Sender.Name
 	}
 	for _, a := range got.Message.ToList {
 		m.To = append(m.To, a.Address)
@@ -309,7 +311,8 @@ func (f *Fake) serveSendDirect(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusUnprocessableEntity, codeInvalid, "fake: "+err.Error())
 		return
 	}
-	m.Direct, m.Subject, m.From = true, req.Message.Subject, req.Message.Sender.Address
+	m.Direct, m.Subject = true, req.Message.Subject
+	m.From, m.FromName = req.Message.Sender.Address, req.Message.Sender.Name
 	for _, a := range req.Message.ToList {
 		m.To = append(m.To, a.Address)
 	}

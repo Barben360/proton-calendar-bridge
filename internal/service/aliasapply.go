@@ -95,6 +95,9 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 		return "", l.unsent(ctx, pre, "", err)
 	}
 	defer w.unlock()
+	if rec != nil {
+		l.lastAnswer(rec)
+	}
 	var ap aliasPlan
 	p, err := l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		var err error
@@ -212,13 +215,16 @@ func (l *Local) aliasEntry(ics []byte, kind store.ActivityKind, detail string) *
 }
 
 // keepAliasEvent makes ev, in the calendar calID, the record of its event;
-// one without UID is none.
+// one without UID is none. An answer recorded since ev was read stays.
 func keepAliasEvent(log *store.AliasLog, ev store.AliasEvent, calID string) {
 	if ev.UID == "" {
 		return
 	}
 	ev.CalendarID = calID
 	if i := slices.IndexFunc(log.Events, func(x store.AliasEvent) bool { return x.UID == ev.UID }); i >= 0 {
+		if at := log.Events[i].AnsweredAt; at.After(ev.AnsweredAt) {
+			ev.AnsweredAt = at
+		}
 		log.Events[i] = ev
 		return
 	}
@@ -511,25 +517,32 @@ func (l *Local) aliasRows(ctx context.Context, calID, uid string) (*write, cache
 		return nil, cache.Group{}, err
 	}
 	g, _, err := l.refreshRows(ctx, w, uid)
-	var pins map[string]cache.Pin
 	if err == nil {
-		pins, err = l.pinned(ctx, w, storedIDs(g))
-	}
-	if err == nil {
-		fresh := make([]events.Row, len(g.Rows))
-		for i, r := range g.Rows {
-			fresh[i] = events.Row{ID: r.ID, Raw: r.Raw}
-		}
-		if row, field := changedPackets(pins, fresh); row != "" {
-			w.log.Warn("refusing an alias invitation's write: a row's key packet changed since pcb first stored it", "calendar", calID, "row", row, "field", field)
-			err = refusal(refused(RefuseUntrustedKey, "a key packet of the event changed since pcb read it"))
-		}
+		err = l.trustedRows(ctx, w, g)
 	}
 	if err != nil {
 		w.unlock()
 		return nil, cache.Group{}, err
 	}
 	return w, g, nil
+}
+
+// trustedRows refuses the write of an alias's event one of whose rows g, read
+// again, has another key packet than pcb first stored.
+func (l *Local) trustedRows(ctx context.Context, w *write, g cache.Group) error {
+	pins, err := l.pinned(ctx, w, storedIDs(g))
+	if err != nil {
+		return err
+	}
+	fresh := make([]events.Row, len(g.Rows))
+	for i, r := range g.Rows {
+		fresh[i] = events.Row{ID: r.ID, Raw: r.Raw}
+	}
+	if row, field := changedPackets(pins, fresh); row != "" {
+		w.log.Warn("refusing an alias invitation's write: a row's key packet changed since pcb first stored it", "calendar", w.calID, "row", row, "field", field)
+		return refusal(refused(RefuseUntrustedKey, "a key packet of the event changed since pcb read it"))
+	}
+	return nil
 }
 
 // aliasCalendars are the calendars of the account that may hold an
@@ -644,6 +657,7 @@ func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) er
 		return fail(l.unsent(ctx, pre, ev.CalendarID, err))
 	}
 	defer w.unlock()
+	l.lastAnswer(&ev)
 	places, err := l.protonPlaces(pre, w.account, ev.UID)
 	if err != nil {
 		return fail(l.unsent(ctx, pre, ev.CalendarID, err))
