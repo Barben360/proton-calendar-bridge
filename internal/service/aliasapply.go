@@ -607,9 +607,9 @@ func (l *Local) aliasTarget(ctx context.Context, cals []string) (string, error) 
 // rows read again. The first check after RestoreUntil is the last: pcb may
 // have been away until then.
 //
-// A try that failed is made again after the answers' delays, but one that
-// the end of serve cut.
-func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) error {
+// A try that failed is made again after the answers' delays, but one whose
+// error is noFailure: the end of Serve or of the reading's budget cut it.
+func (l *Local) restoreAlias(ctx context.Context, noFailure func(error) bool, ev store.AliasEvent) error {
 	last := !l.o.Now().Before(ev.RestoreUntil)
 	save := func() error {
 		if last {
@@ -618,7 +618,7 @@ func (l *Local) restoreAlias(ctx, serve context.Context, ev store.AliasEvent) er
 		return l.updateAliases(ctx, func(log *store.AliasLog) { keepAliasEvent(log, ev, ev.CalendarID) })
 	}
 	fail := func(err error) error {
-		if serve.Err() != nil {
+		if noFailure(err) {
 			return err
 		}
 		now := l.o.Now()

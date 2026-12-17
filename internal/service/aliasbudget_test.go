@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -20,11 +21,13 @@ const (
 // gets res, or no answer when it is nil.
 func (a *aliasRig) cutAt(at func(*http.Request) bool, res func(*http.Request) *http.Response) {
 	var cut atomic.Value
+	a.cuts.Store(0)
 	a.svc.SetAliasTimer(func(_ time.Duration, c func()) { cut.Store(c) })
 	a.hook(nil, func(r *http.Request) (*http.Response, error) {
 		if !at(r) {
 			return nil, nil
 		}
+		a.cuts.Add(1)
 		if c, ok := cut.Load().(func()); ok {
 			c()
 		}
@@ -313,5 +316,196 @@ func TestAliasBudgetCutOfALeftRecord(t *testing.T) {
 	a.pass(t, time.Minute)
 	if ev := a.event(t, aliasUID); ev.Tries != 1 || ev.NextTry.IsZero() {
 		t.Errorf("tries %d, next %v after a whole budget; want one failure", ev.Tries, ev.NextTry)
+	}
+}
+
+// The log's lock held by another process as the budget ends is no cut: the
+// email, which no save recorded yet, is not lost, though later mail moves the
+// position far past it.
+func TestAliasLogLockedAtTheCutLosesNoEmail(t *testing.T) {
+	t.Parallel()
+	var id string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.mailAt(invite{title: "Kickoff"}, t0.Add(-3*time.Hour))
+		id = a.mailAt(invite{uid: cutUID, title: cutTitle}, t0.Add(-2*time.Hour))
+		a.f.AddOtherMail(a.f.Username, t0.Add(-time.Hour))
+		var cut atomic.Value
+		var locked atomic.Bool
+		a.svc.SetAliasTimer(func(_ time.Duration, c func()) { cut.Store(c) })
+		a.hook(nil, func(r *http.Request) (*http.Response, error) {
+			if isRead(id)(r) {
+				locked.Store(true)
+			}
+			return nil, nil
+		})
+		a.svc.SetWriteFault(func(stage string) error {
+			if stage == "aliases" && locked.Swap(false) { // the save that queues the email
+				cut.Load().(func())()
+				return context.DeadlineExceeded
+			}
+			return nil
+		})
+	})
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	a.wantStarts(t, cutUID)
+	if r := a.pending(t, id); r.Attempts != 1 {
+		t.Errorf("the email %+v, want one failure", r)
+	}
+	a.hook(nil, nil)
+	a.pass(t, time.Minute)
+	a.wantStarts(t, cutUID, icsTime(aliasDay))
+}
+
+func isListing(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/mail/v4/messages"
+}
+
+// A listing that the budget cut after an email was tried did not fail, and
+// goes on at the next pass; Health keeps what it said. Cut with nothing
+// tried before, it failed.
+func TestAliasBudgetCutOfAListing(t *testing.T) {
+	t.Parallel()
+	const says = "the mailbox could not be listed"
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) {
+		a.mail(invite{title: "Kickoff"})
+		a.f.FailNext(http.MethodPut, a.syncPath(), http.StatusInternalServerError, 0, 0)
+	})
+	a.f.FailNext(http.MethodPut, a.syncPath(), http.StatusInternalServerError, 0, 0)
+	a.pass(t, 30*time.Second) // the second failure: 2 minutes
+	a.mail(invite{uid: cutUID, title: cutTitle})
+	a.cutAt(isListing, nil)
+
+	from := len(a.logs.String())
+	a.pass(t, 30*time.Second) // the listing alone
+	since := a.health(t).AliasMailFailingSince
+	if since == nil || !since.Equal(a.clk.Now()) || !strings.Contains(a.warned(from), says) {
+		t.Fatalf("failing since %v, the log warns:\n%s\nwant a failure of the listing", since, a.warned(from))
+	}
+	from = len(a.logs.String())
+	n := a.listings()
+	a.pass(t, 90*time.Second) // after Kickoff's third try
+	a.wantStarts(t, aliasUID, icsTime(aliasDay))
+	if w := a.warned(from); w != "" {
+		t.Errorf("the log warns:\n%s", w)
+	}
+	if s := a.health(t).AliasMailFailingSince; s == nil || !s.Equal(*since) {
+		t.Errorf("failing since %v, want %v", s, since)
+	}
+	if a.cuts.Load() != 2 || a.listings() != n {
+		t.Fatalf("%d listings cut, %d answered; want the second one cut", a.cuts.Load(), a.listings()-n)
+	}
+	a.hook(nil, nil)
+	a.pass(t, time.Second)
+	a.wantStarts(t, cutUID, icsTime(aliasDay))
+	if s := a.health(t).AliasMailFailingSince; s != nil {
+		t.Errorf("failing since %v once the mailbox was listed", s)
+	}
+}
+
+// The same for the dates put back.
+func TestAliasBudgetCutOfARestore(t *testing.T) {
+	t.Parallel()
+	const says = "could not be put back"
+	var series, date string
+	a := newAliasRig(t, protontest.Options{}, func(a *aliasRig) { series, date = a.movedDate(t) })
+	a.mail(invite{title: "Daily renamed", rule: "FREQ=DAILY;COUNT=4", seq: 2})
+	a.pass(t, time.Minute)
+	a.dropDate(t)
+	a.mail(invite{uid: cutUID, title: cutTitle})
+	a.cutAt(rowsOf(aliasUID), nil)
+	from := len(a.logs.String())
+	a.pass(t, time.Minute)
+	a.wantStarts(t, cutUID, icsTime(aliasDay))
+	a.wantStarts(t, aliasUID, series)
+	if ev := a.event(t, aliasUID); a.cuts.Load() != 1 || ev.Tries != 0 || !ev.NextTry.IsZero() {
+		t.Errorf("%d cuts, tries %d, next %v; want one cut and no failure", a.cuts.Load(), ev.Tries, ev.NextTry)
+	}
+	if w := a.warned(from); w != "" {
+		t.Errorf("the log warns:\n%s", w)
+	}
+	a.pass(t, time.Second) // a whole budget
+	if ev := a.event(t, aliasUID); ev.Tries != 1 || ev.NextTry.IsZero() {
+		t.Errorf("tries %d, next %v after a whole budget; want one failure", ev.Tries, ev.NextTry)
+	}
+	if w := a.warned(from); strings.Count(w, says) != 1 {
+		t.Errorf("the log warns:\n%s\nwant once %q", w, says)
+	}
+	a.hook(nil, nil)
+	a.pass(t, 30*time.Second)
+	a.wantStarts(t, aliasUID, series, date)
+}
+
+// A refused email that only waited to be settled takes its part of the
+// budget too: the email cut after it did not fail.
+func TestAliasBudgetCutAfterARefusedRetry(t *testing.T) {
+	t.Parallel()
+	a := newAliasRig(t, refuseEntry(1), func(a *aliasRig) {
+		sent := false
+		a.hook(nil, func(r *http.Request) (*http.Response, error) {
+			sent = sent || a.isSync(r)
+			if sent && r.Method == http.MethodGet && r.URL.Path == "/calendar/v1" {
+				return protonSays(r, http.StatusInternalServerError, 0), nil
+			}
+			return nil, nil
+		})
+		a.mail(invite{title: "Kickoff"})
+	})
+	if r := a.aliasLog(t).Retries; len(r) != 1 || r[0].Refused == nil {
+		t.Fatalf("to try again %+v, want the refused email", r)
+	}
+	id := a.mail(invite{uid: cutUID, title: cutTitle})
+	a.cutAt(isRead(id), nil)
+	a.pass(t, time.Minute)
+	a.wantActivity(t, "Kickoff: Ignored: Proton Calendar refused the change")
+	if r := a.pending(t, id); a.cuts.Load() != 1 || r.Attempts != 0 {
+		t.Errorf("%d cuts, the email %+v; want one cut and no failure", a.cuts.Load(), r)
+	}
+	if a.health(t).AliasMailFailingSince != nil {
+		t.Error("Health says that the mail cannot be read")
+	}
+}
+
+// A cut is never the last try of a refused email: what Proton holds of its
+// event is read at the next pass, then it ends.
+func TestAliasBudgetCutIsNotTheLastTry(t *testing.T) {
+	t.Parallel()
+	later := aliasDay.AddDate(0, 1, 0)
+	var other, id string
+	a := newAliasRig(t, protontest.Options{Write: protontest.WriteOptions{Lab: func(string, bool) protontest.LabAnswer {
+		return protontest.LabAnswer{Code: 2001}
+	}}}, func(a *aliasRig) {
+		other = a.f.AddCalendar(a.f.Username, protontest.Calendar{Name: "Home"})
+		a.mail(invite{title: "Kickoff", start: later})
+		id = a.mail(invite{uid: cutUID, title: cutTitle, start: later})
+		sent := 0
+		a.hook(nil, func(r *http.Request) (*http.Response, error) {
+			if a.isSync(r) {
+				sent++
+			}
+			uid := r.URL.Query().Get("UID")
+			if strings.Contains(r.URL.Path, other+"/events") && (uid == aliasUID && sent > 0 || uid == cutUID && sent > 1) {
+				return protonSays(r, http.StatusBadRequest, 0), nil
+			}
+			return nil, nil
+		})
+	})
+	for _, wait := range []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour, 6 * 24 * time.Hour} {
+		a.pass(t, wait)
+	}
+	before := a.pending(t, id)
+	if before.Refused == nil || before.Attempts != 6 {
+		t.Fatalf("the email %+v, want it refused, with six failures", before)
+	}
+	a.cutAt(rowsOf(cutUID), nil)
+	a.pass(t, 24*time.Hour) // the first email ends; the second one's last try
+	a.wantActivity(t, "Kickoff: Ignored: Proton Calendar refused the change")
+	if r := a.pending(t, id); a.cuts.Load() == 0 || r.Refused == nil || r.Attempts != before.Attempts {
+		t.Errorf("%d cuts, the email %+v; want it as before %+v", a.cuts.Load(), r, before)
+	}
+	a.hook(nil, nil)
+	a.pass(t, time.Second)
+	a.wantActivity(t, "Kickoff: Ignored: Proton Calendar refused the change", "Second: Ignored: Proton Calendar refused the change")
+	if ev := a.aliasLog(t).Events; len(ev) != 0 {
+		t.Errorf("records %+v, want none", ev)
 	}
 }

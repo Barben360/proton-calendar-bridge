@@ -43,7 +43,8 @@ var aliasDay = time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 // aliasRig is a rig with the aliases switch on. Its calls are not paced.
 type aliasRig struct {
 	*answerRig
-	sent int // invitations made: the minutes of their DTSTAMPs
+	sent int          // invitations made: the minutes of their DTSTAMPs
+	cuts atomic.Int32 // requests at which cutAt ended a budget
 }
 
 // newAliasRig starts Serve after setup, which may add calendars, emails and
@@ -1941,8 +1942,8 @@ func TestAliasLandedThenEmailDeleted(t *testing.T) {
 	a.wantStarts(t, aliasUID)
 }
 
-// A listing that the time limit cuts goes on where it stopped, a minute
-// later, and ends; it stays the first reading's, which adopts.
+// A listing that the time limit cuts after an email goes on where it stopped,
+// at the next pass, and ends; it stays the first reading's, which adopts.
 func TestAliasLongListingGoesOn(t *testing.T) {
 	t.Parallel()
 	const late = "late@example.org"
@@ -1989,10 +1990,6 @@ func TestAliasLongListingGoesOn(t *testing.T) {
 	a.wantStarts(t, aliasUID, icsTime(aliasDay))
 	if pages != 31 {
 		t.Fatalf("%d pages listed, want the first call's 20 and 11 of the second", pages)
-	}
-	a.pass(t, 59*time.Second)
-	if pages != 31 {
-		t.Errorf("the mailbox is listed again within a minute of a call that failed")
 	}
 	a.pass(t, time.Second)
 	if got := begins; len(got) != 4 || got[2] != got[1] || got[1] <= got[0] || got[3] <= got[2] {

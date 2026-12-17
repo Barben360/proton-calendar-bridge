@@ -54,12 +54,13 @@ type aliasReading struct {
 	serve context.Context // the pass's: its end is Serve's, never a failure
 	// account is the one served.
 	account string
-	// listed says the mailbox was asked for its list, unread why an email
-	// or the list could not be read (nil: all were).
+	// listed says the mailbox was asked for its list, and that the budget did
+	// not cut that; unread why an email or the list could not be read (nil: all
+	// were).
 	listed bool
 	unread error
 	more   bool          // the listing is to go on, at the next pass
-	tried  int           // the emails dealt with so far, the current one included, and the records left to settle
+	tried  int           // the emails dealt with so far, the current one included, and the events to settle or restore
 	wait   time.Duration // how long Proton asked to wait, which ends the reading
 }
 
@@ -196,14 +197,27 @@ func (r *aliasReading) ended(ctx context.Context) bool {
 // stopping reports whether Serve ends: what it cuts did not fail.
 func (r *aliasReading) stopping() bool { return r.serve.Err() != nil }
 
-// cut reports whether err only says that the budget ended on an email after
-// others had taken their part of it: no failure of that email, with which the
-// next reading starts again. The first one tried had the whole budget, so it
-// did fail: else an email that always takes longer would hold the mailbox for
-// ever, unseen. An answer got before the end is no cut, nor is a write that
-// may have landed (ErrWriteNotConfirmed).
+// cut reports whether err only says that the budget ended on an email, or on
+// an event to settle or restore, after others had taken their part of it: no
+// failure of that one, with which the next reading starts again. The first one
+// tried had the whole budget, so it did fail: else an email that always takes
+// longer would hold the mailbox for ever, unseen. An answer got before the end
+// is no cut, nor is a write that may have landed (ErrWriteNotConfirmed). An end
+// that comes while the client waits to ask again after a 429 or a 5xx is one,
+// as only the cancellation is left to see: that failure counts once it happens
+// to the first email of a reading.
 func (r *aliasReading) cut(ctx context.Context, err error) bool {
-	return r.tried > 1 && ctx.Err() != nil && (errors.Is(err, errCancelled) || errors.Is(err, context.Canceled))
+	return r.tried > 1 && spent(ctx, err)
+}
+
+// spent reports whether err is the end of ctx, a reading's. The lock of
+// aliases.sealed has a time limit of its own, whose error looks the same:
+// nothing was saved then, which is a failure.
+func spent(ctx context.Context, err error) bool {
+	if _, ok := errors.AsType[*aliasFileError](err); ok || ctx.Err() == nil {
+		return false
+	}
+	return errors.Is(err, errCancelled) || errors.Is(err, context.Canceled)
 }
 
 // retry tries the emails of Retries that are due, oldest first. One whose
@@ -283,6 +297,10 @@ func (r *aliasReading) list(ctx context.Context) error {
 			emails, last, more, err = mail.ListForwarded(ctx, c, begin, r.l.o.Now)
 			return err
 		})
+		if err != nil && r.tried > 0 && spent(ctx, err) { // cut, as an email is: no failure, and no news of the mail
+			r.more, r.listed = true, false
+			return nil
+		}
 		if err != nil {
 			r.more = false // a minute later, not at once
 			if !r.stopping() {
@@ -325,6 +343,7 @@ func (r *aliasReading) take(ctx context.Context, emails []mail.Listed, first boo
 	for _, e := range log.Retries {
 		known[e.MessageID] = true
 	}
+	last := "" // the last email tried
 	for _, m := range emails {
 		if known[m.ID] {
 			continue
@@ -332,7 +351,7 @@ func (r *aliasReading) take(ctx context.Context, emails []mail.Listed, first boo
 		if r.ended(ctx) {
 			return false, nil
 		}
-		known[m.ID] = true
+		known[m.ID], last = true, m.ID
 		e := store.AliasRetry{MessageID: m.ID, Time: m.Time, First: first}
 		if m.ID == log.Stopped.MessageID {
 			e = log.Stopped
@@ -354,7 +373,26 @@ func (r *aliasReading) take(ctx context.Context, emails []mail.Listed, first boo
 			return false, err
 		}
 	}
-	return !r.stopping(), nil // stopping, the last email may not be recorded
+	if r.stopping() { // the last email may not be recorded
+		return false, nil
+	}
+	if last == "" || ctx.Err() == nil {
+		return true, nil
+	}
+	// Nor when the budget ended on it: the position never passes an email the
+	// log does not hold.
+	if log, err = r.l.loadAliases(); err != nil {
+		return false, err
+	}
+	return aliasInLog(log, last), nil
+}
+
+// aliasInLog reports whether log holds the email id: handled, to try again or
+// the one the reading stops at.
+func aliasInLog(log store.AliasLog, id string) bool {
+	_, handled := log.Handled[id]
+	return handled || log.Stopped.MessageID == id ||
+		slices.ContainsFunc(log.Retries, func(x store.AliasRetry) bool { return x.MessageID == id })
 }
 
 // handle reads the email e and applies it. unread is why it could not be
@@ -431,12 +469,12 @@ func (r *aliasReading) failed(ctx context.Context, e store.AliasRetry, cause err
 func (r *aliasReading) refused(ctx context.Context, e store.AliasRetry, now time.Time) error {
 	err := r.settle(ctx, e.UID)
 	switch {
+	case r.cut(ctx, err): // never its last try
+		return r.l.updateAliases(ctx, func(log *store.AliasLog) { *queued(log, e) = e })
 	case err == nil || givenUp(e.Attempts+1, e.Since, now):
 		return r.l.aliasDone(ctx, e, nil, e.Refused)
 	case r.stopping():
 		return nil
-	case r.cut(ctx, err):
-		return r.l.updateAliases(ctx, func(log *store.AliasLog) { *queued(log, e) = e })
 	}
 	return r.later(ctx, e, now, ProtonRetryAfter(err))
 }
@@ -585,8 +623,10 @@ func (r *aliasReading) restore(ctx context.Context) error {
 		if r.ended(ctx) {
 			return nil
 		}
-		err := serveGuarded(r.l.serveLog(), "an alias invitation's dates", func() error { return r.l.restoreAlias(ctx, r.serve, ev) })
-		if err != nil && !errors.Is(err, errAliasWaits) && !r.stopping() {
+		r.tried++
+		noFailure := func(err error) bool { return r.stopping() || r.cut(ctx, err) }
+		err := serveGuarded(r.l.serveLog(), "an alias invitation's dates", func() error { return r.l.restoreAlias(ctx, noFailure, ev) })
+		if err != nil && !errors.Is(err, errAliasWaits) && !noFailure(err) {
 			r.wait = max(r.wait, ProtonRetryAfter(err))
 			r.l.serveLog().Warn("the dates of an alias invitation could not be put back", "calendar", ev.CalendarID, "error_class", errorClass(err), "cause", answerCause(err), "error", unclassified(err))
 		}
