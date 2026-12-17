@@ -93,8 +93,8 @@ type OccurrencesRequest struct {
 	Loc       *time.Location
 	Text      string
 	// Invitations keeps invitations only: InvitationsAll (any), or
-	// InvitationsUnanswered (those the account has not answered). "": every
-	// event.
+	// InvitationsUnanswered (those the account has not answered and the
+	// organizer has not cancelled). "": every event.
 	Invitations string
 	Limit       int
 	Cursor      string
@@ -117,11 +117,16 @@ const (
 // InvitationInfo says an event is someone else's invitation (invitedBy:
 // its ORGANIZER is set and is not one of the account's addresses, and it
 // has an ATTENDEE). Answer is the account's own answer (accountAnswer, one
-// of the Answer values).
+// of the Answer values). Cancelled: the organizer cancelled it, or its whole
+// series, so that it cannot be answered any more.
 type InvitationInfo struct {
 	Organizer string `json:"organizer"`
 	Answer    string `json:"answer"`
+	Cancelled bool   `json:"cancelled,omitempty"`
 }
+
+// Unanswered reports whether the invitation waits for the account's answer.
+func (i InvitationInfo) Unanswered() bool { return i.Answer == AnswerNeedsAction && !i.Cancelled }
 
 // invitationOf judges src (a component of data, its master) as an
 // invitation by invitedBy; nil when it is not. An occurrence overridden
@@ -138,7 +143,7 @@ func invitationOf(src, data EventData, own func(string) bool) *InvitationInfo {
 	if !ok {
 		return nil
 	}
-	return &InvitationInfo{Organizer: email, Answer: accountAnswer(src, data, own)}
+	return &InvitationInfo{Organizer: email, Answer: accountAnswer(src, data, own), Cancelled: src.Status == "CANCELLED" || data.Status == "CANCELLED"}
 }
 
 // attendeesOf is src's ATTENDEEs, data's (its series') when it has none.
@@ -424,7 +429,7 @@ func (l *Local) Occurrences(ctx context.Context, req OccurrencesRequest) (Occurr
 	return l.occurrences(ctx, req, func(o *AgendaOccurrence, src *EventData) bool {
 		switch {
 		case req.Invitations != "" && o.Invitation == nil,
-			req.Invitations == InvitationsUnanswered && o.Invitation.Answer != AnswerNeedsAction:
+			req.Invitations == InvitationsUnanswered && !o.Invitation.Unanswered():
 			return false
 		}
 		return text == "" || strings.Contains(strings.ToLower(src.Summary), text) ||
