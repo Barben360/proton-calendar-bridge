@@ -93,7 +93,7 @@ Neither needs administrator rights. The installer was checked live on a Windows 
 ### The installer
 
 1. Download `pcb_windows_amd64.msi` from the [releases page](https://github.com/Barben360/proton-calendar-bridge/releases) (from v0.2.0; for an older release use [the zip](#the-zip)). To check it, compare `Get-FileHash pcb_windows_amd64.msi` (PowerShell, SHA-256) with its line in the release's `checksums.txt`, or run `gh attestation verify` on it as [above](#check-a-download-yourself).
-2. Open it. Until it is signed, SmartScreen may stop it with "Windows protected your PC" and an unknown publisher: choose More info, then Run anyway. No administrator prompt follows: it installs for your Windows account only.
+2. Open it. Until it is signed, SmartScreen may stop it with "Windows protected your PC" and an unknown publisher: choose More info, then Run anyway. No administrator prompt follows: it installs for your Windows account only. If the programs are then blocked, see [Smart App Control](#smart-app-control).
 3. The screens: the licence (MIT); the features, `pcb-ui` (always installed) and `pcb (command line)` (ticked: untick it for `pcb-ui` alone); "Start at login", ticked (`pcb-ui` starts in the tray when you sign in to Windows; its Settings change that later); then the install, and a last screen whose "Launch pcb-ui" box starts it.
 4. In `pcb-ui`, Add account. In a terminal opened after the install, `pcb status`, `pcb client show`, `pcb doctor` talk to the running `pcb-ui`.
 
@@ -133,6 +133,25 @@ Run `REMOVE=Cli` with the installer of the installed version: another version's 
 4. Optional, for the terminal: add that folder to your `PATH` (search the Start menu for "Edit environment variables for your account", edit `Path`, add the folder), then open a new terminal: `pcb status`, `pcb client show`, `pcb doctor` talk to the running `pcb-ui`.
 
 Until the binaries are signed, Windows SmartScreen may stop the first start with "Windows protected your PC" and an unknown publisher: choose More info, then Run anyway.
+
+### Smart App Control
+
+Smart App Control is a Windows 11 protection, separate from SmartScreen. When it is on, it blocks an unsigned program unless Microsoft's cloud service predicts that it is safe. pcb's Windows programs are not signed yet, and each release is a new file to that service, so **one version can run and the next be blocked**, with nothing wrong in either.
+
+How to recognise it: the installer may finish normally, then `pcb-ui` does not start, Thunderbird no longer syncs, and `pcb` in a terminal fails with `An Application Control policy has blocked this file`. Windows Security, App & browser control, Smart App Control settings shows whether it is on. On a computer managed by your company or school, the same message can come from its own policy: ask its administrator.
+
+There is no "Run anyway" here: Windows has no exception for a single program ([Microsoft's FAQ](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003)). What you can do:
+
+| Workaround | What to know |
+|---|---|
+| Go back to the last version that ran (the simplest) | Uninstall pcb (Settings, Apps; your accounts and settings stay), then install that version from the [releases page](https://github.com/Barben360/proton-calendar-bridge/releases). With the zip, put the older files back |
+| Try the blocked version again later, or the next one | Microsoft's verdict can change with time; nothing guarantees it |
+| Run the Linux `pcb` in WSL, or [the container](container.md) | Smart App Control should not apply to Linux programs, but we have not tested this setup. It is a separate installation: you add your account again |
+| Turn Smart App Control off (Windows Security, App & browser control) | It works, but it removes this protection **for every program on the computer**, so we do not recommend it for pcb alone. Microsoft says recent Windows updates let you turn it on again without reinstalling Windows: check that your Windows offers it first |
+
+Before any of these, you can [check that your download is the released file](#check-a-download-yourself).
+
+The lasting fix is a signature that Windows trusts. We will try to publish signed Windows programs in a later release; there is no date yet.
 
 ### What is different from Linux
 
