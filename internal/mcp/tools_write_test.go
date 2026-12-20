@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -1227,7 +1228,7 @@ func TestUpdateKeepingOccurrencesNeedsWriteAlone(t *testing.T) {
 	alice := dropping(hub, 3)
 	r := newRig(t, hub)
 	out := mustCall(t, r.connect(t, writeGrant, mcp.EntryRemote), "event_update", with(updateArgs(shortening), "dry_run", true))
-	if out["dry_run"] != true || out["dropped_occurrences"] != float64(3) {
+	if out["dry_run"] != true || out["dropped_occurrences"] != json.Number("3") {
 		t.Errorf("dry run %v, want dropped_occurrences 3", out)
 	}
 	unchanged(t, alice, "dry run")

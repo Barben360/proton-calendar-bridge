@@ -255,7 +255,7 @@ func TestMCPSessionDaemonDrainsTwoSecondsOnASessionEnd(t *testing.T) {
 	}
 	// The daemon counts a relay session: its handler has read the request's
 	// headers, admitted the grant and opened the session that reads the body,
-	// so the request is in flight. This relies on go-sdk v1.8.0's order: its
+	// so the request is in flight. This relies on go-sdk v1.9.1's order: its
 	// streamable handler registers the session (connectStreamable, which
 	// LiveSessions counts) before the session's transport reads the body. An
 	// SDK that read first would hang this wait until its guard, never pass it.

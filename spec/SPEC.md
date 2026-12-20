@@ -1620,7 +1620,7 @@ session instead of the web app): stdio with a login through the loopback page, a
 relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are fixed (M8-F1, M8-F2, F11), with one the F1 work found (UTC writes on a host with `TZ` unset), and its observation on LAST USED settled (O3).
 
 - **One server, three entries.** One `mcp.Server` per daemon, on `service` only and the official Go SDK
-  (`modelcontextprotocol/go-sdk` v1.8.0, E19), serves:
+  (`modelcontextprotocol/go-sdk` v1.9.1, audited at v1.8.0 in E19), serves:
   - **remote**: `/mcp` on the daemon's CalDAV listener, for bearer-token holders, only when `[mcp] remote = true`
     (§14). Off (the default), `/mcp` is just another CalDAV path, never MCP [verified: `TestRemoteMCPOffByDefault`,
     `TestRemoteMCPServesTools`, `TestServeServesRemoteMCP`, `TestBridgeServesRemoteMCP`];

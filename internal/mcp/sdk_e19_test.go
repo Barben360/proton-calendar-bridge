@@ -6,6 +6,7 @@ package mcp_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -97,7 +98,7 @@ func TestE19InputRequestsConfirmOnEveryProtocol(t *testing.T) {
 				t.Fatalf("negotiated %q, want %q", got, version)
 			}
 			out := e19Call(t, cs, "confirm")
-			if out["action"] != "accept" || out["calls"] != float64(2) {
+			if out["action"] != "accept" || out["calls"] != json.Number("2") {
 				t.Fatalf("confirm = %v, want action accept after 2 handler calls", out)
 			}
 		})
