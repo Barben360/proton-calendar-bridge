@@ -26,6 +26,7 @@ type settingsPane struct {
 	root      fyne.CanvasObject
 	autostart *toggle
 	updates   *toggle
+	legacy    *toggle
 	reports   *toggle
 	repLock   *lockable         // keeps the switch disabled while the environment sets the mode
 	repHint   *textLine         // "set by PCB_CRASH_REPORTS"
@@ -64,6 +65,7 @@ func newSettingsPane(w *Window) *settingsPane {
 	p.tls = newTextLine("", theme.ColorNameForeground, theme.SizeNameText, fyne.TextStyle{})
 	p.autostart = newToggle("Start at login", p.setAutostart)
 	p.updates = newToggle("Check for updates", p.setUpdates)
+	p.legacy = newToggle("Legacy MCP clients", p.setLegacyMCP)
 	p.reports = newToggle("Send crash reports", p.setReports)
 	names := make([]string, len(levels))
 	for i, l := range levels {
@@ -77,7 +79,7 @@ func newSettingsPane(w *Window) *settingsPane {
 	p.repLock = &lockable{Disableable: p.reports}
 	p.repHint = newTextLine("", theme.ColorNameDisabled, theme.SizeNameCaptionText, fyne.TextStyle{})
 	p.repHint.Hide()
-	p.b = newBusy(p.autostart, p.updates, p.repLock, logs, cfg, restart, doc)
+	p.b = newBusy(p.autostart, p.updates, p.legacy, p.repLock, logs, cfg, restart, doc)
 	p.repRow = divided(groupRow(key("Send crash reports"), 0, nil, vcenter(p.repHint), vcenter(p.reports)))
 	hint := newTextLine("set [log] level in config.toml to keep it", theme.ColorNameDisabled, theme.SizeNameCaptionText, fyne.TextStyle{})
 	hint.Truncate = true
@@ -90,6 +92,7 @@ func newSettingsPane(w *Window) *settingsPane {
 			groupRow(key("Start at login"), 0, nil, vcenter(p.autostart)),
 			divided(groupRow(key("Check for updates"), 0, nil, vcenter(p.updates))),
 			p.repRow,
+			divided(groupRow(adapterKey("Legacy MCP clients", "send results as text too"), 0, nil, vcenter(p.legacy))),
 			divided(groupRow(key("Log level"), keyWidth, pad(0, 0, 0, 8, hint), vcenter(p.level))),
 		),
 		group("BRIDGE",
@@ -109,6 +112,7 @@ func newSettingsPane(w *Window) *settingsPane {
 func (p *settingsPane) open(ln *ctl.Listener) {
 	p.autostart.SetOn(p.w.set.Autostart())
 	p.updates.SetOn(p.w.set.UpdateCheck())
+	p.legacy.SetOn(p.w.set.LegacyMCP())
 	on, available, setBy := p.w.set.CrashReports()
 	p.reports.SetOn(on)
 	p.setReportsLock(setBy)
@@ -176,6 +180,16 @@ func (p *settingsPane) setUpdates(on bool) {
 			p.w.showErr(err)
 			var cur bool
 			p.w.async(func() { cur = p.w.set.UpdateCheck() }, func() { p.updates.SetOn(cur) })
+		}
+	})
+}
+
+func (p *settingsPane) setLegacyMCP(on bool) {
+	p.w.run(p.b, "Working…", func(context.Context) error { return p.w.set.SetLegacyMCP(on) }, func(err error) {
+		if err != nil {
+			p.w.showErr(err)
+			var cur bool
+			p.w.async(func() { cur = p.w.set.LegacyMCP() }, func() { p.legacy.SetOn(cur) })
 		}
 	})
 }

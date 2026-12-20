@@ -118,6 +118,16 @@ func TestBridgeRaisesTheWizardForAnAgentLogin(t *testing.T) {
 	if out, _ := res.StructuredContent.(map[string]any); out["where"] != "pcb-ui" || out["url"] != nil {
 		t.Errorf("login = %v, want the wizard and no URL", out)
 	}
+	// pcb-ui's server follows the "Legacy MCP clients" switch at once.
+	for _, want := range []int{1, 2, 1} {
+		if err := access.SetLegacyMCP(l.dirs.State, want == 2); err != nil {
+			t.Fatal(err)
+		}
+		res, err := cs.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "status", Arguments: map[string]any{}})
+		if err != nil || res.IsError || len(res.Content) != want {
+			t.Fatalf("legacy %v: status %+v, err %v, want %d texts", want == 2, res, err, want)
+		}
+	}
 }
 
 // While a login runs in pcb-ui's Hub (the person's Sign in), an agent's

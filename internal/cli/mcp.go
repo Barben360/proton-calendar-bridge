@@ -19,7 +19,7 @@ func (a *app) newMCP() *cobra.Command {
 	)
 	c := selecting(&cobra.Command{
 		Use:   "mcp",
-		Short: "Serve MCP to an agent over stdin and stdout; manage the remote agents' tokens",
+		Short: "Serve MCP to an agent over stdin and stdout; manage the remote agents' tokens and older clients",
 		Long: "Speak MCP on stdin and stdout for the agent that runs this command; logs and warnings go to stderr. " +
 			"When a pcb daemon runs (pcb serve, pcb-ui), the session is relayed to it over its control socket; " +
 			"otherwise pcb mcp serves the accounts itself until the agent ends the session (kind mcp: no network " +
@@ -56,7 +56,7 @@ func (a *app) newMCP() *cobra.Command {
 		}
 		cmd.Root().HelpFunc()(cmd, args)
 	})
-	c.AddCommand(a.newMCPToken())
+	c.AddCommand(a.newMCPToken(), a.newMCPLegacy())
 	return c
 }
 

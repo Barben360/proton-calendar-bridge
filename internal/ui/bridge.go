@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/access"
 	"github.com/Barben360/proton-calendar-bridge/internal/buildinfo"
 	"github.com/Barben360/proton-calendar-bridge/internal/config"
 	"github.com/Barben360/proton-calendar-bridge/internal/ctl"
@@ -230,6 +231,7 @@ func (b *Bridge) startRun(ctx context.Context) error {
 		o.Reports, o.ReportPoke = b.o.Reports, reportPoke
 		o.Dirs, o.Config, o.Hub, o.Kind, o.LogLevel = dirs, cfg, hub, kind, cfg.Log.Level
 		o.MCP = mcp.NewServer(mcp.Options{Hub: hub, Zone: cfg.MCP.Location(), Logger: log, Version: buildinfo.Version,
+			Legacy:    func() bool { return access.LegacyMCP(dirs.State) },
 			ShowLogin: showLogin, LoginBusy: hub.LoginInProgress})
 		o.Logger, o.Listen, o.WaitForLogin, o.ShowUI, o.SessionEnd = log, b.o.Listen, true, showUI, b.o.SessionEnd
 		o.Warn = warnWriter{log}

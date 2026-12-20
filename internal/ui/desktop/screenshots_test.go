@@ -108,6 +108,11 @@ func TestScreenshots(t *testing.T) {
 			f.w.ShowReportPanel()
 			f.w.win.Content().Refresh() // the test driver does not lay out a shown box by itself
 		}},
+		{"settings", func(f *fixture) {
+			f.set.autostart = true
+			f.w.selectAccount("1a2b3c4d")
+			f.tap("Settings")
+		}},
 		{"add-account", func(f *fixture) { f.w.openWizard("carol@proton.me") }},
 		// A two-password account after a wrong try: the error line above the field.
 		{"mailbox-password", func(f *fixture) {

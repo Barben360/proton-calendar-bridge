@@ -43,6 +43,7 @@ func TestServeServesRemoteMCP(t *testing.T) {
 	if out["zone"] != "Asia/Tokyo" {
 		t.Errorf("status zone = %v, want [mcp] timezone Asia/Tokyo", out["zone"])
 	}
+	wantLegacyFollows(t, r, cs)
 	_ = cs.Close()
 	s.stop()
 	if code := s.exit(); code != exitcode.OK {
