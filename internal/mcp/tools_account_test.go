@@ -379,7 +379,7 @@ func TestLoginToolResultHasNoSecret(t *testing.T) {
 			t.Fatalf("text %q: want the page's URL and the CLI fallback", text)
 		}
 		out := obj(res.StructuredContent)
-		if out["where"] != "page" || out["url"] != m[0] || out["expires_in_s"] != float64(300) {
+		if out["where"] != "page" || out["url"] != m[0] || out["expires_in_s"] != json.Number("300") {
 			t.Errorf("login = %v", out)
 		}
 		page := getPage(t, m[0])
@@ -511,7 +511,7 @@ func TestLoginToolReportsThePageOnceAnswered(t *testing.T) {
 		cs := connect(t, r, func(string) { c.add(100 * time.Second) })
 		res, text := loginText(t, cs, args)
 		out := obj(res.StructuredContent)
-		if res.IsError || out["state"] != "waiting" || out["step"] != "credentials" || out["expires_in_s"] != float64(200) ||
+		if res.IsError || out["state"] != "waiting" || out["step"] != "credentials" || out["expires_in_s"] != json.Number("200") ||
 			out["failure"] != nil || !strings.Contains(text, "200 s left") {
 			t.Errorf("login = %v %q; want waiting on the credentials, 200 s left", out, text)
 		}

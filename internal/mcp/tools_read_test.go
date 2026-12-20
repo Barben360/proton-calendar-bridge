@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,7 +35,7 @@ func TestStatusGivesNow(t *testing.T) {
 			t.Fatalf("%s: accounts %v", tc.entry, got)
 		}
 		alice, bob := obj(field(out, "accounts.0")), obj(field(out, "accounts.1"))
-		if alice["phase"] != "ready" || alice["id"] != "a1" || alice["last_sync_age_s"] != float64(90) || len(list(alice["alerts"])) != 0 {
+		if alice["phase"] != "ready" || alice["id"] != "a1" || alice["last_sync_age_s"] != json.Number("90") || len(list(alice["alerts"])) != 0 {
 			t.Errorf("%s: alice %v; want ready, synced 90 s ago, no alert", tc.entry, alice)
 		}
 		if bob["phase"] != "needs-login" {
@@ -375,7 +376,7 @@ func TestFreeBusyMergesAndReportsSkipped(t *testing.T) {
 		field(busy, "1.start") != "2026-11-16T12:00:00+01:00" {
 		t.Errorf("busy %v; want 09:00–10:30 and 12:00–13:00 Paris", busy)
 	}
-	if alice["skipped"] != float64(2) || !strings.Contains(fmt.Sprint(alice["note"]), "unknown") {
+	if alice["skipped"] != json.Number("2") || !strings.Contains(fmt.Sprint(alice["note"]), "unknown") {
 		t.Errorf("alice skipped %v, note %v; want 2 with a note that their times are unknown", alice["skipped"], alice["note"])
 	}
 	walkStrings(out, "", func(path, s string) {
