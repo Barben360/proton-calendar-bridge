@@ -39,8 +39,13 @@ func legacyTexts(t *testing.T, cs *sdkmcp.ClientSession, tool string, args map[s
 		t.Fatalf("%s: error %v, texts %q, want a one-line summary then JSON", tool, res.IsError, got)
 	}
 	var out map[string]any
-	if err := json.Unmarshal([]byte(got[1]), &out); err != nil || !reflect.DeepEqual(out, res.StructuredContent) {
+	dec := json.NewDecoder(strings.NewReader(got[1]))
+	dec.UseNumber() // as the SDK decodes the structured content
+	if err := dec.Decode(&out); err != nil || !reflect.DeepEqual(out, res.StructuredContent) {
 		t.Fatalf("%s: text %q (%v), want the JSON of %v", tool, got[1], err, res.StructuredContent)
+	}
+	if dec.More() {
+		t.Fatalf("%s: text %q, want nothing after the JSON", tool, got[1])
 	}
 	return out
 }
