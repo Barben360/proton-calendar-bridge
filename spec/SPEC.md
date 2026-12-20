@@ -1637,7 +1637,11 @@ relayed to `pcb-ui` and remote `/mcp` with a token passed; its three defects are
   `events_search`, `invitations_list` (`read`); `event_create`, `event_update` (`write`); `event_delete` (`delete`);
   `invitation_respond` (`respond`, 2026-12-12); `login` (`login`); `logout` (`manage`). `tools/list` holds only what the grant allows, and `login` and `logout` are never built for
   remote [verified: `TestToolsListFollowsTheGrant`, `TestWriteToolsAbsentForReadGrant`, `TestLoginAndLogoutNeverRemote`].
-  Every result carries `structuredContent` with an `outputSchema` and a one-line text; annotations: `readOnlyHint`
+  Every result carries `structuredContent` with an `outputSchema` and a one-line text; with legacy MCP on (`<state>/mcp.json`,
+  `pcb mcp legacy`, pcb-ui's Settings; off by default, read at every call) the same JSON follows as a second text, for clients that
+  give their model `content` alone [verified: `TestLegacyContentAloneIsEnoughToReadEvents`, `TestLegacySwitchAppliesToAnOpenSession`]. The MCP
+  specification asks for that text always (SHOULD); off is the author's call of 2026-12-20: ChatGPT gives its model both fields,
+  which would double every result. Annotations: `readOnlyHint`
   on the reads, `destructiveHint` on `event_delete` and `logout`. A tool error is a result with `isError` whose text
   is `{"error": {"class", "message", "hint", "reason"?, "retry_after_s"?}}`, the class one of `must-act`, `retry`,
   `refused`, `conflict`, `not-found`; the message and hint are those of a pcb error, and an error that is not one

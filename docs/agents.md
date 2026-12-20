@@ -69,6 +69,14 @@ Give the absolute path of `pcb` when the agent's `PATH` lacks it.
 
 ## What a call looks like
 
+### Results
+
+A result carries its data in `structuredContent`, described by the tool's output schema, and a one-line summary in `content`.
+
+Some MCP clients give their model only `content`: the agent then sees `3 occurrences from … to …` and no event. For them, turn on legacy MCP, with `pcb mcp legacy on` or Settings, "Legacy MCP clients" in `pcb-ui`: every result then repeats its data in `content`, as JSON text after the summary. It counts from the next call, with no restart, for every agent of this pcb. Leave it off otherwise: a client that gives its model both fields would show everything twice.
+
+Run the command as the user pcb runs as, on the machine (or in the container) where it runs.
+
 ### Errors
 
 Every refusal or failure of a tool, including one the arguments cause before the tool runs (a missing or mistyped argument, a value outside the schema), is one result flagged as an error whose text is `{"error": {"class", "message", "hint"}}`:

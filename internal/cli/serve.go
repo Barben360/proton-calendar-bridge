@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/access"
 	"github.com/Barben360/proton-calendar-bridge/internal/buildinfo"
 	"github.com/Barben360/proton-calendar-bridge/internal/config"
 	"github.com/Barben360/proton-calendar-bridge/internal/daemon"
@@ -185,7 +186,8 @@ func (a *app) serve(cmd *cobra.Command, hub Hub, log *slog.Logger, dirs paths.Di
 	notice := &waitNotice{w: cmd.OutOrStdout()}
 	var mcpServer *mcp.Server
 	if mh, ok := hub.(mcp.Hub); ok { // the accounts' Hub always is; a test's stand-in may not be
-		mcpServer = mcp.NewServer(mcp.Options{Hub: mh, Zone: cfg.MCP.Location(), Logger: log, Version: buildinfo.Version})
+		mcpServer = mcp.NewServer(mcp.Options{Hub: mh, Zone: cfg.MCP.Location(), Logger: log, Version: buildinfo.Version,
+			Legacy: func() bool { return access.LegacyMCP(dirs.State) }})
 	}
 	reports, poke, unsubscribe := serveReports(log)
 	defer unsubscribe()

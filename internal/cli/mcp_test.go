@@ -203,6 +203,7 @@ func TestMCPStdioBecomesTheDaemon(t *testing.T) {
 	if !slices.Contains(names, "event_create") || !slices.Contains(names, "event_delete") || !slices.Contains(names, "logout") {
 		t.Errorf("tools = %v, want the full profile's (the default)", names)
 	}
+	wantLegacyFollows(t, r, cs)
 	st := socketStatus(t, r)
 	if st.Daemon == nil || st.Daemon.Kind != "mcp" || st.Listener != nil {
 		t.Errorf("daemon %+v listener %+v, want kind mcp without a listener", st.Daemon, st.Listener)

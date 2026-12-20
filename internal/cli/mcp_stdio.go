@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/access"
 	"github.com/Barben360/proton-calendar-bridge/internal/buildinfo"
 	"github.com/Barben360/proton-calendar-bridge/internal/config"
 	"github.com/Barben360/proton-calendar-bridge/internal/ctl"
@@ -257,6 +258,7 @@ func (a *app) serveSession(ctx context.Context, st *mcp.Stdio, g mcp.Grant, dirs
 		return errors.New("these accounts cannot be served over MCP")
 	}
 	srv := mcp.NewServer(mcp.Options{Hub: mh, Zone: cfg.MCP.Location(), Logger: log, Version: buildinfo.Version,
+		Legacy:     func() bool { return access.LegacyMCP(dirs.State) },
 		LoginGuard: func(ctx context.Context) error { return sealerGuard(ctx, dirs, cfg, a.Keyring) }})
 
 	// A session end (on Windows a console close, logoff or shutdown, as

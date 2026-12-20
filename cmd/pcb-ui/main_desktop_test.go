@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/access"
 	"github.com/Barben360/proton-calendar-bridge/internal/acl/acltest"
 	"github.com/Barben360/proton-calendar-bridge/internal/buildinfo"
 	"github.com/Barben360/proton-calendar-bridge/internal/ctl"
@@ -279,6 +280,23 @@ func TestSettingsUpdateCheckWritesTheSwitchAndPokes(t *testing.T) {
 	case <-s.poke:
 	default:
 		t.Error("no poke after the switch")
+	}
+}
+
+// The Settings switch is pcb mcp legacy's.
+func TestSettingsLegacyMCPWritesTheSwitch(t *testing.T) {
+	s, _ := newSettings(t)
+	s.stateDir = t.TempDir()
+	if s.LegacyMCP() {
+		t.Fatal("on by default")
+	}
+	for _, on := range []bool{true, false} {
+		if err := s.SetLegacyMCP(on); err != nil {
+			t.Fatal(err)
+		}
+		if s.LegacyMCP() != on || access.LegacyMCP(s.stateDir) != on {
+			t.Errorf("set %v: shows %v, kept %v", on, s.LegacyMCP(), access.LegacyMCP(s.stateDir))
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"slices"
@@ -67,7 +68,11 @@ type Options struct {
 	// the state: an error refuses the login (pcb mcp's sealer guard,
 	// design §5.3).
 	LoginGuard func(ctx context.Context) error
-	Version    string // pcb's version, shown to clients
+	// Legacy, when set, is asked at every tool call: true repeats the
+	// structured result as JSON text, for clients that give their model
+	// only the content (the "legacy MCP" switch, access.LegacyMCP).
+	Legacy  func() bool
+	Version string // pcb's version, shown to clients
 }
 
 // Server builds the SDK server of each session.
@@ -159,8 +164,31 @@ func (s *Server) build(g Grant, e Entry) *sdkmcp.Server {
 			ss.tools = append(ss.tools, t.name)
 		}
 	}
-	ss.sdk.AddReceivingMiddleware(ss.auditCalls, refusedInvalid)
+	ss.sdk.AddReceivingMiddleware(ss.auditCalls, refusedInvalid, ss.legacyText)
 	return ss.sdk
+}
+
+// legacyText is the middleware that ends a tool result's content with the
+// JSON of its structured content while the legacy switch is on. The MCP
+// specification asks for it always (Tools, Structured Content), but a
+// client that gives its model both fields would show everything twice
+// (issue #166), so pcb does it on demand. An error or a question to the
+// person has no structured content and stays as it is.
+func (ss *session) legacyText(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+		res, err := next(ctx, method, req)
+		r, ok := res.(*sdkmcp.CallToolResult)
+		if method != "tools/call" || err != nil || !ok || r == nil || r.IsError || r.StructuredContent == nil ||
+			ss.srv.o.Legacy == nil || !ss.srv.o.Legacy() {
+			return res, err
+		}
+		b, err := json.Marshal(r.StructuredContent)
+		if err != nil {
+			return nil, err
+		}
+		r.Content = append(r.Content, &sdkmcp.TextContent{Text: string(b)})
+		return r, nil
+	}
 }
 
 // addTool adds a typed tool whose handler returns its structured result

@@ -44,6 +44,9 @@ type Settings interface {
 	// UpdateCheck is the "Check for updates" switch (update.json).
 	UpdateCheck() bool
 	SetUpdateCheck(on bool) error
+	// LegacyMCP is the "Legacy MCP clients" switch (pcb mcp legacy).
+	LegacyMCP() bool
+	SetLegacyMCP(on bool) error
 	// CrashReports is the "Send crash reports" switch: on is always send,
 	// off is ask. available is false in a build without a report address,
 	// which shows no switch. setBy names the environment variable that sets
