@@ -141,7 +141,7 @@ func runApp(opts options, reports *ui.Reports) int {
 	}
 	bridge := ui.NewBridge(bo)
 	updates := newUpdates(a, dirs.State)
-	set := &settings{level: level, logsDir: filepath.Join(dirs.State, "logs"), configPath: config.Path(dirs), open: openPath(a.OpenURL), exe: executable,
+	set := &settings{level: level, stateDir: dirs.State, logsDir: filepath.Join(dirs.State, "logs"), configPath: config.Path(dirs), open: openPath(a.OpenURL), exe: executable,
 		updates: updates, poke: make(chan struct{}, 1), reports: reports}
 	win = desktop.NewWindow(a, ui.NewActions(bridge), set, func() desktop.WizardModel { return ui.NewWizard(bridge) }, a.OpenURL)
 	if reports != nil {

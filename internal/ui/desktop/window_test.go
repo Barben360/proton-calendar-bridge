@@ -90,6 +90,8 @@ type fakeSettings struct {
 	autoErr   error
 	level     slog.Level
 	updateOff bool
+	legacyMCP bool
+	legacyErr error
 	reportsOn bool
 	noReports bool   // a build without a report address
 	reportsBy string // the environment variable that sets the mode
@@ -99,6 +101,16 @@ func (s *fakeSettings) UpdateCheck() bool { return !s.updateOff }
 func (s *fakeSettings) SetUpdateCheck(on bool) error {
 	s.calls = append(s.calls, "updatecheck")
 	s.updateOff = !on
+	return nil
+}
+
+func (s *fakeSettings) LegacyMCP() bool { return s.legacyMCP }
+func (s *fakeSettings) SetLegacyMCP(on bool) error {
+	s.calls = append(s.calls, "legacymcp")
+	if s.legacyErr != nil {
+		return s.legacyErr
+	}
+	s.legacyMCP = on
 	return nil
 }
 

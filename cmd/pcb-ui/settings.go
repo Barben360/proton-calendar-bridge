@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/access"
 	"github.com/Barben360/proton-calendar-bridge/internal/acl"
 	"github.com/Barben360/proton-calendar-bridge/internal/ui"
 	"github.com/Barben360/proton-calendar-bridge/internal/ui/desktop"
@@ -18,6 +19,7 @@ import (
 // settings is what the window's Settings pane asks of the application.
 type settings struct {
 	level      *slog.LevelVar
+	stateDir   string
 	logsDir    string
 	configPath string
 	open       func(path string) error // openPath
@@ -66,6 +68,11 @@ func (s *settings) SetUpdateCheck(on bool) error {
 	pokeLoop(s.poke)
 	return nil
 }
+
+// LegacyMCP and SetLegacyMCP are pcb mcp legacy's switch: the bridge's MCP
+// server reads it at every call.
+func (s *settings) LegacyMCP() bool            { return access.LegacyMCP(s.stateDir) }
+func (s *settings) SetLegacyMCP(on bool) error { return access.SetLegacyMCP(s.stateDir, on) }
 
 // CrashReports is the "Send crash reports" switch; available is false in a
 // build without a report address, setBy names PCB_CRASH_REPORTS when it
