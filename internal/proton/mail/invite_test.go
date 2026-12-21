@@ -216,6 +216,10 @@ func TestInviteSessionKeyOnlyWhenGiven(t *testing.T) {
 	if p, ok := evs[0].Get("X-PM-SESSION-KEY"); ok {
 		t.Errorf("no session key given, the REQUEST carries %q", p.Line())
 	}
+	in.Events[0].SessionKey = []byte{}
+	if got := string(build(t, in).ICS); strings.Contains(got, "X-PM-SESSION-KEY") {
+		t.Errorf("an empty session key is written:\n%s", got)
+	}
 	in.Events[0].SessionKey = []byte{1, 2, 3}
 	_, evs = decoded(t, build(t, in).ICS)
 	if ps := all(evs[0], "X-PM-SESSION-KEY"); len(ps) != 1 || ps[0].Line() != "X-PM-SESSION-KEY:AQID" {
@@ -490,16 +494,16 @@ func kickoff(t *testing.T, extra ...string) ical.Component {
 func TestInviteSubjects(t *testing.T) {
 	t.Parallel()
 	for kind, want := range map[mail.InviteKind]string{
-		mail.KindInvitation: "Invitation: Kick-off (Wed 9 Dec 2026 09:00 (Europe/Paris))",
-		mail.KindUpdate:     "Updated: Kick-off (Wed 9 Dec 2026 09:00 (Europe/Paris))",
-		mail.KindCancel:     "Cancelled: Kick-off (Wed 9 Dec 2026 09:00 (Europe/Paris))",
+		mail.KindInvitation: "Invitation: Kick-off, Wed 9 Dec 2026 09:00 (Europe/Paris)",
+		mail.KindUpdate:     "Updated: Kick-off, Wed 9 Dec 2026 09:00 (Europe/Paris)",
+		mail.KindCancel:     "Cancelled: Kick-off, Wed 9 Dec 2026 09:00 (Europe/Paris)",
 	} {
 		if got := build(t, newInvite(kind, kickoff(t))).Subject; got != want {
 			t.Errorf("kind %d: Subject = %q, want %q", kind, got, want)
 		}
 	}
 	untitled := vevent(t, "UID:n@pcb.test", "DTSTART;VALUE=DATE:20261209", "ORGANIZER:mailto:olive@example.org", "ATTENDEE:mailto:bob@example.org")
-	if got, want := build(t, newInvite(mail.KindInvitation, untitled)).Subject, "Invitation: (no title) (Wed 9 Dec 2026)"; got != want {
+	if got, want := build(t, newInvite(mail.KindInvitation, untitled)).Subject, "Invitation: (no title), Wed 9 Dec 2026"; got != want {
 		t.Errorf("untitled: Subject = %q, want %q", got, want)
 	}
 }
@@ -546,12 +550,18 @@ func TestInviteBodies(t *testing.T) {
 		!hasLine(m.Body, "When: Wed 16 Dec 2026 10:00 (Europe/Paris)") {
 		t.Errorf("occurrence cancel body does not name the occurrence:\n%s", m.Body)
 	}
-	if m.Subject != "Cancelled: Kick-off (Wed 16 Dec 2026 10:00 (Europe/Paris))" {
+	if m.Subject != "Cancelled: Kick-off, Wed 16 Dec 2026 10:00 (Europe/Paris)" {
 		t.Errorf("occurrence cancel Subject = %q", m.Subject)
 	}
 	_, evs := decoded(t, m.ICS)
 	if p, _ := evs[0].Get("RECURRENCE-ID"); p.Line() != "RECURRENCE-ID;TZID=Europe/Paris:20261216T090000" {
 		t.Errorf("RECURRENCE-ID = %q, want it as stored", p.Line())
+	}
+
+	upd := build(t, newInvite(mail.KindUpdate, occ))
+	if !hasLine(upd.Body, "Olive Organizer (olive@example.org) has updated one occurrence of: Kick-off") ||
+		!hasLine(upd.Body, "When: Wed 16 Dec 2026 10:00 (Europe/Paris)") {
+		t.Errorf("occurrence update body does not say it is one occurrence:\n%s", upd.Body)
 	}
 
 	whole := build(t, newInvite(mail.KindCancel, meeting(t))).Body
@@ -578,7 +588,7 @@ func TestInviteKeepsEscapingAndOneLineSubject(t *testing.T) {
 	ev := vevent(t, "UID:e@pcb.test", "DTSTART:20261209T110000Z", line,
 		"ORGANIZER:mailto:olive@example.org", "ATTENDEE:mailto:bob@example.org")
 	m := build(t, newInvite(mail.KindInvitation, ev))
-	if want := "Invitation: Lunch, then review — café (Wed 9 Dec 2026 11:00 (UTC))"; m.Subject != want {
+	if want := "Invitation: Lunch, then review — café, Wed 9 Dec 2026 11:00 (UTC)"; m.Subject != want {
 		t.Errorf("Subject = %q, want %q", m.Subject, want)
 	}
 	if first := lines(m.Body)[0]; !strings.HasSuffix(first, "invites you to: Lunch, then review — café") {
@@ -608,6 +618,8 @@ func TestInviteRefusals(t *testing.T) {
 		},
 		"no ORGANIZER":            func(in *mail.Invite) { in.Events = rows(noOrganizer) },
 		"no ORGANIZER, cancel":    func(in *mail.Invite) { in.Kind, in.Events = mail.KindCancel, rows(noOrganizer) },
+		"cancel no ATTENDEE":      func(in *mail.Invite) { in.Kind, in.Events = mail.KindCancel, rows(noAttendee) },
+		"zero Now":                func(in *mail.Invite) { in.Now = time.Time{} },
 		"invitation no ATTENDEE":  func(in *mail.Invite) { in.Events = rows(noAttendee) },
 		"update no ATTENDEE":      func(in *mail.Invite) { in.Kind, in.Events = mail.KindUpdate, rows(noAttendee) },
 		"empty From":              func(in *mail.Invite) { in.From = "" },

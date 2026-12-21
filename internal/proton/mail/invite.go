@@ -43,7 +43,11 @@ var fieldOrder = []Field{FieldTitle, FieldTime, FieldLocation, FieldDescription}
 
 // Invite is one email of a save. Events is the master then its
 // exceptions, or one occurrence (RECURRENCE-ID): their SEQUENCE is
-// already what the email must carry (the caller computes it).
+// already what the email must carry (the caller computes it). Each event
+// carries at least one ATTENDEE, a CANCEL's included (RFC 5546 §3.2.5): a
+// CANCEL to removed guests carries those guests' ATTENDEE lines, and a
+// CANCEL of the meeting or of an occurrence carries all its guests. Now is
+// the DTSTAMP and must not be zero.
 type Invite struct {
 	Kind           InviteKind
 	From, FromName string
@@ -58,7 +62,7 @@ type Invite struct {
 type InviteEvent struct {
 	Event         ical.Component
 	SharedEventID string
-	SessionKey    []byte // nil: no X-PM-SESSION-KEY (a CANCEL never has one)
+	SessionKey    []byte // nil or empty: no X-PM-SESSION-KEY (a CANCEL never has one)
 }
 
 // requestKept and cancelKept are the VEVENT properties a REQUEST and a
@@ -101,7 +105,7 @@ func BuildInvite(in Invite) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	events, uid, err := series(in.Events, in.Kind != KindCancel)
+	events, uid, err := series(in.Events)
 	if err != nil {
 		return Message{}, err
 	}
@@ -140,7 +144,7 @@ func BuildInvite(in Invite) (Message, error) {
 	start := startText(data.Start)
 	prefix := map[InviteKind]string{KindInvitation: "Invitation: ", KindUpdate: "Updated: ", KindCancel: "Cancelled: "}[in.Kind]
 	return Message{
-		Subject: prefix + summary + " (" + start + ")",
+		Subject: prefix + summary + ", " + start,
 		Body:    in.body(data, summary, start),
 		Method:  method,
 		ICS:     ics,
@@ -176,6 +180,9 @@ func (in Invite) check() (string, error) {
 			return "", errors.New("building an invitation: unknown changed field")
 		}
 	}
+	if in.Now.IsZero() {
+		return "", errors.New("building an invitation: no time for the DTSTAMP")
+	}
 	if len(in.Events) == 0 {
 		return "", errors.New("building an invitation: no event")
 	}
@@ -188,9 +195,9 @@ func (in Invite) check() (string, error) {
 }
 
 // series is events with the master first, the others in their order, and
-// their UID; one UID, at most one master, an ORGANIZER on each and, for a
-// REQUEST, at least one ATTENDEE on each.
-func series(events []InviteEvent, request bool) ([]InviteEvent, string, error) {
+// their UID; one UID, at most one master, an ORGANIZER and at least one
+// ATTENDEE on each (RFC 5546 §3.2.5 for a CANCEL too).
+func series(events []InviteEvent) ([]InviteEvent, string, error) {
 	var master []InviteEvent
 	var others []InviteEvent
 	uid := ""
@@ -210,7 +217,7 @@ func series(events []InviteEvent, request bool) ([]InviteEvent, string, error) {
 		if _, ok := e.Get("ORGANIZER"); !ok {
 			return nil, "", errors.New("building an invitation: an event has no ORGANIZER")
 		}
-		if _, ok := e.Get("ATTENDEE"); request && !ok {
+		if _, ok := e.Get("ATTENDEE"); !ok {
 			return nil, "", errors.New("building an invitation: an event has no guest")
 		}
 		if _, ok := e.Get("RECURRENCE-ID"); ok {
@@ -255,7 +262,7 @@ func (in Invite) vevent(row InviteEvent, uid string) ical.Component {
 	ev.Items = append(ev.Items,
 		prop("DTSTAMP", in.Now.UTC().Format("20060102T150405Z")),
 		prop("X-PM-SHARED-EVENT-ID", row.SharedEventID))
-	if !cancel && row.SessionKey != nil {
+	if !cancel && len(row.SessionKey) > 0 {
 		ev.Items = append(ev.Items, prop("X-PM-SESSION-KEY", base64.StdEncoding.EncodeToString(row.SessionKey)))
 	}
 	if cancel && in.Comment != "" {
@@ -326,6 +333,8 @@ func (in Invite) body(data ical.EventData, summary, start string) string {
 	switch {
 	case in.Kind == KindInvitation:
 		lines = append(lines, who+" invites you to: "+summary)
+	case in.Kind == KindUpdate && data.RecurrenceID != nil:
+		lines = append(lines, who+" has updated one occurrence of: "+summary)
 	case in.Kind == KindUpdate:
 		lines = append(lines, who+" has updated: "+summary)
 	case data.RecurrenceID != nil:

@@ -99,7 +99,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 			return Result{Outcome: OutcomeNotSent, Cause: err}
 		}
 		if err := j.Drafted(ctx, d.ID); err != nil {
-			return abandon(ctx, c, d.ID, fmt.Errorf("recording the reply's draft: %w", err))
+			return abandon(ctx, c, d.ID, fmt.Errorf("recording the email's draft: %w", err))
 		}
 	} else {
 		var (
@@ -169,9 +169,9 @@ var errUnsent = fmt.Errorf("%w: %w", ErrAmbiguous, ErrUnsentYet)
 // reads unsent within SendGrace of the send, which may yet complete; it
 // still read unsent once SendGrace had passed, and was deleted.
 var (
-	ErrDraftGone        = errors.New("the reply's draft is gone")
-	ErrUnsentYet        = errors.New("the reply's draft still reads unsent")
-	ErrUnsentAfterGrace = errors.New("the reply's draft still read unsent after the send's grace")
+	ErrDraftGone        = errors.New("the email's draft is gone")
+	ErrUnsentYet        = errors.New("the email's draft still reads unsent")
+	ErrUnsentAfterGrace = errors.New("the email's draft still read unsent after the send's grace")
 )
 
 // Resolve reads back the draft of a send called at sendAt whose outcome was
