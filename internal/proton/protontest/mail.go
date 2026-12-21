@@ -510,7 +510,14 @@ func (f *Fake) addressRings(addr string) ([]*crypto.KeyRing, error) {
 	k := f.mail.recipients[strings.ToLower(addr)]
 	f.mu.Unlock()
 	if k != nil {
-		if unlocked, err := k.IsUnlocked(); err != nil || !k.IsPrivate() || !unlocked {
+		if !k.IsPrivate() {
+			return nil, nil
+		}
+		unlocked, err := k.IsUnlocked()
+		if err != nil {
+			return nil, err
+		}
+		if !unlocked {
 			return nil, nil
 		}
 		kr, err := crypto.NewKeyRing(k)
