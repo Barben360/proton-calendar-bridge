@@ -318,6 +318,18 @@ func TestLookupRecipientTransientIsNotUnreachable(t *testing.T) {
 	}
 }
 
+// A session without the mail scope refuses every lookup: that is the
+// session's, not the guest's.
+func TestLookupRecipientNoMailScopeIsNotUnreachable(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.f.FailNext(http.MethodGet, "/core/v4/keys", http.StatusForbidden, api.CodeInsufficientScope, 0)
+	_, err := mail.LookupRecipient(t.Context(), r.c, r.internal)
+	if err == nil || errors.Is(err, mail.ErrUnreachable) {
+		t.Fatalf("403/9101 on the keys: %v, want an error that is not ErrUnreachable", err)
+	}
+}
+
 // For each scheme the email that leaves is the REPLY: its ICS holds
 // METHOD:REPLY, it goes to the organizer alone, and the draft then reads
 // sent.

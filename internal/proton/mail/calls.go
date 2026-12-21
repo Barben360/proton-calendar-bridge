@@ -116,8 +116,9 @@ type Recipient struct {
 }
 
 // ErrUnreachable is what LookupRecipient wraps when Proton refuses the
-// address itself: a 4xx other than 401, 408 and 429 (the session, a timeout
-// or the rate limit say nothing about the address). A 5xx or a transport
+// address itself: a 4xx other than 401, 408, 429 and 403 with code 9101
+// (no mail scope): the session, a timeout, the rate limit or a missing scope
+// say nothing about the address. A 5xx or a transport
 // failure is never it.
 var ErrUnreachable = errors.New("Proton cannot send to this address") //nolint:staticcheck // ST1005: Proton is a proper noun
 
@@ -137,7 +138,8 @@ func LookupRecipient(ctx context.Context, c *api.Client, email string) (Recipien
 		var ae *api.Error
 		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
 			ae.Status != http.StatusUnauthorized && ae.Status != http.StatusRequestTimeout &&
-			ae.Status != http.StatusTooManyRequests {
+			ae.Status != http.StatusTooManyRequests &&
+			(ae.Status != http.StatusForbidden || ae.Code != api.CodeInsufficientScope) {
 			return Recipient{}, fmt.Errorf("looking up a recipient's keys: %w: %w", ErrUnreachable, err)
 		}
 		return Recipient{}, fmt.Errorf("looking up a recipient's keys: %w", err)
