@@ -382,13 +382,14 @@ func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (
 			return m, errors.New("the body is not base64")
 		}
 		var opened int
-		var keyErr error
 		for _, addr := range slices.Sorted(maps.Keys(p.Addresses)) {
-			sole := map[string]*gpa.MessageRecipient{addr: p.Addresses[addr]}
-			sk, err := f.packageKey(p.BodyKey, sole, func(r *gpa.MessageRecipient) string { return r.BodyKeyPacket })
+			rcp := p.Addresses[addr]
+			sk, err := f.partKey(addr, rcp, p.BodyKey, rcp.BodyKeyPacket)
 			if err != nil {
-				keyErr = fmt.Errorf("the body key: %w", err)
-				continue
+				return m, fmt.Errorf("the body key: %w", err)
+			}
+			if sk == nil {
+				return m, fmt.Errorf("no body key for %s", addr)
 			}
 			plain, err := sk.Decrypt(data)
 			if err != nil {
@@ -400,7 +401,7 @@ func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (
 				if o.Body, o.ICS, typ, err = mimeParts(plain.GetBinary()); err != nil {
 					return m, err
 				}
-			} else if o.Body, o.ICS, typ, err = f.textParts(plain.GetBinary(), p, sole, atts); err != nil {
+			} else if o.Body, o.ICS, typ, err = f.textParts(plain.GetBinary(), addr, p, atts); err != nil {
 				return m, err
 			}
 			m.Opened[strings.ToLower(addr)] = o
@@ -412,9 +413,6 @@ func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (
 				m.Body, m.ICS = o.Body, o.ICS
 			}
 		}
-		if opened == 0 {
-			return m, keyErr
-		}
 	}
 	return m, nil
 }
@@ -422,16 +420,18 @@ func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (
 // textParts is a text package's body and, when the package gives the
 // recipient a key to the calendar attachment, that attachment's text and
 // MIME type.
-func (f *Fake) textParts(plain []byte, p *gpa.MessagePackage, sole map[string]*gpa.MessageRecipient, atts []sentAttachment) (body, ics, typ string, err error) {
+func (f *Fake) textParts(plain []byte, addr string, p *gpa.MessagePackage, atts []sentAttachment) (body, ics, typ string, err error) {
 	body = string(plain)
 	for _, a := range atts {
 		if !strings.HasPrefix(strings.ToLower(a.mimeType), "text/calendar") {
 			continue
 		}
-		ak, kerr := f.packageKey(p.AttachmentKeys[a.ref], sole, func(r *gpa.MessageRecipient) string {
-			return r.AttachmentKeyPackets[a.ref]
-		})
+		rcp := p.Addresses[addr]
+		ak, kerr := f.partKey(addr, rcp, p.AttachmentKeys[a.ref], rcp.AttachmentKeyPackets[a.ref])
 		if kerr != nil {
+			return "", "", "", kerr
+		}
+		if ak == nil {
 			continue // the recipient gets no key to it: no ICS
 		}
 		text, derr := ak.Decrypt(a.data)
@@ -443,37 +443,58 @@ func (f *Fake) textParts(plain []byte, p *gpa.MessagePackage, sole map[string]*g
 	return body, ics, typ, nil
 }
 
-// packageKey is the session key of a package's part: clear, or the first
-// recipient's key packet the fake can open.
-func (f *Fake) packageKey(clear *gpa.SessionKey, rcps map[string]*gpa.MessageRecipient, packet func(*gpa.MessageRecipient) string) (*crypto.SessionKey, error) {
-	if clear != nil {
+// partKey is the session key addr opens a package's part with. A Clear
+// recipient has the package's clear key. An encrypted one (Internal, PGP/MIME)
+// never uses it: it opens its own key packet (empty: no key to the part,
+// nil, nil) with the keys that are its own (addressRings), and a packet
+// they do not open is an error.
+func (f *Fake) partKey(addr string, rcp *gpa.MessageRecipient, clear *gpa.SessionKey, packet string) (*crypto.SessionKey, error) {
+	if rcp.Type != gpa.InternalScheme && rcp.Type != gpa.PGPMIMEScheme {
+		if clear == nil {
+			return nil, nil
+		}
 		k, err := base64.StdEncoding.DecodeString(clear.Key)
 		if err != nil || clear.Algorithm == "" {
 			return nil, errors.New("a clear session key that does not decode")
 		}
 		return crypto.NewSessionKeyFromToken(k, clear.Algorithm), nil
 	}
-	rings, err := f.mailRings()
+	if packet == "" {
+		return nil, nil
+	}
+	kp, err := base64.StdEncoding.DecodeString(packet)
+	if err != nil || len(kp) == 0 {
+		return nil, fmt.Errorf("the key packet of %s does not decode", addr)
+	}
+	rings, err := f.addressRings(addr)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rcps {
-		kp, err := base64.StdEncoding.DecodeString(packet(r))
-		if err != nil || len(kp) == 0 {
-			continue
-		}
-		for _, kr := range rings {
-			if sk, err := kr.DecryptSessionKey(kp); err == nil {
-				return sk, nil
-			}
+	for _, kr := range rings {
+		if sk, err := kr.DecryptSessionKey(kp); err == nil {
+			return sk, nil
 		}
 	}
-	return nil, errors.New("no key packet the recipients' keys open")
+	return nil, fmt.Errorf("the key packet of %s does not open with its keys", addr)
 }
 
-// mailRings are the private keys the fake holds: every address's of its
-// users, and the SetRecipientKey keys that are private and unlocked.
-func (f *Fake) mailRings() ([]*crypto.KeyRing, error) {
+// addressRings are the private keys the fake holds for addr: the one
+// SetRecipientKey gave it (when private and unlocked), else, for an address
+// of its users, their address keys. No other address's key opens it.
+func (f *Fake) addressRings(addr string) ([]*crypto.KeyRing, error) {
+	f.mu.Lock()
+	k := f.mail.recipients[strings.ToLower(addr)]
+	f.mu.Unlock()
+	if k != nil {
+		if unlocked, err := k.IsUnlocked(); err != nil || !k.IsPrivate() || !unlocked {
+			return nil, nil
+		}
+		kr, err := crypto.NewKeyRing(k)
+		if err != nil {
+			return nil, err
+		}
+		return []*crypto.KeyRing{kr}, nil
+	}
 	s, err := signer()
 	if err != nil {
 		return nil, err
@@ -482,20 +503,7 @@ func (f *Fake) mailRings() ([]*crypto.KeyRing, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []*crypto.KeyRing{s, o}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, k := range f.mail.recipients {
-		if unlocked, err := k.IsUnlocked(); err != nil || !k.IsPrivate() || !unlocked {
-			continue
-		}
-		kr, err := crypto.NewKeyRing(k)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, kr)
-	}
-	return out, nil
+	return []*crypto.KeyRing{s, o}, nil
 }
 
 // mimeParts reads a multipart MIME entity: its text/plain part and its

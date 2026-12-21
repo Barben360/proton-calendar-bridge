@@ -756,3 +756,26 @@ func (r *rig) wantRefusedAfter(t *testing.T, res mail.Result, before int) {
 		t.Error("an email left")
 	}
 }
+
+// An internal guest sealed to another address's key must not open the email,
+// even when a clear guest shares its package (whose clear keys open
+// anything): the fake refuses the send 422, nothing leaves, the draft goes.
+func TestSendRefusesRecipientSealedToAnotherKey(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, r.internal)
+	wrong := r.to(t, r.internal)
+	wrong[0].Recipient.Key = r.to(t, pgpAddr)[0].Recipient.Key // the PGP guest's key
+	to := slices.Concat(wrong, r.to(t, clearAddr))
+	res := mail.Send(t.Context(), r.c, r.from, r.kr, to, m, "", &journal{}, clock)
+	var ae *api.Error
+	if res.Outcome != mail.OutcomeNotSent || !errors.As(res.Cause, &ae) || ae.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("Send = %+v, want not sent, refused 422", res)
+	}
+	if sent := r.f.SentMail(); len(sent) != 0 {
+		t.Fatalf("%d email(s) recorded, want none: %+v", len(sent), sent)
+	}
+	if res.DraftLeft {
+		t.Error("the draft was left")
+	}
+}
