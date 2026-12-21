@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -43,7 +44,10 @@ import (
 // display name as pcb wrote it, Schemes the package
 // type of each recipient (gpa.EncryptionScheme), Subject the draft's or the
 // direct message's; Body and ICS are the text and calendar part a recipient
-// decrypts (ICS is empty when the package gives no key to the attachment).
+// decrypts (ICS is empty when the package gives no key to the attachment):
+// those of the first recipient, as Opened[lowercased address] has each
+// recipient's own. ICSType is the attachment's MIME type, as the draft's
+// attachment or the MIME part names it.
 type SentMail struct {
 	DraftID  string
 	Direct   bool
@@ -54,7 +58,12 @@ type SentMail struct {
 	Subject  string
 	Body     string
 	ICS      string
+	ICSType  string
+	Opened   map[string]Opened
 }
+
+// Opened is what one recipient decrypts of an email.
+type Opened struct{ Body, ICS string }
 
 // mailState is the fake's mail, under Fake.mu.
 type mailState struct {
@@ -78,6 +87,11 @@ func (f *Fake) SentMail() []SentMail {
 			s[k] = v
 		}
 		m.Schemes = s
+		o := make(map[string]Opened, len(m.Opened))
+		for k, v := range m.Opened {
+			o[k] = v
+		}
+		m.Opened = o
 		out[i] = m
 	}
 	return out
@@ -256,6 +270,7 @@ func (f *Fake) serveSendDraft(w http.ResponseWriter, r *http.Request, id string)
 	for _, a := range got.Message.ToList {
 		m.To = append(m.To, a.Address)
 	}
+	m.firstRecipient()
 	sw := &statusWriter{ResponseWriter: w}
 	f.proxy.ServeHTTP(sw, r)
 	if sw.status == http.StatusOK {
@@ -316,6 +331,7 @@ func (f *Fake) serveSendDirect(w http.ResponseWriter, r *http.Request) {
 	for _, a := range req.Message.ToList {
 		m.To = append(m.To, a.Address)
 	}
+	m.firstRecipient()
 	f.mu.Lock()
 	f.mail.sent = append(f.mail.sent, m)
 	f.mu.Unlock()
@@ -330,14 +346,27 @@ type sentAttachment struct {
 	data          []byte
 }
 
+// firstRecipient makes Body and ICS those the first recipient of To opens
+// (the first package's, when it is not among those the fake could open).
+func (m *SentMail) firstRecipient() {
+	if len(m.To) == 0 {
+		return
+	}
+	if o, ok := m.Opened[strings.ToLower(m.To[0])]; ok {
+		m.Body, m.ICS = o.Body, o.ICS
+	}
+}
+
 // openPackages opens the packages as their recipients would: the body
 // session key from BodyKey (clear) or a recipient's BodyKeyPacket, opened
 // with the keys the fake holds (its users' addresses and the private keys
-// of SetRecipientKey). The first package gives Body and ICS: a MIME package
-// its text and calendar parts, a text package its body and the calendar
-// attachment the package gives a key to.
+// of SetRecipientKey). Each recipient the fake can open for gets its entry
+// in Opened (a MIME package gives its text and calendar parts, a text
+// package its body and the calendar attachment the package gives a key
+// to); a package none of whose recipients opens is an error. Body and ICS
+// are the first package's first recipient's until firstRecipient chooses.
 func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (SentMail, error) {
-	m := SentMail{Schemes: map[string]int{}}
+	m := SentMail{Schemes: map[string]int{}, Opened: map[string]Opened{}}
 	for i, p := range pkgs {
 		if p == nil || len(p.Addresses) == 0 {
 			return m, errors.New("a package without recipients")
@@ -348,46 +377,70 @@ func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (
 			}
 			m.Schemes[addr] = int(rcp.Type)
 		}
-		if i > 0 {
-			continue
-		}
-		sk, err := f.packageKey(p.BodyKey, p.Addresses, func(r *gpa.MessageRecipient) string { return r.BodyKeyPacket })
-		if err != nil {
-			return m, fmt.Errorf("the body key: %w", err)
-		}
 		data, err := base64.StdEncoding.DecodeString(p.Body)
 		if err != nil {
 			return m, errors.New("the body is not base64")
 		}
-		plain, err := sk.Decrypt(data)
-		if err != nil {
-			return m, errors.New("the body does not decrypt with its key")
-		}
-		if strings.HasPrefix(string(p.MIMEType), "multipart/") {
-			if m.Body, m.ICS, err = mimeParts(plain.GetBinary()); err != nil {
-				return m, err
-			}
-			continue
-		}
-		m.Body = string(plain.GetBinary())
-		for _, a := range atts {
-			if !strings.HasPrefix(strings.ToLower(a.mimeType), "text/calendar") {
+		var opened int
+		var keyErr error
+		for _, addr := range slices.Sorted(maps.Keys(p.Addresses)) {
+			sole := map[string]*gpa.MessageRecipient{addr: p.Addresses[addr]}
+			sk, err := f.packageKey(p.BodyKey, sole, func(r *gpa.MessageRecipient) string { return r.BodyKeyPacket })
+			if err != nil {
+				keyErr = fmt.Errorf("the body key: %w", err)
 				continue
 			}
-			ak, err := f.packageKey(p.AttachmentKeys[a.ref], p.Addresses, func(r *gpa.MessageRecipient) string {
-				return r.AttachmentKeyPackets[a.ref]
-			})
+			plain, err := sk.Decrypt(data)
 			if err != nil {
-				continue // the recipient gets no key to it: no ICS
+				return m, errors.New("the body does not decrypt with its key")
 			}
-			text, err := ak.Decrypt(a.data)
-			if err != nil {
-				return m, errors.New("an attachment does not decrypt with its key")
+			var o Opened
+			var typ string
+			if strings.HasPrefix(string(p.MIMEType), "multipart/") {
+				if o.Body, o.ICS, typ, err = mimeParts(plain.GetBinary()); err != nil {
+					return m, err
+				}
+			} else if o.Body, o.ICS, typ, err = f.textParts(plain.GetBinary(), p, sole, atts); err != nil {
+				return m, err
 			}
-			m.ICS = string(text.GetBinary())
+			m.Opened[strings.ToLower(addr)] = o
+			if typ != "" && m.ICSType == "" {
+				m.ICSType = typ
+			}
+			opened++
+			if i == 0 && opened == 1 {
+				m.Body, m.ICS = o.Body, o.ICS
+			}
+		}
+		if opened == 0 {
+			return m, keyErr
 		}
 	}
 	return m, nil
+}
+
+// textParts is a text package's body and, when the package gives the
+// recipient a key to the calendar attachment, that attachment's text and
+// MIME type.
+func (f *Fake) textParts(plain []byte, p *gpa.MessagePackage, sole map[string]*gpa.MessageRecipient, atts []sentAttachment) (body, ics, typ string, err error) {
+	body = string(plain)
+	for _, a := range atts {
+		if !strings.HasPrefix(strings.ToLower(a.mimeType), "text/calendar") {
+			continue
+		}
+		ak, kerr := f.packageKey(p.AttachmentKeys[a.ref], sole, func(r *gpa.MessageRecipient) string {
+			return r.AttachmentKeyPackets[a.ref]
+		})
+		if kerr != nil {
+			continue // the recipient gets no key to it: no ICS
+		}
+		text, derr := ak.Decrypt(a.data)
+		if derr != nil {
+			return "", "", "", errors.New("an attachment does not decrypt with its key")
+		}
+		ics, typ = string(text.GetBinary()), a.mimeType
+	}
+	return body, ics, typ, nil
 }
 
 // packageKey is the session key of a package's part: clear, or the first
@@ -447,31 +500,31 @@ func (f *Fake) mailRings() ([]*crypto.KeyRing, error) {
 
 // mimeParts reads a multipart MIME entity: its text/plain part and its
 // text/calendar part, transfer encoding undone.
-func mimeParts(entity []byte) (body, ics string, err error) {
+func mimeParts(entity []byte) (body, ics, icsType string, err error) {
 	msg, err := netmail.ReadMessage(bytes.NewReader(entity))
 	if err != nil {
-		return "", "", errors.New("the MIME body does not parse")
+		return "", "", "", errors.New("the MIME body does not parse")
 	}
 	mt, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	if err != nil || !strings.HasPrefix(mt, "multipart/") {
-		return "", "", errors.New("the MIME body is not multipart")
+		return "", "", "", errors.New("the MIME body is not multipart")
 	}
 	mr := multipart.NewReader(msg.Body, params["boundary"])
 	for {
 		p, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
-			return body, ics, nil
+			return body, ics, icsType, nil
 		}
 		if err != nil {
-			return "", "", errors.New("a MIME part does not parse")
+			return "", "", "", errors.New("a MIME part does not parse")
 		}
 		data, err := io.ReadAll(p) // quoted-printable is undone by the reader
 		if err != nil {
-			return "", "", errors.New("a MIME part does not read")
+			return "", "", "", errors.New("a MIME part does not read")
 		}
 		if strings.EqualFold(p.Header.Get("Content-Transfer-Encoding"), "base64") {
 			if data, err = base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(data)), "")); err != nil {
-				return "", "", errors.New("a base64 MIME part does not decode")
+				return "", "", "", errors.New("a base64 MIME part does not decode")
 			}
 		}
 		pt, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
@@ -480,6 +533,7 @@ func mimeParts(entity []byte) (body, ics string, err error) {
 			body = string(data)
 		case "text/calendar":
 			ics = string(data)
+			icsType, _, _ = strings.Cut(p.Header.Get("Content-Type"), "; name=")
 		}
 	}
 }

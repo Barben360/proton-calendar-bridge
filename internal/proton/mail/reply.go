@@ -62,10 +62,12 @@ type Reply struct {
 	Now             time.Time
 }
 
-// Message is the email's subject, text body and calendar part (a
-// METHOD:REPLY VCALENDAR, CRLF line ends).
+// Message is the email's subject, text body and calendar part (a VCALENDAR
+// with CRLF line ends). Method is its iTIP method, "REPLY", "REQUEST" or
+// "CANCEL": the attachment's MIME type says it.
 type Message struct {
 	Subject, Body string
+	Method        string
 	ICS           []byte
 }
 
@@ -136,7 +138,7 @@ func BuildReply(r Reply) (Message, error) {
 	if r.Comment != "" {
 		body += "\n\n" + r.Comment
 	}
-	return Message{Subject: subject + summary, Body: body, ICS: ics}, nil
+	return Message{Subject: subject + summary, Body: body, Method: "REPLY", ICS: ics}, nil
 }
 
 // startText is an event's start as people read it: "Mon 9 Dec 2026 09:00

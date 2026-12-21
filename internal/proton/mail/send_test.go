@@ -3,11 +3,15 @@ package mail_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	gpa "github.com/ProtonMail/go-proton-api"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
@@ -86,7 +90,7 @@ func clock() time.Time { return now }
 func (r *rig) send(t *testing.T, ctx context.Context, to string, m mail.Message, draftID string, j mail.Journal) mail.Result {
 	t.Helper()
 	rcp := r.lookup(t, to)
-	return mail.Send(ctx, r.c, r.from, r.kr, to, rcp, m, draftID, j, clock)
+	return mail.Send(ctx, r.c, r.from, r.kr, one(to, rcp), m, draftID, j, clock)
 }
 
 // state is the draft's state, read with a fresh request.
@@ -197,7 +201,7 @@ func TestSend4xxNotSentDeletesDraft(t *testing.T) {
 			}
 			rcp := r.lookup(t, clearAddr)
 			d0, u0 := deletes(), len(r.tap.sent(http.MethodPost, "/mail/v4/attachments"))
-			res := mail.Send(ctx, r.c, r.from, r.kr, clearAddr, rcp, m, "", jj, clock)
+			res := mail.Send(ctx, r.c, r.from, r.kr, one(clearAddr, rcp), m, "", jj, clock)
 			if res.Outcome != mail.OutcomeNotSent || res.DraftID == "" || res.DraftID != id || res.Cause == nil || res.DraftLeft {
 				t.Fatalf("Send = %+v, want not sent, the draft deleted", res)
 			}
@@ -295,7 +299,7 @@ func TestSendAtTakenBeforeTheSend(t *testing.T) {
 		}
 		return now
 	}
-	res := mail.Send(t.Context(), r.c, r.from, r.kr, clearAddr, r.lookup(t, clearAddr), m, "", j, clk)
+	res := mail.Send(t.Context(), r.c, r.from, r.kr, r.to(t, clearAddr), m, "", j, clk)
 	if res.Outcome != mail.OutcomeNotSent || res.DraftLeft {
 		t.Fatalf("Send = %+v, want not sent (the grace counted from before the send)", res)
 	}
@@ -438,7 +442,7 @@ func TestJournalOrder(t *testing.T) {
 	rcp := r.lookup(t, clearAddr)
 	log := &orderLog{}
 	r.tap.logTo(log.add)
-	res := mail.Send(t.Context(), r.c, r.from, r.kr, clearAddr, rcp, m, "", &journal{log: log}, clock)
+	res := mail.Send(t.Context(), r.c, r.from, r.kr, one(clearAddr, rcp), m, "", &journal{log: log}, clock)
 	if res.Outcome != mail.OutcomeSent {
 		t.Fatalf("Send = %+v, want sent", res)
 	}
@@ -499,7 +503,7 @@ func TestSendExistingDraftAlreadySent(t *testing.T) {
 	r := newRig(t)
 	m := r.reply(t, clearAddr)
 	d := r.draft(t, clearAddr, m)
-	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, clearAddr, r.lookup(t, clearAddr), m); err != nil {
+	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, r.to(t, clearAddr), m); err != nil {
 		t.Fatal(err)
 	}
 	j := &journal{}
@@ -547,14 +551,14 @@ func TestSendExistingSentMessageWithAnUnopenableKey(t *testing.T) {
 	if err := mail.AttachICS(t.Context(), r.c, r.kr, &d, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, clearAddr, r.lookup(t, clearAddr), m); err != nil {
+	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, r.to(t, clearAddr), m); err != nil {
 		t.Fatal(err)
 	}
 	if _, st, err := mail.LoadDraft(t.Context(), r.c, nil, d.ID); err != nil || st != mail.StateSent {
 		t.Errorf("LoadDraft of a sent message without a keyring: %v, %v; want sent", st, err)
 	}
 	j := &journal{}
-	res := mail.Send(t.Context(), r.c, r.from, nil, clearAddr, r.lookup(t, clearAddr), m, d.ID, j, clock)
+	res := mail.Send(t.Context(), r.c, r.from, nil, r.to(t, clearAddr), m, d.ID, j, clock)
 	if res.Outcome != mail.OutcomeSent || res.DraftID != d.ID {
 		t.Fatalf("Send = %+v, want sent", res)
 	}
@@ -593,7 +597,7 @@ func TestSendExistingDraftAttachesICS(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	m := r.reply(t, clearAddr)
-	bare, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, clearAddr, m)
+	bare, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, plain(clearAddr), m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,5 +622,137 @@ func TestSendExistingDraftAttachesICS(t *testing.T) {
 		if sent := r.f.SentMail(); len(sent) != i+1 || sent[i].DraftID != tc.id || sent[i].ICS != string(m.ICS) {
 			t.Errorf("draft %d: sent = %+v, want the reply with its ICS", i, sent)
 		}
+	}
+}
+
+// One email to an internal, a clear and a PGP/MIME guest: one SentMail, To
+// holds the three, and each opens the same body and ICS.
+func TestSendToSeveralRecipientsOfEachScheme(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, r.internal)
+	to := slices.Concat(r.to(t, r.internal), r.to(t, clearAddr), r.to(t, pgpAddr))
+	res := mail.Send(t.Context(), r.c, r.from, r.kr, to, m, "", &journal{}, clock)
+	if res.Outcome != mail.OutcomeSent {
+		t.Fatalf("Send = %+v, want sent", res)
+	}
+	sent := r.f.SentMail()
+	if len(sent) != 1 {
+		t.Fatalf("%d emails, want 1", len(sent))
+	}
+	want := []string{r.internal, clearAddr, pgpAddr}
+	if !slices.Equal(sent[0].To, want) {
+		t.Errorf("To = %v, want %v", sent[0].To, want)
+	}
+	for _, a := range want {
+		o, ok := sent[0].Opened[strings.ToLower(a)]
+		if !ok || o.Body != m.Body || o.ICS != string(m.ICS) {
+			t.Errorf("%s opens %+v (found %v), want the body and the ICS", a, o, ok)
+		}
+	}
+	schemes := map[string]int{r.internal: int(gpa.InternalScheme), clearAddr: int(gpa.ClearScheme), pgpAddr: int(gpa.PGPMIMEScheme)}
+	for a, s := range schemes {
+		if sent[0].Schemes[a] != s {
+			t.Errorf("scheme of %s = %d, want %d", a, sent[0].Schemes[a], s)
+		}
+	}
+}
+
+func TestSendToHundredRecipients(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	var to []mail.Addressee
+	for i := range 100 {
+		to = append(to, mail.Addressee{Email: fmt.Sprintf("g%03d@example.org", i), Recipient: mail.Recipient{Scheme: gpa.ClearScheme}})
+	}
+	j := &journal{}
+	res := mail.Send(t.Context(), r.c, r.from, r.kr, to, m, "", j, clock)
+	if res.Outcome != mail.OutcomeSent {
+		t.Fatalf("Send = %+v, want sent", res)
+	}
+	sent := r.f.SentMail()
+	if len(sent) != 1 || len(sent[0].To) != 100 {
+		t.Fatalf("%d emails to %d recipients, want 1 to 100", len(sent), len(sent[0].To))
+	}
+	for _, a := range to {
+		if o := sent[0].Opened[a.Email]; o.ICS != string(m.ICS) {
+			t.Fatalf("%s opens ICS %q, want the ICS", a.Email, o.ICS)
+		}
+	}
+	if drafted, sending := j.recorded(); len(drafted) != 1 || sending != 1 {
+		t.Errorf("journal = drafted %v, sending %d; want one of each", drafted, sending)
+	}
+}
+
+// A refusal before any call: not sent, no draft, no email.
+func (r *rig) wantRefused(t *testing.T, res mail.Result) {
+	t.Helper()
+	if res.Outcome != mail.OutcomeNotSent || !errors.Is(res.Cause, api.ErrNotSent) {
+		t.Fatalf("Send = %+v, want not sent wrapping ErrNotSent", res)
+	}
+	if n := len(r.tap.sent(http.MethodPost, "/mail/v4/messages")); n != 0 {
+		t.Errorf("%d draft(s) created, want none", n)
+	}
+	if len(r.f.SentMail()) != 0 {
+		t.Error("an email left")
+	}
+}
+
+func TestSendRefusesDuplicateRecipients(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	clearRcp := mail.Recipient{Scheme: gpa.ClearScheme}
+	for _, to := range [][]mail.Addressee{
+		{{Email: "bob@example.org", Recipient: clearRcp}, {Email: "Bob@Example.org", Recipient: clearRcp}},
+		{{Email: "bob@example.org", Recipient: clearRcp}, {Email: "mailto:bob@example.org", Recipient: clearRcp}},
+	} {
+		r.wantRefused(t, mail.Send(t.Context(), r.c, r.from, r.kr, to, m, "", &journal{}, clock))
+	}
+}
+
+func TestSendRefusesNoRecipient(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	m := r.reply(t, clearAddr)
+	r.wantRefused(t, mail.Send(t.Context(), r.c, r.from, r.kr, nil, m, "", &journal{}, clock))
+}
+
+func TestAttachmentTypeFollowsMethod(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for i, method := range []string{"REPLY", "REQUEST", "CANCEL"} {
+		for _, to := range []string{clearAddr, pgpAddr} {
+			m := r.reply(t, to)
+			m.Method = method
+			if res := r.send(t, t.Context(), to, m, "", &journal{}); res.Outcome != mail.OutcomeSent {
+				t.Fatalf("%s to %s: %+v", method, to, res)
+			}
+		}
+		sent := r.f.SentMail()
+		want := "text/calendar; method=" + method + "; charset=utf-8"
+		for _, got := range sent[2*i : 2*i+2] {
+			if got.ICSType != want {
+				t.Errorf("%s: attachment type %q, want %q", method, got.ICSType, want)
+			}
+		}
+	}
+	before := len(r.f.SentMail())
+	for _, method := range []string{"", "PUBLISH"} {
+		m := r.reply(t, clearAddr)
+		m.Method = method
+		r.wantRefusedAfter(t, r.send(t, t.Context(), clearAddr, m, "", &journal{}), before)
+	}
+}
+
+// wantRefusedAfter is wantRefused when emails already left: none more.
+func (r *rig) wantRefusedAfter(t *testing.T, res mail.Result, before int) {
+	t.Helper()
+	if res.Outcome != mail.OutcomeNotSent || !errors.Is(res.Cause, api.ErrNotSent) || res.DraftID != "" {
+		t.Fatalf("Send = %+v, want not sent wrapping ErrNotSent, no draft", res)
+	}
+	if len(r.f.SentMail()) != before {
+		t.Error("an email left")
 	}
 }

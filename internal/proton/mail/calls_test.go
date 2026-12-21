@@ -183,7 +183,7 @@ func (r *rig) reply(t *testing.T, to string) mail.Message {
 // draft creates the reply's draft to to and attaches its ICS.
 func (r *rig) draft(t *testing.T, to string, m mail.Message) mail.Draft {
 	t.Helper()
-	d, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, to, m)
+	d, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, plain(to), m)
 	if err != nil {
 		t.Fatalf("CreateDraft: %v", err)
 	}
@@ -201,6 +201,20 @@ func (r *rig) lookup(t *testing.T, to string) mail.Recipient {
 	}
 	return rcp
 }
+
+// to is the addressee of email, its keys looked up.
+func (r *rig) to(t *testing.T, email string) []mail.Addressee {
+	t.Helper()
+	return one(email, r.lookup(t, email))
+}
+
+// one is a list of the one addressee email sealed for rcp.
+func one(email string, rcp mail.Recipient) []mail.Addressee {
+	return []mail.Addressee{{Email: email, Recipient: rcp}}
+}
+
+// plain is a list of the one addressee email, for a call that does not seal.
+func plain(email string) []mail.Addressee { return []mail.Addressee{{Email: email}} }
 
 // draftMessage is the draft as Proton serves it.
 func (r *rig) draftMessage(t *testing.T, id string) gpa.Message {
@@ -280,7 +294,7 @@ func TestDraftThenSendDeliversReply(t *testing.T) {
 			if st, err := mail.DraftState(t.Context(), r.c, d.ID); err != nil || st != mail.StateDraft {
 				t.Fatalf("before the send: %v, %v; want draft", st, err)
 			}
-			if err := mail.SendDraft(t.Context(), r.c, d, r.kr, tc.to, r.lookup(t, tc.to), m); err != nil {
+			if err := mail.SendDraft(t.Context(), r.c, d, r.kr, r.to(t, tc.to), m); err != nil {
 				t.Fatalf("SendDraft: %v", err)
 			}
 			sent := r.f.SentMail()
@@ -315,7 +329,7 @@ func TestCreateDraftPlainNoParent(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	m := r.reply(t, clearAddr)
-	d, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, clearAddr, m)
+	d, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, plain(clearAddr), m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +391,7 @@ func TestLoadDraftKeepsAttachmentKey(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	m := r.reply(t, clearAddr)
-	d, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, clearAddr, m)
+	d, err := mail.CreateDraft(t.Context(), r.c, r.from, r.kr, plain(clearAddr), m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +400,7 @@ func TestLoadDraftKeepsAttachmentKey(t *testing.T) {
 		t.Fatalf("before AttachICS: %+v %v %v; want the draft, no attachment key", early, st, err)
 	}
 	n := r.tap.count()
-	err = mail.SendDraft(t.Context(), r.c, early, r.kr, clearAddr, r.lookup(t, clearAddr), m)
+	err = mail.SendDraft(t.Context(), r.c, early, r.kr, r.to(t, clearAddr), m)
 	if !errors.Is(err, api.ErrNotSent) || len(r.f.SentMail()) != 0 || r.tap.count() != n+1 { // +1: the key lookup
 		t.Fatalf("send without the ICS: %v, %d email(s), %d request(s); want ErrNotSent and nothing sent", err, len(r.f.SentMail()), r.tap.count()-n)
 	}
@@ -400,7 +414,7 @@ func TestLoadDraftKeepsAttachmentKey(t *testing.T) {
 	if !bytes.Equal(mail.AttKey(loaded).Key, mail.AttKey(d).Key) {
 		t.Error("the loaded attachment key is not the one attached")
 	}
-	if err := mail.SendDraft(t.Context(), r.c, loaded, r.kr, clearAddr, r.lookup(t, clearAddr), m); err != nil {
+	if err := mail.SendDraft(t.Context(), r.c, loaded, r.kr, r.to(t, clearAddr), m); err != nil {
 		t.Fatal(err)
 	}
 	sent := r.f.SentMail()
@@ -517,12 +531,12 @@ func TestSendDraftErrors(t *testing.T) {
 	d := r.draft(t, clearAddr, m)
 	path := "/mail/v4/messages/" + d.ID
 	r.f.FailNext(http.MethodPost, path, 502, 0, 0)
-	err := mail.SendDraft(t.Context(), r.c, d, r.kr, clearAddr, rcp, m)
+	err := mail.SendDraft(t.Context(), r.c, d, r.kr, one(clearAddr, rcp), m)
 	if !errors.Is(err, mail.ErrAmbiguous) || errors.Is(err, api.ErrNotSent) {
 		t.Errorf("502: %v, want ErrAmbiguous", err)
 	}
 	r.f.FailNext(http.MethodPost, path, 422, 2001, 0)
-	err = mail.SendDraft(t.Context(), r.c, d, r.kr, clearAddr, rcp, m)
+	err = mail.SendDraft(t.Context(), r.c, d, r.kr, one(clearAddr, rcp), m)
 	var ae *api.Error
 	if !errors.As(err, &ae) || ae.Status != 422 || errors.Is(err, mail.ErrAmbiguous) {
 		t.Errorf("422: %v, want the refusal, not ambiguous", err)
@@ -530,10 +544,10 @@ func TestSendDraftErrors(t *testing.T) {
 	if n := len(r.tap.sent(http.MethodPost, path)); n != 2 || len(r.f.SentMail()) != 0 {
 		t.Fatalf("%d send request(s), %d email(s); want 2 and none", n, len(r.f.SentMail()))
 	}
-	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, clearAddr, rcp, m); err != nil {
+	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, one(clearAddr, rcp), m); err != nil {
 		t.Fatal(err)
 	}
-	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, clearAddr, rcp, m); err == nil || len(r.f.SentMail()) != 1 {
+	if err := mail.SendDraft(t.Context(), r.c, d, r.kr, one(clearAddr, rcp), m); err == nil || len(r.f.SentMail()) != 1 {
 		t.Errorf("a second send of a sent draft: %v, %d email(s); want a refusal and one email", err, len(r.f.SentMail()))
 	}
 }

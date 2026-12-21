@@ -34,10 +34,56 @@ import (
 // rfc822.MIMEType takes them).
 const (
 	icsName        = "invite.ics"
-	icsType        = "text/calendar; method=REPLY; charset=utf-8"
 	textPlain      = "text/plain"
 	multipartMixed = "multipart/mixed"
 )
+
+// icsType is the attachment's MIME type for the iTIP method of m: REPLY,
+// REQUEST or CANCEL; any other (an empty one included) is an error.
+func icsType(method string) (string, error) {
+	switch method {
+	case "REPLY", "REQUEST", "CANCEL":
+		return "text/calendar; method=" + method + "; charset=utf-8", nil
+	}
+	return "", fmt.Errorf("unsupported iTIP method %q", method)
+}
+
+// Addressee is one recipient of the email: its address, display name (may
+// be empty) and how it is sealed.
+type Addressee struct {
+	Email, Name string
+	Recipient   Recipient
+}
+
+// address is the bare address: no mailto: prefix, no surrounding space.
+func (a Addressee) address() string {
+	e := strings.TrimSpace(a.Email)
+	if len(e) >= 7 && strings.EqualFold(e[:7], "mailto:") {
+		e = e[7:]
+	}
+	return e
+}
+
+// checkAddressees refuses an empty list, an empty or malformed address and
+// a duplicate (compared lowercased, mailto: stripped).
+func checkAddressees(to []Addressee) error {
+	if len(to) == 0 {
+		return errors.New("no recipient")
+	}
+	seen := make(map[string]bool, len(to))
+	for _, a := range to {
+		e := a.address()
+		if e == "" || strings.ContainsAny(e+a.Name, "\r\n") {
+			return errors.New("an empty or malformed address")
+		}
+		k := strings.ToLower(e)
+		if seen[k] {
+			return fmt.Errorf("the recipient %s is listed twice", e)
+		}
+		seen[k] = true
+	}
+	return nil
+}
 
 // ErrAmbiguous means a call may have reached Proton without a usable
 // answer (a 5xx, an unexpected 2xx, a transport failure once the request
@@ -156,15 +202,21 @@ type draftBody struct {
 	Message gpa.DraftTemplate
 }
 
-// CreateDraft creates the REPLY's draft from the address from to the
-// organiser to: one POST /mail/v4/messages, its text/plain body encrypted
+// CreateDraft creates the email's draft from the address from to the
+// addressees to (each in ToList, by its Name): one POST /mail/v4/messages, its text/plain body encrypted
 // to and signed by from's key (kr: its unlocked keyring, first key used as
 // go-proton-api does). No attachment yet (AttachICS). Errors: wrapping
 // api.ErrNotSent when nothing left, an *api.Error for a refusal, wrapping
 // ErrAmbiguous when a draft may have been created.
-func CreateDraft(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to string, m Message) (Draft, error) {
-	if from.Email == "" || to == "" || strings.ContainsAny(from.Email+to, "\r\n") {
+func CreateDraft(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to []Addressee, m Message) (Draft, error) {
+	if from.Email == "" || strings.ContainsAny(from.Email, "\r\n") {
 		return Draft{}, notSent("creating the reply's draft", errors.New("an empty or malformed address"))
+	}
+	if err := checkAddressees(to); err != nil {
+		return Draft{}, notSent("creating the reply's draft", err)
+	}
+	if _, err := icsType(m.Method); err != nil {
+		return Draft{}, notSent("creating the reply's draft", err)
 	}
 	key, err := firstKey(kr)
 	if err != nil {
@@ -181,7 +233,7 @@ func CreateDraft(ctx context.Context, c *api.Client, from gpa.Address, kr *crypt
 	body := draftBody{Message: gpa.DraftTemplate{
 		Subject: m.Subject,
 		Sender:  &netmail.Address{Name: from.DisplayName, Address: from.Email},
-		ToList:  []*netmail.Address{{Address: to}},
+		ToList:  toList(to),
 		CCList:  []*netmail.Address{}, BCCList: []*netmail.Address{},
 		Body: arm, MIMEType: textPlain,
 	}}
@@ -195,14 +247,27 @@ func CreateDraft(ctx context.Context, c *api.Client, from gpa.Address, kr *crypt
 	return Draft{ID: out.Message.ID}, nil
 }
 
+// toList is the addressees as a draft's ToList.
+func toList(to []Addressee) []*netmail.Address {
+	out := make([]*netmail.Address, len(to))
+	for i, a := range to {
+		out[i] = &netmail.Address{Name: a.Name, Address: a.address()}
+	}
+	return out
+}
+
 // AttachICS attaches m.ICS to the draft d as invite.ics, text/calendar;
-// method=REPLY; charset=utf-8: one multipart POST /mail/v4/attachments,
+// method=m.Method; charset=utf-8: one multipart POST /mail/v4/attachments,
 // signed and encrypted with kr's first key as go-proton-api's
 // UploadAttachment does. It sets d's attachment key. Errors are
 // CreateDraft's.
 func AttachICS(ctx context.Context, c *api.Client, kr *crypto.KeyRing, d *Draft, m Message) error {
 	if d == nil || d.ID == "" || len(m.ICS) == 0 {
 		return notSent("attaching the reply's ICS", errors.New("no draft or no ICS"))
+	}
+	typ, err := icsType(m.Method)
+	if err != nil {
+		return notSent("attaching the reply's ICS", err)
 	}
 	key, err := firstKey(kr)
 	if err != nil {
@@ -214,7 +279,7 @@ func AttachICS(ctx context.Context, c *api.Client, kr *crypto.KeyRing, d *Draft,
 	}
 	var out struct{ Attachment struct{ ID string } }
 	err = c.PostMultipartOnce(ctx, "/mail/v4/attachments", map[string]string{
-		"MessageID": d.ID, "Filename": icsName, "MIMEType": icsType,
+		"MessageID": d.ID, "Filename": icsName, "MIMEType": typ,
 		"Disposition": string(gpa.AttachmentDisposition), "ContentID": "",
 	}, []api.FilePart{
 		{Field: "KeyPackets", Name: "blob", Data: a.keyPacket},
@@ -343,24 +408,25 @@ func LoadDraft(ctx context.Context, c *api.Client, kr *crypto.KeyRing, draftID s
 	return d, StateDraft, nil
 }
 
-// SendDraft sends the draft d to the organiser to, sealed for r: a text
-// package (body, and the ICS's key) for Internal and Clear, a PGP/MIME
-// package (body and ICS as one MIME entity) for PGP/MIME. One POST
+// SendDraft sends the draft d to the addressees to, each sealed as its
+// Recipient says: one text package (body, and the ICS's key) for the
+// Internal and Clear ones, one PGP/MIME package (body and ICS as one MIME
+// entity) for the PGP/MIME ones. One POST
 // /mail/v4/messages/{id}, never retried. Errors: wrapping api.ErrNotSent
 // when nothing left (the ICS not attached for a text package included), an
 // *api.Error for a refusal, wrapping ErrAmbiguous when it may have been sent.
-func SendDraft(ctx context.Context, c *api.Client, d Draft, kr *crypto.KeyRing, to string, r Recipient, m Message) error {
+func SendDraft(ctx context.Context, c *api.Client, d Draft, kr *crypto.KeyRing, to []Addressee, m Message) error {
 	if d.ID == "" {
 		return notSent("sending the reply", errors.New("no draft"))
 	}
 	var atts map[string]*crypto.SessionKey
-	if r.Scheme != gpa.PGPMIMEScheme {
+	if slices.ContainsFunc(to, func(a Addressee) bool { return a.Recipient.Scheme != gpa.PGPMIMEScheme }) {
 		if d.attKey == nil || d.attID == "" {
 			return notSent("sending the reply", errors.New("the ICS is not attached"))
 		}
 		atts = map[string]*crypto.SessionKey{d.attID: d.attKey}
 	}
-	req, err := packages(kr, to, r, m, atts)
+	req, err := packages(kr, to, m, atts)
 	if err != nil {
 		return notSent("sending the reply", err)
 	}
@@ -403,6 +469,10 @@ func SendDirect(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto
 	if from.Email == "" || to == "" || len(m.ICS) == 0 || strings.ContainsAny(from.Email+to, "\r\n") {
 		return notSent("sending the reply", errors.New("an empty or malformed address, or no ICS"))
 	}
+	typ, err := icsType(m.Method)
+	if err != nil {
+		return notSent("sending the reply", err)
+	}
 	key, err := firstKey(kr)
 	if err != nil {
 		return notSent("sending the reply", err)
@@ -423,7 +493,7 @@ func SendDirect(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto
 	if r.Scheme != gpa.PGPMIMEScheme {
 		atts = map[string]*crypto.SessionKey{"0": a.key}
 	}
-	req, err := packages(kr, to, r, m, atts)
+	req, err := packages(kr, []Addressee{{Email: to, Recipient: r}}, m, atts)
 	if err != nil {
 		return notSent("sending the reply", err)
 	}
@@ -438,7 +508,7 @@ func SendDirect(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto
 				Body: arm, MIMEType: textPlain,
 			},
 			Attachments: []directAttachment{{
-				Filename: icsName, MIMEType: icsType,
+				Filename: icsName, MIMEType: typ,
 				Contents: b64(a.dataPacket), KeyPackets: b64(a.keyPacket), Signature: b64(a.signature),
 			}},
 		},
@@ -451,56 +521,75 @@ func SendDirect(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto
 	return nil
 }
 
-// packages builds the one package that sends m to to: go-proton-api's
-// AddTextPackage (Internal: encrypted to r.Key with a detached signature;
-// Clear: the session keys in clear, unsigned) or AddMIMEPackage (PGP/MIME:
-// body and ICS as one multipart/mixed entity, encrypted to r.Key, signed).
-// atts are the attachments' session keys by the name the packages give
-// them.
-func packages(kr *crypto.KeyRing, to string, r Recipient, m Message, atts map[string]*crypto.SessionKey) (*gpa.SendDraftReq, error) {
+// packages builds the packages that send m to to: one text package with
+// go-proton-api's AddTextPackage for the Internal addressees (encrypted to
+// their key with a detached signature) and the Clear ones (the session keys
+// in clear, unsigned), each with its own SendPreferences, then one
+// AddMIMEPackage for the PGP/MIME ones (body and ICS as one multipart/mixed
+// entity, encrypted to their key, signed). atts are the attachments'
+// session keys by the name the packages give them.
+func packages(kr *crypto.KeyRing, to []Addressee, m Message, atts map[string]*crypto.SessionKey) (*gpa.SendDraftReq, error) {
+	if err := checkAddressees(to); err != nil {
+		return nil, err
+	}
+	typ, err := icsType(m.Method)
+	if err != nil {
+		return nil, err
+	}
 	key, err := firstKey(kr)
 	if err != nil {
 		return nil, err
 	}
+	text, mimes := map[string]gpa.SendPreferences{}, map[string]gpa.SendPreferences{}
+	for _, a := range to {
+		r, e := a.Recipient, a.address()
+		switch r.Scheme {
+		case gpa.InternalScheme:
+			if r.Key == nil {
+				return nil, errors.New("no key for the Proton recipient")
+			}
+			text[e] = gpa.SendPreferences{
+				Encrypt: true, PubKey: r.Key, SignatureType: gpa.DetachedSignature,
+				EncryptionScheme: gpa.InternalScheme, MIMEType: textPlain,
+			}
+		case gpa.ClearScheme:
+			text[e] = gpa.SendPreferences{
+				SignatureType: gpa.NoSignature, EncryptionScheme: gpa.ClearScheme, MIMEType: textPlain,
+			}
+		case gpa.PGPMIMEScheme:
+			if r.Key == nil {
+				return nil, errors.New("no key for the PGP recipient")
+			}
+			mimes[e] = gpa.SendPreferences{
+				Encrypt: true, PubKey: r.Key, SignatureType: gpa.DetachedSignature,
+				EncryptionScheme: gpa.PGPMIMEScheme, MIMEType: multipartMixed,
+			}
+		default:
+			return nil, fmt.Errorf("unsupported encryption scheme %d", r.Scheme)
+		}
+	}
 	req := &gpa.SendDraftReq{}
-	switch r.Scheme {
-	case gpa.InternalScheme:
-		if r.Key == nil {
-			return nil, errors.New("no key for the Proton recipient")
+	if len(text) > 0 {
+		if err := req.AddTextPackage(key, m.Body, textPlain, text, atts); err != nil {
+			return nil, errors.New("building the send package")
 		}
-		err = req.AddTextPackage(key, m.Body, textPlain, map[string]gpa.SendPreferences{to: {
-			Encrypt: true, PubKey: r.Key, SignatureType: gpa.DetachedSignature,
-			EncryptionScheme: gpa.InternalScheme, MIMEType: textPlain,
-		}}, atts)
-	case gpa.ClearScheme:
-		err = req.AddTextPackage(key, m.Body, textPlain, map[string]gpa.SendPreferences{to: {
-			SignatureType: gpa.NoSignature, EncryptionScheme: gpa.ClearScheme, MIMEType: textPlain,
-		}}, atts)
-	case gpa.PGPMIMEScheme:
-		if r.Key == nil {
-			return nil, errors.New("no key for the PGP recipient")
-		}
-		var entity string
-		if entity, err = replyMIME(m); err != nil {
+	}
+	if len(mimes) > 0 {
+		entity, err := replyMIME(m, typ)
+		if err != nil {
 			return nil, err
 		}
-		err = req.AddMIMEPackage(key, entity, map[string]gpa.SendPreferences{to: {
-			Encrypt: true, PubKey: r.Key, SignatureType: gpa.DetachedSignature,
-			EncryptionScheme: gpa.PGPMIMEScheme, MIMEType: multipartMixed,
-		}})
-	default:
-		return nil, fmt.Errorf("unsupported encryption scheme %d", r.Scheme)
-	}
-	if err != nil {
-		return nil, errors.New("building the send package")
+		if err := req.AddMIMEPackage(key, entity, mimes); err != nil {
+			return nil, errors.New("building the send package")
+		}
 	}
 	return req, nil
 }
 
-// replyMIME is the REPLY as one MIME entity, for a PGP/MIME package: a
+// replyMIME is the email as one MIME entity, for a PGP/MIME package: a
 // multipart/mixed of the text body (quoted-printable) and invite.ics
 // (base64).
-func replyMIME(m Message) (string, error) {
+func replyMIME(m Message, typ string) (string, error) {
 	var parts bytes.Buffer
 	w := multipart.NewWriter(&parts)
 	h := textproto.MIMEHeader{}
@@ -518,7 +607,7 @@ func replyMIME(m Message) (string, error) {
 		return "", err
 	}
 	h = textproto.MIMEHeader{}
-	h.Set("Content-Type", icsType+"; name=\""+icsName+"\"")
+	h.Set("Content-Type", typ+"; name=\""+icsName+"\"")
 	h.Set("Content-Transfer-Encoding", "base64")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": icsName}))
 	if p, err = w.CreatePart(h); err != nil {
