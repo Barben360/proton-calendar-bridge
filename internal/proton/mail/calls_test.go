@@ -300,9 +300,10 @@ func TestLookupRecipientTransientIsNotUnreachable(t *testing.T) {
 		status, code int
 		times        int
 	}{
-		{"502", 502, 0, 3},    // a GET is tried three times on a 5xx
-		{"429", 429, 2028, 3}, // a 429 is retried too, then returned
-		{"408", 408, 0, 1},    // a timeout is not a refusal
+		{"502", 502, 0, 3},                              // a GET is tried three times on a 5xx
+		{"429", 429, 2028, 3},                           // a 429 is retried too, then returned
+		{"408", 408, 0, 1},                              // a timeout is not a refusal
+		{"422/9001", 422, api.CodeHumanVerification, 1}, // the session must prove it is human
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

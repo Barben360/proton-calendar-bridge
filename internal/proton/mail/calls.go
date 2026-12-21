@@ -116,10 +116,10 @@ type Recipient struct {
 }
 
 // ErrUnreachable is what LookupRecipient wraps when Proton refuses the
-// address itself: a 4xx other than 401, 408, 429 and 403 with code 9101
-// (no mail scope): the session, a timeout, the rate limit or a missing scope
-// say nothing about the address. A 5xx or a transport
-// failure is never it.
+// address itself: a 4xx answer to the keys lookup. Five answers are not it,
+// as they say something about the session or the moment, not the address:
+// 401, 408, 429, 403 with code 9101 (no mail scope) and 9001 (human
+// verification). A 5xx or a transport failure is never it either.
 var ErrUnreachable = errors.New("Proton cannot send to this address") //nolint:staticcheck // ST1005: Proton is a proper noun
 
 // LookupRecipient reads the keys of email (GET /core/v4/keys?Email=): an
@@ -139,6 +139,7 @@ func LookupRecipient(ctx context.Context, c *api.Client, email string) (Recipien
 		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
 			ae.Status != http.StatusUnauthorized && ae.Status != http.StatusRequestTimeout &&
 			ae.Status != http.StatusTooManyRequests &&
+			ae.Code != api.CodeHumanVerification &&
 			(ae.Status != http.StatusForbidden || ae.Code != api.CodeInsufficientScope) {
 			return Recipient{}, fmt.Errorf("looking up a recipient's keys: %w: %w", ErrUnreachable, err)
 		}
@@ -224,25 +225,25 @@ type draftBody struct {
 // ErrAmbiguous when a draft may have been created.
 func CreateDraft(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to []Addressee, m Message) (Draft, error) {
 	if from.Email == "" || strings.ContainsAny(from.Email, "\r\n") {
-		return Draft{}, notSent("creating the reply's draft", errors.New("an empty or malformed address"))
+		return Draft{}, notSent("creating the email's draft", errors.New("an empty or malformed address"))
 	}
 	if err := checkAddressees(to); err != nil {
-		return Draft{}, notSent("creating the reply's draft", err)
+		return Draft{}, notSent("creating the email's draft", err)
 	}
 	if _, err := icsType(m.Method); err != nil {
-		return Draft{}, notSent("creating the reply's draft", err)
+		return Draft{}, notSent("creating the email's draft", err)
 	}
 	key, err := firstKey(kr)
 	if err != nil {
-		return Draft{}, notSent("creating the reply's draft", err)
+		return Draft{}, notSent("creating the email's draft", err)
 	}
 	enc, err := key.Encrypt(crypto.NewPlainMessageFromString(m.Body), key)
 	if err != nil {
-		return Draft{}, notSent("creating the reply's draft", errors.New("encrypting the body"))
+		return Draft{}, notSent("creating the email's draft", errors.New("encrypting the body"))
 	}
 	arm, err := enc.GetArmored()
 	if err != nil {
-		return Draft{}, notSent("creating the reply's draft", errors.New("armoring the body"))
+		return Draft{}, notSent("creating the email's draft", errors.New("armoring the body"))
 	}
 	body := draftBody{Message: gpa.DraftTemplate{
 		Subject: m.Subject,
@@ -253,10 +254,10 @@ func CreateDraft(ctx context.Context, c *api.Client, from gpa.Address, kr *crypt
 	}}
 	var out struct{ Message struct{ ID string } }
 	if err := c.PostOnce(ctx, "/mail/v4/messages", body, &out); err != nil {
-		return Draft{}, classify("creating the reply's draft", err)
+		return Draft{}, classify("creating the email's draft", err)
 	}
 	if out.Message.ID == "" {
-		return Draft{}, fmt.Errorf("creating the reply's draft: %w: the answer names no message", ErrAmbiguous)
+		return Draft{}, fmt.Errorf("creating the email's draft: %w: the answer names no message", ErrAmbiguous)
 	}
 	return Draft{ID: out.Message.ID}, nil
 }
@@ -277,19 +278,19 @@ func toList(to []Addressee) []*netmail.Address {
 // CreateDraft's.
 func AttachICS(ctx context.Context, c *api.Client, kr *crypto.KeyRing, d *Draft, m Message) error {
 	if d == nil || d.ID == "" || len(m.ICS) == 0 {
-		return notSent("attaching the reply's ICS", errors.New("no draft or no ICS"))
+		return notSent("attaching the calendar email's ICS", errors.New("no draft or no ICS"))
 	}
 	typ, err := icsType(m.Method)
 	if err != nil {
-		return notSent("attaching the reply's ICS", err)
+		return notSent("attaching the calendar email's ICS", err)
 	}
 	key, err := firstKey(kr)
 	if err != nil {
-		return notSent("attaching the reply's ICS", err)
+		return notSent("attaching the calendar email's ICS", err)
 	}
 	a, err := sealICS(key, m.ICS)
 	if err != nil {
-		return notSent("attaching the reply's ICS", err)
+		return notSent("attaching the calendar email's ICS", err)
 	}
 	var out struct{ Attachment struct{ ID string } }
 	err = c.PostMultipartOnce(ctx, "/mail/v4/attachments", map[string]string{
@@ -301,10 +302,10 @@ func AttachICS(ctx context.Context, c *api.Client, kr *crypto.KeyRing, d *Draft,
 		{Field: "Signature", Name: "blob", Data: a.signature},
 	}, &out)
 	if err != nil {
-		return classify("attaching the reply's ICS", err)
+		return classify("attaching the calendar email's ICS", err)
 	}
 	if out.Attachment.ID == "" {
-		return fmt.Errorf("attaching the reply's ICS: %w: the answer names no attachment", ErrAmbiguous)
+		return fmt.Errorf("attaching the calendar email's ICS: %w: the answer names no attachment", ErrAmbiguous)
 	}
 	d.attID, d.attKey = out.Attachment.ID, a.key
 	return nil
@@ -431,21 +432,21 @@ func LoadDraft(ctx context.Context, c *api.Client, kr *crypto.KeyRing, draftID s
 // *api.Error for a refusal, wrapping ErrAmbiguous when it may have been sent.
 func SendDraft(ctx context.Context, c *api.Client, d Draft, kr *crypto.KeyRing, to []Addressee, m Message) error {
 	if d.ID == "" {
-		return notSent("sending the reply", errors.New("no draft"))
+		return notSent("sending the calendar email", errors.New("no draft"))
 	}
 	var atts map[string]*crypto.SessionKey
 	if slices.ContainsFunc(to, func(a Addressee) bool { return a.Recipient.Scheme != gpa.PGPMIMEScheme }) {
 		if d.attKey == nil || d.attID == "" {
-			return notSent("sending the reply", errors.New("the ICS is not attached"))
+			return notSent("sending the calendar email", errors.New("the ICS is not attached"))
 		}
 		atts = map[string]*crypto.SessionKey{d.attID: d.attKey}
 	}
 	req, err := packages(kr, to, m, atts)
 	if err != nil {
-		return notSent("sending the reply", err)
+		return notSent("sending the calendar email", err)
 	}
 	if err := c.PostOnce(ctx, "/mail/v4/messages/"+url.PathEscape(d.ID), req, nil); err != nil {
-		return classify("sending the reply", err)
+		return classify("sending the calendar email", err)
 	}
 	return nil
 }
@@ -481,27 +482,27 @@ type directBody struct {
 // SendDraft's.
 func SendDirect(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to string, r Recipient, m Message) error {
 	if from.Email == "" || to == "" || len(m.ICS) == 0 || strings.ContainsAny(from.Email+to, "\r\n") {
-		return notSent("sending the reply", errors.New("an empty or malformed address, or no ICS"))
+		return notSent("sending the calendar email", errors.New("an empty or malformed address, or no ICS"))
 	}
 	typ, err := icsType(m.Method)
 	if err != nil {
-		return notSent("sending the reply", err)
+		return notSent("sending the calendar email", err)
 	}
 	key, err := firstKey(kr)
 	if err != nil {
-		return notSent("sending the reply", err)
+		return notSent("sending the calendar email", err)
 	}
 	enc, err := key.Encrypt(crypto.NewPlainMessageFromString(m.Body), key)
 	if err != nil {
-		return notSent("sending the reply", errors.New("encrypting the body"))
+		return notSent("sending the calendar email", errors.New("encrypting the body"))
 	}
 	arm, err := enc.GetArmored()
 	if err != nil {
-		return notSent("sending the reply", errors.New("armoring the body"))
+		return notSent("sending the calendar email", errors.New("armoring the body"))
 	}
 	a, err := sealICS(key, m.ICS)
 	if err != nil {
-		return notSent("sending the reply", err)
+		return notSent("sending the calendar email", err)
 	}
 	var atts map[string]*crypto.SessionKey
 	if r.Scheme != gpa.PGPMIMEScheme {
@@ -509,7 +510,7 @@ func SendDirect(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto
 	}
 	req, err := packages(kr, []Addressee{{Email: to, Recipient: r}}, m, atts)
 	if err != nil {
-		return notSent("sending the reply", err)
+		return notSent("sending the calendar email", err)
 	}
 	b64 := base64.StdEncoding.EncodeToString
 	body := directBody{
@@ -530,7 +531,7 @@ func SendDirect(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto
 		Packages:       req.Packages,
 	}
 	if err := c.PostOnce(ctx, "/mail/v4/messages/send/direct", body, nil); err != nil {
-		return classify("sending the reply", err)
+		return classify("sending the calendar email", err)
 	}
 	return nil
 }
@@ -655,7 +656,7 @@ type deleteBody struct {
 // CreateDraft's.
 func DeleteDraft(ctx context.Context, c *api.Client, draftID string) error {
 	if draftID == "" {
-		return notSent("deleting the reply's draft", errors.New("empty ID"))
+		return notSent("deleting the email's draft", errors.New("empty ID"))
 	}
 	var out struct {
 		Responses []struct {
@@ -667,11 +668,11 @@ func DeleteDraft(ctx context.Context, c *api.Client, draftID string) error {
 		}
 	}
 	if err := c.PutOnce(ctx, "/mail/v4/messages/delete", deleteBody{IDs: []string{draftID}}, &out); err != nil {
-		return classify("deleting the reply's draft", err)
+		return classify("deleting the email's draft", err)
 	}
 	for _, r := range out.Responses {
 		if r.ID == draftID && r.Response.Code != api.CodeOK && r.Response.Code != api.CodeNotFound {
-			return fmt.Errorf("deleting the reply's draft: Proton code %d", r.Response.Code)
+			return fmt.Errorf("deleting the email's draft: Proton code %d", r.Response.Code)
 		}
 	}
 	return nil
