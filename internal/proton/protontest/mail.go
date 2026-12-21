@@ -29,6 +29,9 @@ import (
 // Shapes the fake encodes that are not measured live (E21 checks them):
 //   - /core/v4/keys for an external address with a key (SetRecipientKey):
 //     RecipientType 2 and that key in Keys, Flags 3;
+//   - /core/v4/keys for an address given to SetUnreachable answers 422/2001
+//     (Proton's real answer for an address that does not exist is unknown:
+//     neither go-proton-api nor the WebClients name one; E24a measures it);
 //   - a second send of a draft already sent is refused 422/2001;
 //   - GET /mail/v4/messages/{id} of a message that does not exist answers
 //     422/2501 (the backend says 422/2001);
@@ -69,6 +72,7 @@ type Opened struct{ Body, ICS string }
 type mailState struct {
 	deny       bool
 	recipients map[string]*crypto.Key // lowercased email → its key (SetRecipientKey)
+	gone       map[string]bool        // lowercased emails /core/v4/keys refuses (SetUnreachable)
 	sent       []SentMail
 	forwarded  map[string][]*forwardedRec // username → forwarded emails (AddForwarded)
 	total      *int                       // the forwarded list's Total when set (SetForwardedTotal)
@@ -117,6 +121,17 @@ func (f *Fake) SetRecipientKey(email string, key *crypto.Key) {
 	f.mail.recipients[strings.ToLower(email)] = key
 }
 
+// SetUnreachable makes /core/v4/keys answer 422/2001 for email, as for an
+// address Proton cannot send to.
+func (f *Fake) SetUnreachable(email string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mail.gone == nil {
+		f.mail.gone = map[string]bool{}
+	}
+	f.mail.gone[strings.ToLower(email)] = true
+}
+
 // serveMail answers the /mail/ routes and GET /core/v4/keys.
 func (f *Fake) serveMail(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -151,8 +166,17 @@ func (f *Fake) serveMail(w http.ResponseWriter, r *http.Request) {
 // the rest external without a key).
 func (f *Fake) serveKeys(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	key := f.mail.recipients[strings.ToLower(r.URL.Query().Get("Email"))]
+	email := strings.ToLower(r.URL.Query().Get("Email"))
+	key, gone := f.mail.recipients[email], f.mail.gone[email]
 	f.mu.Unlock()
+	if gone {
+		if _, ok := f.whoami(r); !ok {
+			reply(w, http.StatusUnauthorized, http.StatusUnauthorized, "Invalid access token")
+			return
+		}
+		reply(w, http.StatusUnprocessableEntity, codeInvalid, "Email address does not exist")
+		return
+	}
 	if key == nil {
 		f.proxy.ServeHTTP(w, r)
 		return

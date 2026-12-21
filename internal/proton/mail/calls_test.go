@@ -273,6 +273,51 @@ func TestLookupRecipientSchemes(t *testing.T) {
 	}
 }
 
+// An address /core/v4/keys refuses is unreachable, and a lookup that failed
+// for another reason is not: a save must refuse the first and only retry the
+// second.
+func TestLookupRecipientUnreachable(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.f.SetUnreachable("gone@proton.example")
+	_, err := mail.LookupRecipient(t.Context(), r.c, "gone@proton.example")
+	if !errors.Is(err, mail.ErrUnreachable) {
+		t.Fatalf("lookup of an unreachable address: %v, want ErrUnreachable", err)
+	}
+	var ae *api.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
+		t.Errorf("the Proton answer is not kept: %v", err)
+	}
+	if rcp := r.lookup(t, r.internal); !rcp.Internal {
+		t.Errorf("another address: %+v, want Internal", rcp)
+	}
+}
+
+func TestLookupRecipientTransientIsNotUnreachable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		status, code int
+		times        int
+	}{
+		{"502", 502, 0, 3},    // a GET is tried three times on a 5xx
+		{"429", 429, 2028, 3}, // a 429 is retried too, then returned
+		{"408", 408, 0, 1},    // a timeout is not a refusal
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			for range tc.times {
+				r.f.FailNext(http.MethodGet, "/core/v4/keys", tc.status, tc.code, 0)
+			}
+			_, err := mail.LookupRecipient(t.Context(), r.c, r.internal)
+			if err == nil || errors.Is(err, mail.ErrUnreachable) {
+				t.Fatalf("%d on the keys: %v, want an error that is not ErrUnreachable", tc.status, err)
+			}
+		})
+	}
+}
+
 // For each scheme the email that leaves is the REPLY: its ICS holds
 // METHOD:REPLY, it goes to the organizer alone, and the draft then reads
 // sent.

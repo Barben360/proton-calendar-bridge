@@ -115,6 +115,12 @@ type Recipient struct {
 	Internal bool
 }
 
+// ErrUnreachable is what LookupRecipient wraps when Proton refuses the
+// address itself: a 4xx other than 401, 408 and 429 (the session, a timeout
+// or the rate limit say nothing about the address). A 5xx or a transport
+// failure is never it.
+var ErrUnreachable = errors.New("Proton cannot send to this address") //nolint:staticcheck // ST1005: Proton is a proper noun
+
 // LookupRecipient reads the keys of email (GET /core/v4/keys?Email=): an
 // internal address is InternalScheme, an external one with an active key
 // PGPMIMEScheme, any other ClearScheme. The person's contacts are not read
@@ -128,6 +134,12 @@ func LookupRecipient(ctx context.Context, c *api.Client, email string) (Recipien
 		RecipientType gpa.RecipientType
 	}
 	if err := c.Get(ctx, "/core/v4/keys", url.Values{"Email": {email}}, &out); err != nil {
+		var ae *api.Error
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 &&
+			ae.Status != http.StatusUnauthorized && ae.Status != http.StatusRequestTimeout &&
+			ae.Status != http.StatusTooManyRequests {
+			return Recipient{}, fmt.Errorf("looking up a recipient's keys: %w: %w", ErrUnreachable, err)
+		}
 		return Recipient{}, fmt.Errorf("looking up a recipient's keys: %w", err)
 	}
 	kr, err := encryptionKey(out.Keys)
