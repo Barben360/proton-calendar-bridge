@@ -8,8 +8,6 @@ package service
 // rest of the planner (writeplan.go), it does no I/O and reads no clock.
 
 import (
-	"crypto/sha1" //nolint:gosec // G505: Proton defines X-PM-TOKEN as a SHA-1; it protects nothing here
-	"encoding/hex"
 	"errors"
 	"maps"
 	"slices"
@@ -188,13 +186,6 @@ func (m aliasMail) takeOver(ev *store.AliasEvent) {
 		ev.ReverseAlias, ev.MailboxID = m.ReverseAlias, m.AddressID
 	}
 	ev.Sender = m.Sender
-}
-
-// attendeeToken is Proton's X-PM-TOKEN of a guest: it ties the ATTENDEE
-// line, encrypted, to the guest's status on the row.
-func attendeeToken(uid, email string) string {
-	sum := sha1.Sum([]byte(uid + strings.ToLower(email))) //nolint:gosec // G401: as Proton computes it
-	return hex.EncodeToString(sum[:])
 }
 
 // aliasPlan is what an email does. Write may hold no operation. Event is
@@ -925,7 +916,7 @@ func (pl *aliasPlanner) guests(c ical.Component, alias int, stored events.Attend
 			continue
 		}
 		email := calAddress(it.Prop.Value)
-		a := events.Attendee{Token: attendeeToken(pl.ev.UID, email), Status: statusOf(partstatOf(it.Prop))}
+		a := events.Attendee{Token: mail.AttendeeToken(pl.ev.UID, email), Status: statusOf(partstatOf(it.Prop))}
 		same := func(b events.Attendee) bool { return b.Token == a.Token }
 		if email == "" || slices.ContainsFunc(list, same) {
 			continue

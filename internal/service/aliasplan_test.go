@@ -239,7 +239,7 @@ func (a *aliasCal) answer(rid int64, status int, at time.Time) {
 		if email == guestAlias {
 			st = status
 		}
-		token := attendeeToken(a.uid, email)
+		token := mail.AttendeeToken(a.uid, email)
 		list = append(list, map[string]any{"ID": "att-" + token, "Token": token, "Status": st})
 	}
 	a.edit(rid, map[string]any{"Attendees": list})
@@ -376,14 +376,6 @@ func eventStart(t *testing.T, k *kept, want time.Time) {
 
 func utc(d, h int) time.Time { return time.Date(2026, 12, d, h, 0, 0, 0, time.UTC) }
 
-func TestAttendeeToken(t *testing.T) {
-	// printf %s 'u1@pcb.testguest@alias.example.org' | sha1sum
-	const want = "1328adabd15698075ad3f1f9427cc03c2ec9b773"
-	if got := attendeeToken("u1@pcb.test", "Guest@Alias.example.org"); got != want {
-		t.Errorf("token %s, want %s", got, want)
-	}
-}
-
 func TestAliasRequestAdds(t *testing.T) {
 	a := newAliasCal(t)
 	p := a.send("event-renamed")
@@ -402,7 +394,7 @@ func TestAliasRequestAdds(t *testing.T) {
 	}
 	for _, email := range []string{guestAlias, aliasOrg} {
 		line, _ := attendeeLine(k.comp, email)
-		if token, _ := line.Param("X-PM-TOKEN"); token != attendeeToken(a.uid, email) {
+		if token, _ := line.Param("X-PM-TOKEN"); token != mail.AttendeeToken(a.uid, email) {
 			t.Errorf("a guest's token is %q", token)
 		}
 	}
@@ -499,7 +491,7 @@ func TestAliasUpdateNewGuest(t *testing.T) {
 	// organizer's, and a guest the organizer removes leaves.
 	var list []map[string]any
 	for email, st := range a.must(series).guests {
-		token := attendeeToken(a.uid, email)
+		token := mail.AttendeeToken(a.uid, email)
 		list = append(list, map[string]any{"ID": "att-" + token, "Token": token, "Status": st, "Comment": map[string]any{"Message": email}})
 	}
 	a.edit(series, map[string]any{"Attendees": list})
@@ -1057,7 +1049,7 @@ func TestAliasProtonFile(t *testing.T) {
 		if n := strings.Count(line.Params, "X-PM-TOKEN="); n != 1 {
 			t.Errorf("the guest has %d tokens", n)
 		}
-		if token, _ := line.Param("X-PM-TOKEN"); token != attendeeToken(a.uid, guestAlias) {
+		if token, _ := line.Param("X-PM-TOKEN"); token != mail.AttendeeToken(a.uid, guestAlias) {
 			t.Errorf("the guest's token is %q, want pcb's own", token)
 		}
 	}

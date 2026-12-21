@@ -41,6 +41,12 @@ func (p Property) WithParam(name, value string) Property {
 	return p
 }
 
+// WithoutParam is p without its parameters called name (case-insensitive).
+func (p Property) WithoutParam(name string) Property {
+	p.Params, _ = dropParam(p.Params, name)
+	return p
+}
+
 // UnescapeText is a TEXT value unescaped (RFC 5545 §3.3.11): "\\", "\;",
 // "\," and "\n" or "\N" (a newline) become what they stand for; any other
 // backslash is kept as written (ParseWrite refuses a UID holding one).
