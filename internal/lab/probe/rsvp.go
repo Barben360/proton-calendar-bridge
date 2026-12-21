@@ -223,12 +223,13 @@ func RSVP(ctx context.Context, s *session.Session, rec *record.Recorder, o RSVPO
 // definitely failed, is deleted.
 func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, inv invitation, rcp mail.Recipient, msg mail.Message,
 	ok func() Answer) (Answer, string) {
+	to := []mail.Addressee{{Email: inv.organizer, Recipient: rcp}}
 	failed := func(step string, err error) Answer {
 		a := answerOf(err)
 		a.Note = strings.TrimSuffix(step+"; "+a.Note, "; ")
 		return a
 	}
-	d, err := mail.CreateDraft(ctx, c, inv.from, inv.kr, inv.organizer, msg)
+	d, err := mail.CreateDraft(ctx, c, inv.from, inv.kr, to, msg)
 	if err != nil {
 		return failed("creating the draft", err), ""
 	}
@@ -243,7 +244,7 @@ func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, inv i
 		return a, ""
 	}
 	var a Answer
-	if err := mail.SendDraft(ctx, c, d, inv.kr, inv.organizer, rcp, msg); err != nil {
+	if err := mail.SendDraft(ctx, c, d, inv.kr, to, msg); err != nil {
 		a = failed("sending the draft", err)
 		// Design F5: a send that definitely did not leave (nothing sent, or
 		// a 4xx) has its draft deleted; an ambiguous one keeps it, its state

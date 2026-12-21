@@ -248,3 +248,17 @@ func TestPropertyWithParam(t *testing.T) {
 		t.Errorf("the first: %s, want %s", got, want)
 	}
 }
+
+// KeepParams keeps the parameters named, in their order, quotes respected.
+func TestPropertyKeepParams(t *testing.T) {
+	p := Property{Name: "ATTENDEE", Params: `;X-FOO="a;b";cn="Doe; Jane";EMAIL=j@x.test;Role=CHAIR`, Value: "mailto:jane@x.test"}
+	if got, want := p.KeepParams("CN", "ROLE").Line(), `ATTENDEE;cn="Doe; Jane";Role=CHAIR:mailto:jane@x.test`; got != want {
+		t.Errorf("kept: %s, want %s", got, want)
+	}
+	if got, want := p.KeepParams("RSVP").Line(), "ATTENDEE:mailto:jane@x.test"; got != want {
+		t.Errorf("none kept: %s, want %s", got, want)
+	}
+	if got, want := (Property{Name: "X", Value: "v"}).KeepParams("A").Line(), "X:v"; got != want {
+		t.Errorf("no parameter: %s, want %s", got, want)
+	}
+}

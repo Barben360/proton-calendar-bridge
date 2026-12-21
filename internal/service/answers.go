@@ -843,7 +843,7 @@ func (l *Local) sendReply(ctx context.Context, account string, in *store.AnswerI
 	}
 	res := l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeNotSent}, func(ctx context.Context, c *api.Client) mail.Result {
 		l.answerRate.add(l.o.Now())
-		return mail.Send(ctx, c, from, kr, in.Recipient(), rcp, msg, in.DraftID, answerJournal{l, in}, l.o.Now)
+		return mail.Send(ctx, c, from, kr, []mail.Addressee{{Email: in.Recipient(), Recipient: rcp}}, msg, in.DraftID, answerJournal{l, in}, l.o.Now)
 	})
 	if res.Outcome == mail.OutcomeUnknown && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return l.resolveReply(context.WithoutCancel(ctx), account, *in)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -28,6 +29,9 @@ import (
 // Shapes the fake encodes that are not measured live (E21 checks them):
 //   - /core/v4/keys for an external address with a key (SetRecipientKey):
 //     RecipientType 2 and that key in Keys, Flags 3;
+//   - /core/v4/keys for an address given to SetUnreachable answers 422/2001
+//     (Proton's real answer for an address that does not exist is unknown:
+//     neither go-proton-api nor the WebClients name one; E24a measures it);
 //   - a second send of a draft already sent is refused 422/2001;
 //   - GET /mail/v4/messages/{id} of a message that does not exist answers
 //     422/2501 (the backend says 422/2001);
@@ -43,7 +47,10 @@ import (
 // display name as pcb wrote it, Schemes the package
 // type of each recipient (gpa.EncryptionScheme), Subject the draft's or the
 // direct message's; Body and ICS are the text and calendar part a recipient
-// decrypts (ICS is empty when the package gives no key to the attachment).
+// decrypts (ICS is empty when the package gives no key to the attachment):
+// those of the first recipient, as Opened[lowercased address] has each
+// recipient's own. ICSType is the attachment's MIME type, as the draft's
+// attachment or the MIME part names it.
 type SentMail struct {
 	DraftID  string
 	Direct   bool
@@ -54,12 +61,18 @@ type SentMail struct {
 	Subject  string
 	Body     string
 	ICS      string
+	ICSType  string
+	Opened   map[string]Opened
 }
+
+// Opened is what one recipient decrypts of an email.
+type Opened struct{ Body, ICS string }
 
 // mailState is the fake's mail, under Fake.mu.
 type mailState struct {
 	deny       bool
 	recipients map[string]*crypto.Key // lowercased email → its key (SetRecipientKey)
+	gone       map[string]bool        // lowercased emails /core/v4/keys refuses (SetUnreachable)
 	sent       []SentMail
 	forwarded  map[string][]*forwardedRec // username → forwarded emails (AddForwarded)
 	total      *int                       // the forwarded list's Total when set (SetForwardedTotal)
@@ -78,6 +91,11 @@ func (f *Fake) SentMail() []SentMail {
 			s[k] = v
 		}
 		m.Schemes = s
+		o := make(map[string]Opened, len(m.Opened))
+		for k, v := range m.Opened {
+			o[k] = v
+		}
+		m.Opened = o
 		out[i] = m
 	}
 	return out
@@ -101,6 +119,17 @@ func (f *Fake) SetRecipientKey(email string, key *crypto.Key) {
 		f.mail.recipients = map[string]*crypto.Key{}
 	}
 	f.mail.recipients[strings.ToLower(email)] = key
+}
+
+// SetUnreachable makes /core/v4/keys answer 422/2001 for email, as for an
+// address Proton cannot send to.
+func (f *Fake) SetUnreachable(email string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mail.gone == nil {
+		f.mail.gone = map[string]bool{}
+	}
+	f.mail.gone[strings.ToLower(email)] = true
 }
 
 // serveMail answers the /mail/ routes and GET /core/v4/keys.
@@ -137,8 +166,17 @@ func (f *Fake) serveMail(w http.ResponseWriter, r *http.Request) {
 // the rest external without a key).
 func (f *Fake) serveKeys(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	key := f.mail.recipients[strings.ToLower(r.URL.Query().Get("Email"))]
+	email := strings.ToLower(r.URL.Query().Get("Email"))
+	key, gone := f.mail.recipients[email], f.mail.gone[email]
 	f.mu.Unlock()
+	if gone {
+		if _, ok := f.whoami(r); !ok {
+			reply(w, http.StatusUnauthorized, http.StatusUnauthorized, "Invalid access token")
+			return
+		}
+		reply(w, http.StatusUnprocessableEntity, codeInvalid, "Email address does not exist")
+		return
+	}
 	if key == nil {
 		f.proxy.ServeHTTP(w, r)
 		return
@@ -256,6 +294,7 @@ func (f *Fake) serveSendDraft(w http.ResponseWriter, r *http.Request, id string)
 	for _, a := range got.Message.ToList {
 		m.To = append(m.To, a.Address)
 	}
+	m.firstRecipient()
 	sw := &statusWriter{ResponseWriter: w}
 	f.proxy.ServeHTTP(sw, r)
 	if sw.status == http.StatusOK {
@@ -316,6 +355,7 @@ func (f *Fake) serveSendDirect(w http.ResponseWriter, r *http.Request) {
 	for _, a := range req.Message.ToList {
 		m.To = append(m.To, a.Address)
 	}
+	m.firstRecipient()
 	f.mu.Lock()
 	f.mail.sent = append(f.mail.sent, m)
 	f.mu.Unlock()
@@ -330,14 +370,27 @@ type sentAttachment struct {
 	data          []byte
 }
 
+// firstRecipient makes Body and ICS those the first recipient of To opens
+// (the first package's, when it is not among those the fake could open).
+func (m *SentMail) firstRecipient() {
+	if len(m.To) == 0 {
+		return
+	}
+	if o, ok := m.Opened[strings.ToLower(m.To[0])]; ok {
+		m.Body, m.ICS = o.Body, o.ICS
+	}
+}
+
 // openPackages opens the packages as their recipients would: the body
 // session key from BodyKey (clear) or a recipient's BodyKeyPacket, opened
 // with the keys the fake holds (its users' addresses and the private keys
-// of SetRecipientKey). The first package gives Body and ICS: a MIME package
-// its text and calendar parts, a text package its body and the calendar
-// attachment the package gives a key to.
+// of SetRecipientKey). Each recipient the fake can open for gets its entry
+// in Opened (a MIME package gives its text and calendar parts, a text
+// package its body and the calendar attachment the package gives a key
+// to); a package none of whose recipients opens is an error. Body and ICS
+// are the first package's first recipient's until firstRecipient chooses.
 func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (SentMail, error) {
-	m := SentMail{Schemes: map[string]int{}}
+	m := SentMail{Schemes: map[string]int{}, Opened: map[string]Opened{}}
 	for i, p := range pkgs {
 		if p == nil || len(p.Addresses) == 0 {
 			return m, errors.New("a package without recipients")
@@ -348,79 +401,131 @@ func (f *Fake) openPackages(pkgs []*gpa.MessagePackage, atts []sentAttachment) (
 			}
 			m.Schemes[addr] = int(rcp.Type)
 		}
-		if i > 0 {
-			continue
-		}
-		sk, err := f.packageKey(p.BodyKey, p.Addresses, func(r *gpa.MessageRecipient) string { return r.BodyKeyPacket })
-		if err != nil {
-			return m, fmt.Errorf("the body key: %w", err)
-		}
 		data, err := base64.StdEncoding.DecodeString(p.Body)
 		if err != nil {
 			return m, errors.New("the body is not base64")
 		}
-		plain, err := sk.Decrypt(data)
-		if err != nil {
-			return m, errors.New("the body does not decrypt with its key")
-		}
-		if strings.HasPrefix(string(p.MIMEType), "multipart/") {
-			if m.Body, m.ICS, err = mimeParts(plain.GetBinary()); err != nil {
+		var opened int
+		for _, addr := range slices.Sorted(maps.Keys(p.Addresses)) {
+			rcp := p.Addresses[addr]
+			sk, err := f.partKey(addr, rcp, p.BodyKey, rcp.BodyKeyPacket)
+			if err != nil {
+				return m, fmt.Errorf("the body key: %w", err)
+			}
+			if sk == nil {
+				return m, fmt.Errorf("no body key for %s", addr)
+			}
+			plain, err := sk.Decrypt(data)
+			if err != nil {
+				return m, errors.New("the body does not decrypt with its key")
+			}
+			var o Opened
+			var typ string
+			if strings.HasPrefix(string(p.MIMEType), "multipart/") {
+				if o.Body, o.ICS, typ, err = mimeParts(plain.GetBinary()); err != nil {
+					return m, err
+				}
+			} else if o.Body, o.ICS, typ, err = f.textParts(plain.GetBinary(), addr, p, atts); err != nil {
 				return m, err
 			}
-			continue
-		}
-		m.Body = string(plain.GetBinary())
-		for _, a := range atts {
-			if !strings.HasPrefix(strings.ToLower(a.mimeType), "text/calendar") {
-				continue
+			m.Opened[strings.ToLower(addr)] = o
+			if typ != "" && m.ICSType == "" {
+				m.ICSType = typ
 			}
-			ak, err := f.packageKey(p.AttachmentKeys[a.ref], p.Addresses, func(r *gpa.MessageRecipient) string {
-				return r.AttachmentKeyPackets[a.ref]
-			})
-			if err != nil {
-				continue // the recipient gets no key to it: no ICS
+			opened++
+			if i == 0 && opened == 1 {
+				m.Body, m.ICS = o.Body, o.ICS
 			}
-			text, err := ak.Decrypt(a.data)
-			if err != nil {
-				return m, errors.New("an attachment does not decrypt with its key")
-			}
-			m.ICS = string(text.GetBinary())
 		}
 	}
 	return m, nil
 }
 
-// packageKey is the session key of a package's part: clear, or the first
-// recipient's key packet the fake can open.
-func (f *Fake) packageKey(clear *gpa.SessionKey, rcps map[string]*gpa.MessageRecipient, packet func(*gpa.MessageRecipient) string) (*crypto.SessionKey, error) {
-	if clear != nil {
+// textParts is a text package's body and, when the package gives the
+// recipient a key to the calendar attachment, that attachment's text and
+// MIME type.
+func (f *Fake) textParts(plain []byte, addr string, p *gpa.MessagePackage, atts []sentAttachment) (body, ics, typ string, err error) {
+	body = string(plain)
+	for _, a := range atts {
+		if !strings.HasPrefix(strings.ToLower(a.mimeType), "text/calendar") {
+			continue
+		}
+		rcp := p.Addresses[addr]
+		ak, kerr := f.partKey(addr, rcp, p.AttachmentKeys[a.ref], rcp.AttachmentKeyPackets[a.ref])
+		if kerr != nil {
+			return "", "", "", kerr
+		}
+		if ak == nil {
+			continue // the recipient gets no key to it: no ICS
+		}
+		text, derr := ak.Decrypt(a.data)
+		if derr != nil {
+			return "", "", "", errors.New("an attachment does not decrypt with its key")
+		}
+		ics, typ = string(text.GetBinary()), a.mimeType
+	}
+	return body, ics, typ, nil
+}
+
+// partKey is the session key addr opens a package's part with. A Clear
+// recipient has the package's clear key. An encrypted one (Internal, PGP/MIME)
+// never uses it: it opens its own key packet (empty: no key to the part,
+// nil, nil) with the keys that are its own (addressRings), and a packet
+// they do not open is an error.
+func (f *Fake) partKey(addr string, rcp *gpa.MessageRecipient, clear *gpa.SessionKey, packet string) (*crypto.SessionKey, error) {
+	if rcp.Type != gpa.InternalScheme && rcp.Type != gpa.PGPMIMEScheme {
+		if clear == nil {
+			return nil, nil
+		}
 		k, err := base64.StdEncoding.DecodeString(clear.Key)
 		if err != nil || clear.Algorithm == "" {
 			return nil, errors.New("a clear session key that does not decode")
 		}
 		return crypto.NewSessionKeyFromToken(k, clear.Algorithm), nil
 	}
-	rings, err := f.mailRings()
+	if packet == "" {
+		return nil, nil
+	}
+	kp, err := base64.StdEncoding.DecodeString(packet)
+	if err != nil || len(kp) == 0 {
+		return nil, fmt.Errorf("the key packet of %s does not decode", addr)
+	}
+	rings, err := f.addressRings(addr)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rcps {
-		kp, err := base64.StdEncoding.DecodeString(packet(r))
-		if err != nil || len(kp) == 0 {
-			continue
-		}
-		for _, kr := range rings {
-			if sk, err := kr.DecryptSessionKey(kp); err == nil {
-				return sk, nil
-			}
+	for _, kr := range rings {
+		if sk, err := kr.DecryptSessionKey(kp); err == nil {
+			return sk, nil
 		}
 	}
-	return nil, errors.New("no key packet the recipients' keys open")
+	return nil, fmt.Errorf("the key packet of %s does not open with its keys", addr)
 }
 
-// mailRings are the private keys the fake holds: every address's of its
-// users, and the SetRecipientKey keys that are private and unlocked.
-func (f *Fake) mailRings() ([]*crypto.KeyRing, error) {
+// addressRings are the private keys the fake holds for addr: the one
+// SetRecipientKey gave it (when private and unlocked), else, for an address
+// of its users, their address keys. No other address's key opens it.
+func (f *Fake) addressRings(addr string) ([]*crypto.KeyRing, error) {
+	f.mu.Lock()
+	k := f.mail.recipients[strings.ToLower(addr)]
+	f.mu.Unlock()
+	if k != nil {
+		if !k.IsPrivate() {
+			return nil, nil
+		}
+		unlocked, err := k.IsUnlocked()
+		if err != nil {
+			return nil, err
+		}
+		if !unlocked {
+			return nil, nil
+		}
+		kr, err := crypto.NewKeyRing(k)
+		if err != nil {
+			return nil, err
+		}
+		return []*crypto.KeyRing{kr}, nil
+	}
 	s, err := signer()
 	if err != nil {
 		return nil, err
@@ -429,49 +534,36 @@ func (f *Fake) mailRings() ([]*crypto.KeyRing, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []*crypto.KeyRing{s, o}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, k := range f.mail.recipients {
-		if unlocked, err := k.IsUnlocked(); err != nil || !k.IsPrivate() || !unlocked {
-			continue
-		}
-		kr, err := crypto.NewKeyRing(k)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, kr)
-	}
-	return out, nil
+	return []*crypto.KeyRing{s, o}, nil
 }
 
 // mimeParts reads a multipart MIME entity: its text/plain part and its
 // text/calendar part, transfer encoding undone.
-func mimeParts(entity []byte) (body, ics string, err error) {
+func mimeParts(entity []byte) (body, ics, icsType string, err error) {
 	msg, err := netmail.ReadMessage(bytes.NewReader(entity))
 	if err != nil {
-		return "", "", errors.New("the MIME body does not parse")
+		return "", "", "", errors.New("the MIME body does not parse")
 	}
 	mt, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	if err != nil || !strings.HasPrefix(mt, "multipart/") {
-		return "", "", errors.New("the MIME body is not multipart")
+		return "", "", "", errors.New("the MIME body is not multipart")
 	}
 	mr := multipart.NewReader(msg.Body, params["boundary"])
 	for {
 		p, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
-			return body, ics, nil
+			return body, ics, icsType, nil
 		}
 		if err != nil {
-			return "", "", errors.New("a MIME part does not parse")
+			return "", "", "", errors.New("a MIME part does not parse")
 		}
 		data, err := io.ReadAll(p) // quoted-printable is undone by the reader
 		if err != nil {
-			return "", "", errors.New("a MIME part does not read")
+			return "", "", "", errors.New("a MIME part does not read")
 		}
 		if strings.EqualFold(p.Header.Get("Content-Transfer-Encoding"), "base64") {
 			if data, err = base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(data)), "")); err != nil {
-				return "", "", errors.New("a base64 MIME part does not decode")
+				return "", "", "", errors.New("a base64 MIME part does not decode")
 			}
 		}
 		pt, _, _ := mime.ParseMediaType(p.Header.Get("Content-Type"))
@@ -480,6 +572,7 @@ func mimeParts(entity []byte) (body, ics string, err error) {
 			body = string(data)
 		case "text/calendar":
 			ics = string(data)
+			icsType, _, _ = strings.Cut(p.Header.Get("Content-Type"), "; name=")
 		}
 	}
 }

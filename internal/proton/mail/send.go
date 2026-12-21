@@ -70,8 +70,10 @@ type Result struct {
 	DeleteErr error
 }
 
-// Send sends the REPLY m from from (kr: its unlocked keyring) to the
-// organiser to, sealed for r, at most once.
+// Send sends the email m (a REPLY, REQUEST or CANCEL, by m.Method) from
+// from (kr: its unlocked keyring) to the addressees to, each sealed as its
+// Recipient says, in one email, at most once. An empty or duplicated list of
+// addressees, or an unknown method, is NotSent before any call.
 //
 // With draftID "" it creates the draft and journals its ID (j.Drafted)
 // before uploading the ICS; a journal failure deletes the draft. With a
@@ -89,7 +91,7 @@ type Result struct {
 // behind). Every
 // delete runs even when ctx is cancelled (cleanupTimeout); one that fails
 // sets DraftLeft. SendDraft is never called twice.
-func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to string, r Recipient, m Message, draftID string, j Journal, now func() time.Time) Result {
+func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRing, to []Addressee, m Message, draftID string, j Journal, now func() time.Time) Result {
 	var d Draft
 	if draftID == "" {
 		var err error
@@ -97,7 +99,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 			return Result{Outcome: OutcomeNotSent, Cause: err}
 		}
 		if err := j.Drafted(ctx, d.ID); err != nil {
-			return abandon(ctx, c, d.ID, fmt.Errorf("recording the reply's draft: %w", err))
+			return abandon(ctx, c, d.ID, fmt.Errorf("recording the email's draft: %w", err))
 		}
 	} else {
 		var (
@@ -127,7 +129,7 @@ func Send(ctx context.Context, c *api.Client, from gpa.Address, kr *crypto.KeyRi
 		return abandon(ctx, c, d.ID, fmt.Errorf("recording the send: %w", err))
 	}
 	sendAt := now()
-	err := SendDraft(ctx, c, d, kr, to, r, m)
+	err := SendDraft(ctx, c, d, kr, to, m)
 	switch {
 	case err == nil:
 		return Result{Outcome: OutcomeSent, DraftID: d.ID}
@@ -167,9 +169,9 @@ var errUnsent = fmt.Errorf("%w: %w", ErrAmbiguous, ErrUnsentYet)
 // reads unsent within SendGrace of the send, which may yet complete; it
 // still read unsent once SendGrace had passed, and was deleted.
 var (
-	ErrDraftGone        = errors.New("the reply's draft is gone")
-	ErrUnsentYet        = errors.New("the reply's draft still reads unsent")
-	ErrUnsentAfterGrace = errors.New("the reply's draft still read unsent after the send's grace")
+	ErrDraftGone        = errors.New("the email's draft is gone")
+	ErrUnsentYet        = errors.New("the email's draft still reads unsent")
+	ErrUnsentAfterGrace = errors.New("the email's draft still read unsent after the send's grace")
 )
 
 // Resolve reads back the draft of a send called at sendAt whose outcome was
