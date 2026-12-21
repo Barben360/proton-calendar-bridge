@@ -47,12 +47,18 @@ var fieldOrder = []Field{FieldTitle, FieldTime, FieldLocation, FieldDescription}
 type Invite struct {
 	Kind           InviteKind
 	From, FromName string
-	Events         []ical.Component
+	Events         []InviteEvent
 	Changed        []Field
-	SharedEventID  string
-	SessionKey     []byte // nil: no X-PM-SESSION-KEY
 	Comment        string // CANCEL only, optional
 	Now            time.Time
+}
+
+// InviteEvent is one VEVENT of an Invite with its row's shared event ID
+// and shared session key: Proton gives each exception row its own.
+type InviteEvent struct {
+	Event         ical.Component
+	SharedEventID string
+	SessionKey    []byte // nil: no X-PM-SESSION-KEY (a CANCEL never has one)
 }
 
 // requestKept and cancelKept are the VEVENT properties a REQUEST and a
@@ -155,9 +161,6 @@ func (in Invite) check() (string, error) {
 	if strings.ContainsAny(in.FromName, "\r\n") {
 		return "", errors.New("building an invitation: the organiser's name is malformed")
 	}
-	if in.SharedEventID == "" || strings.ContainsFunc(in.SharedEventID, isControl) {
-		return "", errors.New("building an invitation: the shared event ID is empty or malformed")
-	}
 	if in.Comment != "" && in.Kind != KindCancel {
 		return "", errors.New("building an invitation: a comment goes in a cancellation only")
 	}
@@ -172,17 +175,23 @@ func (in Invite) check() (string, error) {
 	if len(in.Events) == 0 {
 		return "", errors.New("building an invitation: no event")
 	}
+	for _, e := range in.Events {
+		if e.SharedEventID == "" || strings.ContainsFunc(e.SharedEventID, isControl) {
+			return "", errors.New("building an invitation: a shared event ID is empty or malformed")
+		}
+	}
 	return method, nil
 }
 
 // series is events with the master first, the others in their order, and
 // their UID; one UID, at most one master, an ORGANIZER on each and, for a
 // REQUEST, at least one ATTENDEE on each.
-func series(events []ical.Component, request bool) ([]ical.Component, string, error) {
-	var master []ical.Component
-	var others []ical.Component
+func series(events []InviteEvent, request bool) ([]InviteEvent, string, error) {
+	var master []InviteEvent
+	var others []InviteEvent
 	uid := ""
-	for i, e := range events {
+	for i, row := range events {
+		e := row.Event
 		if !strings.EqualFold(e.Name, "VEVENT") {
 			return nil, "", errors.New("building an invitation: an event is not a VEVENT")
 		}
@@ -201,26 +210,27 @@ func series(events []ical.Component, request bool) ([]ical.Component, string, er
 			return nil, "", errors.New("building an invitation: an event has no guest")
 		}
 		if _, ok := e.Get("RECURRENCE-ID"); ok {
-			others = append(others, e)
+			others = append(others, row)
 			continue
 		}
 		if len(master) > 0 {
 			return nil, "", errors.New("building an invitation: two events without RECURRENCE-ID")
 		}
-		master = append(master, e)
+		master = append(master, row)
 	}
 	return append(master, others...), uid, nil
 }
 
-// vevent is e as in's email carries it: the kept properties, then pcb's.
-func (in Invite) vevent(e ical.Component, uid string) ical.Component {
+// vevent is row's event as in's email carries it: the kept properties,
+// then pcb's.
+func (in Invite) vevent(row InviteEvent, uid string) ical.Component {
 	cancel := in.Kind == KindCancel
 	kept := requestKept
 	if cancel {
 		kept = cancelKept
 	}
 	ev := ical.Component{Name: "VEVENT"}
-	for _, p := range e.Props() {
+	for _, p := range row.Event.Props() {
 		name := strings.ToUpper(p.Name)
 		if !kept[name] {
 			continue
@@ -240,9 +250,9 @@ func (in Invite) vevent(e ical.Component, uid string) ical.Component {
 	}
 	ev.Items = append(ev.Items,
 		prop("DTSTAMP", in.Now.UTC().Format("20060102T150405Z")),
-		prop("X-PM-SHARED-EVENT-ID", in.SharedEventID))
-	if !cancel && in.SessionKey != nil {
-		ev.Items = append(ev.Items, prop("X-PM-SESSION-KEY", base64.StdEncoding.EncodeToString(in.SessionKey)))
+		prop("X-PM-SHARED-EVENT-ID", row.SharedEventID))
+	if !cancel && row.SessionKey != nil {
+		ev.Items = append(ev.Items, prop("X-PM-SESSION-KEY", base64.StdEncoding.EncodeToString(row.SessionKey)))
 	}
 	if cancel && in.Comment != "" {
 		ev.Items = append(ev.Items, prop("COMMENT", ical.EscapeText(newlines(in.Comment))))

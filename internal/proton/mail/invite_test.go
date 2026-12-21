@@ -45,10 +45,20 @@ func meeting(t *testing.T) ical.Component {
 	)
 }
 
+// rows are events as rows of one meeting, each with shared event ID
+// shared-1 and no session key.
+func rows(events ...ical.Component) []mail.InviteEvent {
+	var out []mail.InviteEvent
+	for _, e := range events {
+		out = append(out, mail.InviteEvent{Event: e, SharedEventID: "shared-1"})
+	}
+	return out
+}
+
 func newInvite(kind mail.InviteKind, events ...ical.Component) mail.Invite {
 	return mail.Invite{
 		Kind: kind, From: "olive@example.org", FromName: "Olive Organizer",
-		Events: events, SharedEventID: "shared-1", Now: now,
+		Events: rows(events...), Now: now,
 	}
 }
 
@@ -182,7 +192,7 @@ func TestInviteSessionKeyOnlyWhenGiven(t *testing.T) {
 	if p, ok := evs[0].Get("X-PM-SESSION-KEY"); ok {
 		t.Errorf("no session key given, the REQUEST carries %q", p.Line())
 	}
-	in.SessionKey = []byte{1, 2, 3}
+	in.Events[0].SessionKey = []byte{1, 2, 3}
 	_, evs = decoded(t, build(t, in).ICS)
 	if ps := all(evs[0], "X-PM-SESSION-KEY"); len(ps) != 1 || ps[0].Line() != "X-PM-SESSION-KEY:AQID" {
 		t.Errorf("X-PM-SESSION-KEY lines = %+v, want one, AQID", ps)
@@ -192,7 +202,7 @@ func TestInviteSessionKeyOnlyWhenGiven(t *testing.T) {
 func TestInviteCancelKeepList(t *testing.T) {
 	t.Parallel()
 	in := newInvite(mail.KindCancel, meeting(t))
-	in.SessionKey = []byte{1, 2, 3}
+	in.Events[0].SessionKey = []byte{1, 2, 3}
 	in.Comment = "Sorry,\r\nno room"
 	m := build(t, in)
 	if m.Method != "CANCEL" {
@@ -269,6 +279,46 @@ func TestInviteSeriesCarriesExceptions(t *testing.T) {
 	}
 	if _, err := mail.BuildInvite(newInvite(mail.KindUpdate, meeting(t), meeting(t))); err == nil {
 		t.Error("two masters: nil error")
+	}
+}
+
+// Proton gives each exception row its own shared event ID and session key:
+// each VEVENT carries its row's, never another's; a CANCEL never a key.
+func TestInviteSeriesCarriesEachRowsSharedID(t *testing.T) {
+	t.Parallel()
+	in := newInvite(mail.KindUpdate)
+	in.Events = []mail.InviteEvent{
+		{Event: exception(t, "20261216T090000", "20261216T100000", "Europe/Paris"), SharedEventID: "shared-ex1", SessionKey: []byte{2}},
+		{Event: meeting(t), SharedEventID: "shared-master", SessionKey: []byte{1}},
+		{Event: exception(t, "20261223T090000", "20261223T110000", "Europe/Paris"), SharedEventID: "shared-ex2"},
+	}
+	want := []struct{ id, key string }{{"shared-master", "AQ=="}, {"shared-ex1", "Ag=="}, {"shared-ex2", ""}}
+	_, evs := decoded(t, build(t, in).ICS)
+	if len(evs) != 3 {
+		t.Fatalf("%d VEVENTs, want 3", len(evs))
+	}
+	for i, ev := range evs {
+		if ids := all(ev, "X-PM-SHARED-EVENT-ID"); len(ids) != 1 || ids[0].Value != want[i].id {
+			t.Errorf("VEVENT %d X-PM-SHARED-EVENT-ID lines = %+v, want one, %s", i, ids, want[i].id)
+		}
+		keys := all(ev, "X-PM-SESSION-KEY")
+		switch {
+		case want[i].key == "" && len(keys) != 0:
+			t.Errorf("VEVENT %d carries X-PM-SESSION-KEY %+v, want none (its row has no key)", i, keys)
+		case want[i].key != "" && (len(keys) != 1 || keys[0].Value != want[i].key):
+			t.Errorf("VEVENT %d X-PM-SESSION-KEY lines = %+v, want one, %s", i, keys, want[i].key)
+		}
+	}
+
+	in.Kind = mail.KindCancel
+	_, evs = decoded(t, build(t, in).ICS)
+	for i, ev := range evs {
+		if p, _ := ev.Get("X-PM-SHARED-EVENT-ID"); p.Value != want[i].id {
+			t.Errorf("CANCEL VEVENT %d X-PM-SHARED-EVENT-ID = %q, want %s", i, p.Value, want[i].id)
+		}
+		if p, ok := ev.Get("X-PM-SESSION-KEY"); ok {
+			t.Errorf("CANCEL VEVENT %d carries %q", i, p.Line())
+		}
 	}
 }
 
@@ -496,30 +546,35 @@ func TestInviteRefusals(t *testing.T) {
 	bad := map[string]func(*mail.Invite){
 		"no events": func(in *mail.Invite) { in.Events = nil },
 		"no UID": func(in *mail.Invite) {
-			in.Events = []ical.Component{vevent(t, "DTSTART:20261209T080000Z", "ORGANIZER:mailto:o@x", "ATTENDEE:mailto:b@x")}
+			in.Events = rows(vevent(t, "DTSTART:20261209T080000Z", "ORGANIZER:mailto:o@x", "ATTENDEE:mailto:b@x"))
 		},
-		"no ORGANIZER":             func(in *mail.Invite) { in.Events = []ical.Component{noOrganizer} },
-		"no ORGANIZER, cancel":     func(in *mail.Invite) { in.Kind, in.Events = mail.KindCancel, []ical.Component{noOrganizer} },
-		"invitation no ATTENDEE":   func(in *mail.Invite) { in.Events = []ical.Component{noAttendee} },
-		"update no ATTENDEE":       func(in *mail.Invite) { in.Kind, in.Events = mail.KindUpdate, []ical.Component{noAttendee} },
-		"empty From":               func(in *mail.Invite) { in.From = "" },
-		"From with CR LF":          func(in *mail.Invite) { in.From = "olive@example.org\r\nBcc: z@x" },
-		"From with LF":             func(in *mail.Invite) { in.From = "olive@example.org\nBcc: z@x" },
-		"FromName with CR LF":      func(in *mail.Invite) { in.FromName = "Olive\r\nBcc: z@x" },
-		"kind 0":                   func(in *mail.Invite) { in.Kind = 0 },
-		"unknown kind":             func(in *mail.Invite) { in.Kind = 9 },
-		"no shared event ID":       func(in *mail.Invite) { in.SharedEventID = "" },
-		"shared event ID with LF":  func(in *mail.Invite) { in.SharedEventID = "s\nX-EVIL:1" },
+		"no ORGANIZER":            func(in *mail.Invite) { in.Events = rows(noOrganizer) },
+		"no ORGANIZER, cancel":    func(in *mail.Invite) { in.Kind, in.Events = mail.KindCancel, rows(noOrganizer) },
+		"invitation no ATTENDEE":  func(in *mail.Invite) { in.Events = rows(noAttendee) },
+		"update no ATTENDEE":      func(in *mail.Invite) { in.Kind, in.Events = mail.KindUpdate, rows(noAttendee) },
+		"empty From":              func(in *mail.Invite) { in.From = "" },
+		"From with CR LF":         func(in *mail.Invite) { in.From = "olive@example.org\r\nBcc: z@x" },
+		"From with LF":            func(in *mail.Invite) { in.From = "olive@example.org\nBcc: z@x" },
+		"FromName with CR LF":     func(in *mail.Invite) { in.FromName = "Olive\r\nBcc: z@x" },
+		"kind 0":                  func(in *mail.Invite) { in.Kind = 0 },
+		"unknown kind":            func(in *mail.Invite) { in.Kind = 9 },
+		"no shared event ID":      func(in *mail.Invite) { in.Events[0].SharedEventID = "" },
+		"shared event ID with LF": func(in *mail.Invite) { in.Events[0].SharedEventID = "s\nX-EVIL:1" },
+		"an exception without ID": func(in *mail.Invite) {
+			in.Kind, in.Events = mail.KindUpdate, rows(meeting(t), exception(t, "20261216T090000", "20261216T100000", "Europe/Paris"))
+			in.Events[1].SharedEventID = ""
+		},
 		"comment on a REQUEST":     func(in *mail.Invite) { in.Comment = "hi" },
 		"changes on an invitation": func(in *mail.Invite) { in.Changed = []mail.Field{mail.FieldTime} },
 		"unknown field":            func(in *mail.Invite) { in.Kind, in.Changed = mail.KindUpdate, []mail.Field{"colour"} },
-		"zone past the VTIMEZONEs": func(in *mail.Invite) { in.Events = []ical.Component{kickoffIn(t, "22501209T090000")} },
+		"zone past the VTIMEZONEs": func(in *mail.Invite) { in.Events = rows(kickoffIn(t, "22501209T090000")) },
 		"unknown TZID in an EXDATE": func(in *mail.Invite) {
-			in.Events = []ical.Component{kickoff(t, "RRULE:FREQ=DAILY", "EXDATE;TZID=Mars/Base:20261210T090000")}
+			in.Events = rows(kickoff(t, "RRULE:FREQ=DAILY", "EXDATE;TZID=Mars/Base:20261210T090000"))
 		},
 	}
 	for name, mut := range bad {
 		in := good
+		in.Events = slices.Clone(good.Events)
 		mut(&in)
 		if m, err := mail.BuildInvite(in); err == nil {
 			t.Errorf("%s: nil error, ICS:\n%s", name, m.ICS)
