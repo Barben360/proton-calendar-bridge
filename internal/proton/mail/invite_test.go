@@ -422,6 +422,40 @@ func TestInviteVTimezoneSpanBounded(t *testing.T) {
 	}
 }
 
+// A series started years ago in a zone that changed its rules since:
+// the VTIMEZONE covers today's occurrences, not only the years of the
+// dates written (Mexico City dropped summer time in late 2022).
+func TestInviteVTimezoneCoversNow(t *testing.T) {
+	t.Parallel()
+	ev := vevent(t, "UID:m@pcb.test", "DTSTART;TZID=America/Mexico_City:20190107T090000",
+		"DTEND;TZID=America/Mexico_City:20190107T100000", "RRULE:FREQ=WEEKLY", "SUMMARY:Weekly",
+		"ORGANIZER:mailto:olive@example.org", "ATTENDEE:mailto:bob@example.org")
+	cal, _ := decoded(t, build(t, newInvite(mail.KindUpdate, ev)).ICS) // Now: 9 Dec 2026
+	tz, ok := tzids(cal)["America/Mexico_City"]
+	if !ok {
+		t.Fatal("no VTIMEZONE for America/Mexico_City")
+	}
+	for _, at := range []time.Time{
+		time.Date(2026, 7, 6, 15, 0, 0, 0, time.UTC), // a summer occurrence this year
+		time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC),
+		time.Date(2027, 7, 5, 15, 0, 0, 0, time.UTC),
+	} {
+		if got := offsetAt(t, tz, at); got != -6*3600 {
+			t.Errorf("offset at %s = %d, want -21600 (no summer time since 2022)", at, got)
+		}
+	}
+
+	// A single event keeps the span of its own dates: summer 2019 had
+	// summer time.
+	once := vevent(t, "UID:o@pcb.test", "DTSTART;TZID=America/Mexico_City:20190708T090000", "SUMMARY:Once",
+		"ORGANIZER:mailto:olive@example.org", "ATTENDEE:mailto:bob@example.org")
+	cal, _ = decoded(t, build(t, newInvite(mail.KindUpdate, once)).ICS)
+	at := time.Date(2019, 7, 8, 14, 0, 0, 0, time.UTC)
+	if got := offsetAt(t, tzids(cal)["America/Mexico_City"], at); got != -5*3600 {
+		t.Errorf("single event: offset at %s = %d, want -18000", at, got)
+	}
+}
+
 func kickoff(t *testing.T, extra ...string) ical.Component {
 	t.Helper()
 	return vevent(t, append([]string{"UID:k3@pcb.test", "DTSTART;TZID=Europe/Paris:20261209T090000",

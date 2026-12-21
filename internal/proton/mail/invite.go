@@ -105,7 +105,7 @@ func BuildInvite(in Invite) (Message, error) {
 	for _, e := range events {
 		vevents = append(vevents, in.vevent(e, uid))
 	}
-	zones, err := vtimezones(vevents)
+	zones, err := vtimezones(vevents, in.Now)
 	if err != nil {
 		return Message{}, err
 	}
@@ -261,14 +261,20 @@ func (in Invite) vevent(row InviteEvent, uid string) ical.Component {
 }
 
 // vtimezones is one VTIMEZONE per TZID the events use, sorted by TZID.
-// Each covers the times written in its zone, from at most five years
-// before the latest (older occurrences are not what guests act on, and
-// ical.VTimezone cannot check decades of a zone without a fixed rule) to a
-// year after it.
-func vtimezones(events []ical.Component) ([]ical.Component, error) {
+// Each covers the times written in its zone up to the latest, or up to now
+// when the events repeat (the occurrences guests act on are today's, and a
+// zone may have changed its rules since the dates written), from at most
+// five years before that end (older occurrences are not what guests act
+// on, and ical.VTimezone cannot check decades of a zone without a fixed
+// rule) to a year after it.
+func vtimezones(events []ical.Component, now time.Time) ([]ical.Component, error) {
 	times := map[string][]time.Time{}
+	recurring := false
 	for _, ev := range events {
 		for _, p := range ev.Props() {
+			if name := strings.ToUpper(p.Name); name == "RRULE" || name == "RDATE" {
+				recurring = true
+			}
 			tzid, ok := p.Param("TZID")
 			if !ok {
 				continue
@@ -290,6 +296,9 @@ func vtimezones(events []ical.Component) ([]ical.Component, error) {
 	var out []ical.Component
 	for _, tzid := range slices.Sorted(maps.Keys(times)) {
 		first, last := slices.MinFunc(times[tzid], time.Time.Compare), slices.MaxFunc(times[tzid], time.Time.Compare)
+		if recurring && now.After(last) {
+			last = now
+		}
 		if floor := last.AddDate(-5, 0, 0); first.Before(floor) {
 			first = floor
 		}
