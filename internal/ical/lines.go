@@ -11,6 +11,7 @@ package ical
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -41,9 +42,20 @@ func (p Property) WithParam(name, value string) Property {
 	return p
 }
 
-// WithoutParam is p without its parameters called name (case-insensitive).
-func (p Property) WithoutParam(name string) Property {
-	p.Params, _ = dropParam(p.Params, name)
+// KeepParams is p with only its parameters called one of names
+// (case-insensitive), in their order and as written.
+func (p Property) KeepParams(names ...string) Property {
+	var kept []string
+	for _, raw := range splitParams(p.Params) {
+		k, _, ok := strings.Cut(raw, "=")
+		if ok && slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, k) }) {
+			kept = append(kept, raw)
+		}
+	}
+	p.Params = ""
+	if len(kept) > 0 {
+		p.Params = ";" + strings.Join(kept, ";")
+	}
 	return p
 }
 

@@ -78,10 +78,14 @@ var (
 	}
 )
 
-// schedulingParams are CalDAV's own (RFC 6638 §7): never in an iTIP
-// message. pcb serves SCHEDULE-AGENT=CLIENT on every attendee, so a
-// client's body carries it back.
-var schedulingParams = []string{"SCHEDULE-AGENT", "SCHEDULE-STATUS", "SCHEDULE-FORCE-SEND"}
+// attendeeParams and organizerParams are the parameters a REQUEST's
+// ATTENDEE and an email's ORGANIZER keep (design §7.3, a keep-list: a
+// client's own, CalDAV's SCHEDULE-* (RFC 6638 §7) among them, never reach
+// a guest). A CANCEL's ATTENDEE keeps none.
+var (
+	attendeeParams  = []string{"CN", "ROLE", "RSVP", "PARTSTAT", "CUTYPE", "X-PM-TOKEN"}
+	organizerParams = []string{"CN"}
+)
 
 // AttendeeToken is Proton's X-PM-TOKEN of a guest: it ties the ATTENDEE
 // line, encrypted, to the guest's status on the row. uid is the UID as
@@ -239,12 +243,12 @@ func (in Invite) vevent(row InviteEvent, uid string) ical.Component {
 		case name == "ATTENDEE" && cancel:
 			p = ical.Property{Name: p.Name, Value: p.Value}
 		case name == "ATTENDEE":
-			p = withoutScheduling(p).WithParam("RSVP", "TRUE")
+			p = p.KeepParams(attendeeParams...).WithParam("RSVP", "TRUE")
 			if _, ok := p.Param("X-PM-TOKEN"); !ok {
 				p = p.WithParam("X-PM-TOKEN", AttendeeToken(ical.UnescapeText(uid), address(p.Value)))
 			}
 		case name == "ORGANIZER":
-			p = withoutScheduling(p)
+			p = p.KeepParams(organizerParams...)
 		}
 		ev.Items = append(ev.Items, ical.Item{Prop: p})
 	}
@@ -366,13 +370,6 @@ func (in Invite) body(data ical.EventData, summary, start string) string {
 
 func prop(name, value string) ical.Item {
 	return ical.Item{Prop: ical.Property{Name: name, Value: value}}
-}
-
-func withoutScheduling(p ical.Property) ical.Property {
-	for _, name := range schedulingParams {
-		p = p.WithoutParam(name)
-	}
-	return p
 }
 
 // address is a calendar address without its "mailto:".

@@ -249,16 +249,16 @@ func TestPropertyWithParam(t *testing.T) {
 	}
 }
 
-// WithoutParam removes every parameter of that name, quotes respected.
-func TestPropertyWithoutParam(t *testing.T) {
-	p := Property{Name: "ATTENDEE", Params: `;schedule-agent=CLIENT;CN="Doe; Jane";SCHEDULE-AGENT=NONE`, Value: "mailto:jane@x.test"}
-	if got, want := p.WithoutParam("SCHEDULE-AGENT").Line(), `ATTENDEE;CN="Doe; Jane":mailto:jane@x.test`; got != want {
-		t.Errorf("removed: %s, want %s", got, want)
+// KeepParams keeps the parameters named, in their order, quotes respected.
+func TestPropertyKeepParams(t *testing.T) {
+	p := Property{Name: "ATTENDEE", Params: `;X-FOO="a;b";cn="Doe; Jane";EMAIL=j@x.test;Role=CHAIR`, Value: "mailto:jane@x.test"}
+	if got, want := p.KeepParams("CN", "ROLE").Line(), `ATTENDEE;cn="Doe; Jane";Role=CHAIR:mailto:jane@x.test`; got != want {
+		t.Errorf("kept: %s, want %s", got, want)
 	}
-	if got, want := p.WithoutParam("RSVP").Line(), p.Line(); got != want {
-		t.Errorf("absent: %s, want %s", got, want)
+	if got, want := p.KeepParams("RSVP").Line(), "ATTENDEE:mailto:jane@x.test"; got != want {
+		t.Errorf("none kept: %s, want %s", got, want)
 	}
-	if got, want := (Property{Name: "X", Params: ";A=1", Value: "v"}).WithoutParam("a").Line(), "X:v"; got != want {
-		t.Errorf("the only one: %s, want %s", got, want)
+	if got, want := (Property{Name: "X", Value: "v"}).KeepParams("A").Line(), "X:v"; got != want {
+		t.Errorf("no parameter: %s, want %s", got, want)
 	}
 }

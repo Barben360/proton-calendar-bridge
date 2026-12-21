@@ -185,6 +185,30 @@ func TestInviteRequestAttendeesHaveRSVPAndToken(t *testing.T) {
 	}
 }
 
+// ATTENDEE and ORGANIZER reach guests with the parameters design §7.3
+// lists only: a client's own (X-*, EMAIL, X-NUM-GUESTS, SENT-BY,
+// SCHEDULE-*) never do. Other properties keep theirs.
+func TestInviteRequestKeepsOnlyListedParameters(t *testing.T) {
+	t.Parallel()
+	ev := vevent(t, "UID:p@pcb.test", "DTSTART;TZID=Europe/Paris:20261209T090000", "SUMMARY;LANGUAGE=fr:Réunion",
+		`DESCRIPTION;ALTREP="cid:x":Notes`,
+		`ORGANIZER;CN=Olive;SENT-BY="mailto:assistant@example.org";X-FOO=bar:mailto:olive@example.org`,
+		"ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;CN=Bob;X-NUM-GUESTS=2;EMAIL=bob@example.org;"+
+			"X-FOO=bar;RSVP=FALSE;X-PM-TOKEN=tok;SCHEDULE-STATUS=1.2:mailto:bob@example.org")
+	_, evs := decoded(t, build(t, newInvite(mail.KindInvitation, ev)).ICS)
+	for name, want := range map[string]string{
+		"ORGANIZER":   "ORGANIZER;CN=Olive:mailto:olive@example.org",
+		"ATTENDEE":    "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE;CN=Bob;RSVP=TRUE;X-PM-TOKEN=tok:mailto:bob@example.org",
+		"DTSTART":     "DTSTART;TZID=Europe/Paris:20261209T090000",
+		"SUMMARY":     "SUMMARY;LANGUAGE=fr:Réunion",
+		"DESCRIPTION": `DESCRIPTION;ALTREP="cid:x":Notes`,
+	} {
+		if p, _ := evs[0].Get(name); p.Line() != want {
+			t.Errorf("%s = %q, want %q", name, p.Line(), want)
+		}
+	}
+}
+
 func TestInviteSessionKeyOnlyWhenGiven(t *testing.T) {
 	t.Parallel()
 	in := newInvite(mail.KindInvitation, meeting(t))
