@@ -230,7 +230,9 @@ type LoginResult struct {
 // while either is on); MCPMode is the MCP switch in full, MCP being
 // MCPMode != MCPOff. Stopped is set while its serve loop is parked on an
 // error a login cannot fix. Answers is the answers switch: whether pcb
-// sends the replies the account's calendar apps give to invitations.
+// sends the replies the account's calendar apps give to invitations. Invites
+// is the invites switch: whether pcb emails the guests of the meetings the
+// account organises; never on without Answers.
 type AccountInfo struct {
 	ID      string    `json:"id"`
 	Address string    `json:"address"`
@@ -241,6 +243,7 @@ type AccountInfo struct {
 	MCPMode MCPMode   `json:"mcp_mode"`
 	Answers bool      `json:"answers"`
 	Aliases bool      `json:"aliases"`
+	Invites bool      `json:"invites"`
 	Stopped *StopInfo `json:"stopped,omitempty"`
 }
 

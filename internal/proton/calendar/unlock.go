@@ -37,6 +37,10 @@ type Settings struct {
 // (issue #99).
 const PermissionWrite = 16
 
+// permissionOwner is the bits only the member of an owned calendar has:
+// SUPER_OWNER and OWNER (see PermissionWrite).
+const permissionOwner = 1 | 2
+
 // keyFlagPrimary is the bit of a bootstrap calendar key's Flags that marks the
 // key new data is encrypted to (1 active, 2 primary; research B.3).
 const keyFlagPrimary = 2
@@ -87,6 +91,10 @@ func (a *Access) Writable() bool {
 	return a != nil && a.Type == Normal && a.Permissions&PermissionWrite != 0 && a.PassphraseVerified &&
 		a.Primary != nil && a.Signer != nil
 }
+
+// Owned reports whether the calendar is the account's own, not one shared
+// with it: an edit share can be written, but Proton lets nobody invite from it.
+func (a *Access) Owned() bool { return a != nil && a.Permissions&permissionOwner == permissionOwner }
 
 // Gate is the write gate's verdict (ruling M4-R39).
 type Gate int

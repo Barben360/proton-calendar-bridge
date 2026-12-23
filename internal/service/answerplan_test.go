@@ -573,7 +573,7 @@ func TestAnswerAccountNotFoundRefused(t *testing.T) {
 }
 
 // S4: answers are planned only for a PUT on a per-account URL, the switch
-// on.
+// on; invitations too, and never without the answers switch.
 func TestWriteDefaultsAnswersNeedAccountURL(t *testing.T) {
 	a := &calendar.Access{}
 	marked := WithAccountURL(context.Background())
@@ -587,8 +587,12 @@ func TestWriteDefaultsAnswersNeedAccountURL(t *testing.T) {
 		{"a per-account URL, the switch on", marked, true, true},
 		{"a per-account URL, the switch off", marked, false, false},
 	} {
-		if got := writeDefaults(c.ctx, a, testNow, ownTest, c.on).Answers; got != c.want {
-			t.Errorf("%s: Answers = %v, want %v", c.name, got, c.want)
+		d := writeDefaults(c.ctx, a, testNow, ownTest, c.on, false)
+		if d.Answers != c.want || d.Invites {
+			t.Errorf("%s: Answers = %v, Invites = %v, want %v, false", c.name, d.Answers, d.Invites, c.want)
+		}
+		if d := writeDefaults(c.ctx, a, testNow, ownTest, c.on, true); d.Answers != c.want || d.Invites != c.want {
+			t.Errorf("%s, invites on too: Answers = %v, Invites = %v, want %v", c.name, d.Answers, d.Invites, c.want)
 		}
 	}
 	if viaAccountURL(context.Background()) || !viaAccountURL(marked) {

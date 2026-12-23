@@ -1,8 +1,11 @@
 package service_test
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -547,5 +550,231 @@ func TestAnswersToggleChangesETagAndToken(t *testing.T) {
 	etags2, _ := e.listing(t, cal)
 	if etags2["org@x"] != etags0["org@x"] {
 		t.Errorf("flipped back: ETag %q, want the original %q", etags2["org@x"], etags0["org@x"])
+	}
+}
+
+func setInvites(t *testing.T, e *env, answers, invites bool) {
+	t.Helper()
+	if err := store.UpdateState(e.dirs.State, func(s *store.State) error { s.Answers, s.Invites = answers, invites; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// organisedServed is org@x of answersRig as served with answers on before the
+// invites switch existed, byte for byte.
+const organisedServed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//pcb//proton-calendar-bridge//EN\r\nCALSCALE:GREGORIAN\r\n" +
+	"BEGIN:VEVENT\r\nUID:org@x\r\nDTSTAMP:20270115T080000Z\r\nDTSTART:20270115T080000Z\r\nDTEND:20270115T090000Z\r\n" +
+	"ORGANIZER;CN=Me:mailto:pcbfake@proton.local\r\nSUMMARY:Planning\r\n" +
+	"ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=CLIENT:mailto:ann@exam\r\n ple.org\r\n" +
+	"ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=CLIENT:mailto:bob@exam\r\n ple.org\r\n" +
+	"END:VEVENT\r\nEND:VCALENDAR\r\n"
+
+// served is all a client may compare of calendar cal on one family of URLs
+// (ctx), read as its requests do; the ways to read an ETag or a token must
+// agree. org is org@x's body.
+type served struct {
+	etags            map[string]string
+	token, ctag, org string
+}
+
+func (e *env) served(t *testing.T, ctx context.Context, cal string) served {
+	t.Helper()
+	infos, token, err := e.svc.Objects(ctx, cal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := served{etags: map[string]string{}, token: token}
+	for _, o := range infos {
+		out.etags[o.UID] = o.ETag
+		objs, err := e.svc.ObjectsByUID(ctx, cal, []string{o.UID})
+		if err != nil || len(objs) != 1 || objs[0].ETag != o.ETag {
+			t.Errorf("%s: ObjectsByUID = %+v, %v; want the listing's ETag %s", o.UID, objs, err, o.ETag)
+			continue
+		}
+		if o.UID == "org@x" {
+			out.org = string(objs[0].Data)
+		}
+	}
+	all, err := e.svc.Changes(ctx, cal, "")
+	if err != nil || all.Token != token || len(all.Changed) != len(infos) {
+		t.Errorf("Changes = %+v, %v; want the listing's objects and token %s", all, err, token)
+	}
+	for _, o := range all.Changed {
+		if o.ETag != out.etags[o.UID] {
+			t.Errorf("%s: Changes gives ETag %s, the listing %s", o.UID, o.ETag, out.etags[o.UID])
+		}
+	}
+	colls, err := e.svc.Collections(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range colls {
+		if c.ID == cal {
+			out.ctag = c.CTag
+			if c.SyncToken != token {
+				t.Errorf("the collection's token %s, the listing's %s", c.SyncToken, token)
+			}
+		}
+	}
+	return out
+}
+
+func (s served) equal(o served) bool {
+	return maps.Equal(s.etags, o.etags) && s.token == o.token && s.ctag == o.ctag && s.org == o.org
+}
+
+// With the invites switch off nothing of what pcb served before it changes,
+// on either family of URLs; and invites alone in state.json, without answers,
+// is off.
+func TestInvitesOffIsUnchanged(t *testing.T) {
+	t.Parallel()
+	e, cal := answersRig(t)
+	account := service.WithAccountURL(t.Context())
+	off := e.served(t, t.Context(), cal)
+	setInvites(t, e, false, true)
+	if got := e.served(t, account, cal); !got.equal(off) {
+		t.Errorf("invites without answers: served %+v, want as with both off %+v", got, off)
+	}
+	setInvites(t, e, true, false)
+	compat, own := e.served(t, t.Context(), cal), e.served(t, account, cal)
+	if compat.org != organisedServed {
+		t.Errorf("answers on, invites off: served\n%s\nwant\n%s", compat.org, organisedServed)
+	}
+	if !own.equal(compat) {
+		t.Errorf("answers on, invites off: the account's own URLs serve %+v, the compatibility URLs %+v; want the same", own, compat)
+	}
+}
+
+// While invites is on, the meetings the account organises are served on its
+// own URLs without the forced SCHEDULE-AGENT=CLIENT, under other ETags, CTag
+// and tokens; the compatibility URLs, where pcb never invites, serve what
+// they did.
+func TestInvitesViewOnTheAccountsOwnURLsOnly(t *testing.T) {
+	t.Parallel()
+	e, cal := answersRig(t)
+	account := service.WithAccountURL(t.Context())
+	setInvites(t, e, true, false)
+	before := e.served(t, account, cal)
+	setInvites(t, e, true, true)
+	if got := e.served(t, t.Context(), cal); !got.equal(before) || got.org != organisedServed {
+		t.Errorf("the compatibility URLs serve %+v, want as with invites off %+v", got, before)
+	}
+	own := e.served(t, account, cal)
+	if want := strings.ReplaceAll(unfold(organisedServed), ";SCHEDULE-AGENT=CLIENT", ""); unfold(own.org) != want {
+		t.Errorf("the account's own URLs serve\n%s\nwant\n%s", own.org, want)
+	}
+	for uid, old := range before.etags {
+		if own.etags[uid] == old {
+			t.Errorf("%s: the ETag did not change", uid)
+		}
+	}
+	if own.token == before.token || own.ctag == before.ctag {
+		t.Errorf("token %s, CTag %s: unchanged", own.token, own.ctag)
+	}
+	// A client that comes with a token of before reads everything again, once.
+	cs, err := e.svc.Changes(account, cal, before.token)
+	if err != nil || len(cs.Changed) != 3 || cs.Token != own.token {
+		t.Errorf("Changes(token of before the flip) = %+v, %v; want the 3 objects under %s", cs, err, own.token)
+	}
+	if cs, err = e.svc.Changes(account, cal, own.token); err != nil || len(cs.Changed)+len(cs.Deleted) != 0 {
+		t.Errorf("Changes(the new token) = %+v, %v; want nothing", cs, err)
+	}
+	setInvites(t, e, true, false)
+	if got := e.served(t, account, cal); !got.equal(before) {
+		t.Errorf("turned off again: served %+v, want %+v", got, before)
+	}
+}
+
+func unfold(s string) string { return strings.ReplaceAll(s, "\r\n ", "") }
+
+// In a calendar shared with the account pcb never invites, though it can
+// write there: nothing changes with the switch. Permissions are read again
+// while pcb serves, so a calendar that stops being the account's own follows.
+func TestInvitesViewNotInASharedCalendar(t *testing.T) {
+	t.Parallel()
+	e, cal := answersRig(t)
+	account := service.WithAccountURL(t.Context())
+	setInvites(t, e, true, false)
+	before := e.served(t, account, cal)
+	setInvites(t, e, true, true)
+	s := e.serve(t)
+	s.next(t, true)
+	if got := e.served(t, account, cal); strings.Contains(got.org, "SCHEDULE-AGENT") {
+		t.Fatalf("precondition: the account's own calendar still serves\n%s", got.org)
+	}
+	e.f.SetPermissions(cal, 112) // Proton's edit share
+	e.clk.advance(10*time.Minute + time.Second)
+	s.next(t, false)
+	if c := e.collection(t, cal); c.ReadOnly {
+		t.Fatal("precondition: an edit share can be written")
+	}
+	if got := e.served(t, account, cal); !got.equal(before) || got.org != organisedServed {
+		t.Errorf("a shared calendar serves %+v, want as with invites off %+v", got, before)
+	}
+	s.stop(t)
+}
+
+// A calendar app that still holds a meeting served with SCHEDULE-AGENT=CLIENT
+// when the switch goes on cannot save it (412): pcb would keep guests nobody
+// emails. It reads it again, and saves and deletes under the ETag of the URLs
+// it uses, never the other family's.
+func TestInvitesSwitchChangesETagsOfOrganisedMeetings(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+		for _, uid := range []string{"org@x", "org2@x"} {
+			f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600, Color: green,
+				Card: card(uid, "Planning", base, "ORGANIZER;CN=Me:mailto:"+answerMe,
+					"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokann:mailto:ann@example.org",
+					"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokbob:mailto:bob@example.org")})
+		}
+	})
+	own := func(uid string) string { return caldavURL("", answerID, a.cal, service.ObjectName(uid)) }
+	compat := func(uid string) string { return strings.Replace(own(uid), "/dav/"+answerID+"/", "/dav/", 1) }
+	read := func(url string, clients int) (body []byte, etag string) {
+		t.Helper()
+		rec := a.do(t.Context(), http.MethodGet, url, nil)
+		body, etag = rec.Body.Bytes(), rec.Header().Get("ETag")
+		if n := bytes.Count(body, []byte("SCHEDULE-AGENT=CLIENT")); rec.Code != http.StatusOK || etag == "" || n != clients {
+			t.Fatalf("GET %s = %d, ETag %q, SCHEDULE-AGENT=CLIENT %d times, want %d:\n%s", url, rec.Code, etag, n, clients, body)
+		}
+		return body, etag
+	}
+	held, e1 := read(own("org@x"), 2)
+	setInvites(t, a.env, true, true)
+	fresh, e2 := read(own("org@x"), 0)
+	if e2 == e1 {
+		t.Fatal("the ETag did not change with the switch")
+	}
+	for _, req := range []struct {
+		method, url, etag string
+	}{
+		{http.MethodPut, own("org@x"), e1}, {http.MethodDelete, own("org@x"), e1},
+		{http.MethodPut, compat("org@x"), e2}, {http.MethodDelete, compat("org@x"), e2},
+	} {
+		var body []byte
+		if req.method == http.MethodPut {
+			body = edit(t, held, "SUMMARY:Planning", "SUMMARY:Moved")
+		}
+		if rec := a.do(t.Context(), req.method, req.url, body, "If-Match", req.etag); rec.Code != http.StatusPreconditionFailed {
+			t.Errorf("%s %s under the other view's ETag = %d, want 412", req.method, req.url, rec.Code)
+		}
+	}
+	if calls, sent := a.f.SyncCalls(), a.f.SentMail(); len(calls) != 0 || len(sent) != 0 {
+		t.Errorf("refused saves made %d sync calls and sent %d emails, want none", len(calls), len(sent))
+	}
+
+	rec := a.do(t.Context(), http.MethodPut, own("org@x"), edit(t, fresh, "SUMMARY:Planning", "SUMMARY:Planning v2"), "If-Match", e2)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT under the current ETag = %d %s, want 204", rec.Code, rec.Body)
+	}
+	saved, e3 := read(own("org@x"), 0)
+	contains(t, "the saved meeting", saved, "SUMMARY:Planning v2")
+	if rec := a.do(t.Context(), http.MethodDelete, own("org@x"), nil, "If-Match", e3); rec.Code != http.StatusNoContent {
+		t.Errorf("DELETE under the current ETag = %d %s, want 204", rec.Code, rec.Body)
+	}
+	body, e4 := read(compat("org2@x"), 2)
+	rec = a.do(t.Context(), http.MethodPut, compat("org2@x"), edit(t, body, "SUMMARY:Planning", "SUMMARY:Planning v2"), "If-Match", e4)
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("PUT on the compatibility URL under its ETag = %d %s, want 204", rec.Code, rec.Body)
 	}
 }
