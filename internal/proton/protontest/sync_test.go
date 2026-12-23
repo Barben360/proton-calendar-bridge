@@ -15,6 +15,7 @@ import (
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 )
 
@@ -705,7 +706,7 @@ func TestSyncRefusesWhatProtonRefuses(t *testing.T) {
 			}
 			ev["AddedProtonAttendees"] = []any{map[string]any{"Email": "ann@pcb.test", "AddressKeyPacket": base64.StdEncoding.EncodeToString(kp)}}
 		}, 2001},
-		{"invitations (RemovedAttendeeAddresses)", with(func(*card) {}), func(ev map[string]any) {
+		{"a removed guest on a create", with(func(*card) {}), func(ev map[string]any) {
 			ev["RemovedAttendeeAddresses"] = []any{"ann@pcb.test"}
 		}, 2001},
 	}
@@ -882,6 +883,98 @@ func TestSyncUpdateReplacesAttendees(t *testing.T) {
 	}
 	if got := attendees(id); len(got) != 0 {
 		t.Errorf("after an update with Attendees []: %+v, want none", got)
+	}
+}
+
+// An update may remove only the guests the row has before it, named by any
+// spelling with their canonical address.
+func TestSyncRemovesOnlyTheRowsGuests(t *testing.T) {
+	t.Parallel()
+	w := newWriter(t, protontest.Options{})
+	k := newKeys(t)
+	const uid = "removed@pcb.test"
+	c := simple(uid, "0", "Meeting")
+	guest := func(canonical string) map[string]any {
+		return map[string]any{"Token": mail.AttendeeToken(uid, canonical), "Status": 0}
+	}
+	ev := w.create(t, c, k)
+	ev["Attendees"] = []any{guest("annb@gmail.com"), guest("bob@example.org"), guest("cat@example.org")}
+	id := w.mustCreate(t, ev)
+	remove := func(left []any, addresses ...string) int {
+		t.Helper()
+		ev := w.update(t, c, k)
+		ev["Attendees"] = left
+		ev["RemovedAttendeeAddresses"] = addresses
+		return w.entryCode(t, map[string]any{"ID": id, "Event": ev})
+	}
+	left := []any{guest("bob@example.org")}
+	if code := remove(left, "eve@example.org"); code != 2001 {
+		t.Errorf("a guest the row never had: code %d, want 2001", code)
+	}
+	if code := remove(left, "cat@example.org", "eve@example.org"); code != 2001 {
+		t.Errorf("a guest and a stranger: code %d, want 2001", code)
+	}
+	// Neither removed guest is in the Attendees sent: the row before counts.
+	if code := remove(left, "Ann.B+x@gmail.com", "Cat@Example.org"); code != 1000 {
+		t.Fatalf("two guests by other spellings: code %d, want 1000", code)
+	}
+	if code := remove(left, "cat@example.org"); code != 2001 {
+		t.Errorf("a guest already removed: code %d, want 2001", code)
+	}
+	if code := remove(left); code != 1000 {
+		t.Errorf("an empty list: code %d, want 1000", code)
+	}
+}
+
+// An update of a recurring event may name the occurrence it cancels, by one
+// shared signed part of that occurrence.
+func TestSyncCancelledOccurrence(t *testing.T) {
+	t.Parallel()
+	w := newWriter(t, protontest.Options{})
+	k := newKeys(t)
+	const uid = "cancelled@pcb.test"
+	occurrence := []string{"DTSTART:20261113T090000Z", "DTEND:20261113T100000Z", "RECURRENCE-ID:20261113T090000Z", "SEQUENCE:1"}
+	part := signedPart(t, w.signer, fragment(uid, occurrence...))
+	master := simple(uid, "0", "Daily")
+	master.sharedSigned = append(master.sharedSigned, "RRULE:FREQ=DAILY;COUNT=5")
+
+	onCreate := w.create(t, master, k)
+	onCreate["CancelledOccurrenceContent"] = []any{part}
+	if code := w.entryCode(t, map[string]any{"Event": onCreate}); code != 2001 {
+		t.Errorf("on a create: code %d, want 2001", code)
+	}
+	id := w.mustCreate(t, w.create(t, master, k))
+	cancel := func(id string, c card, parts ...any) int {
+		t.Helper()
+		ev := w.update(t, c, k)
+		ev["CancelledOccurrenceContent"] = parts
+		return w.entryCode(t, map[string]any{"ID": id, "Event": ev})
+	}
+	for name, parts := range map[string][]any{
+		"an unsigned part":  {map[string]any{"Type": 2, "Data": fragment(uid, occurrence...)}},
+		"another signer":    {signedPart(t, stranger(t), fragment(uid, occurrence...))},
+		"another part type": {encryptedPart(t, w.signer, fragment(uid, occurrence...), k.shared)},
+		"two parts":         {part, part},
+		"another UID":       {signedPart(t, w.signer, fragment("other@pcb.test", occurrence...))},
+		"no RECURRENCE-ID":  {signedPart(t, w.signer, fragment(uid, master.sharedSigned...))},
+		"not a shared part": {signedPart(t, w.signer, fragment(uid, "RECURRENCE-ID:20261113T090000Z", "SUMMARY:x"))},
+	} {
+		if code := cancel(id, master, parts...); code != 2001 {
+			t.Errorf("%s: code %d, want 2001", name, code)
+		}
+	}
+	if code := cancel(id, master, part); code != 1000 {
+		t.Errorf("the occurrence's signed part: code %d, want 1000", code)
+	}
+
+	exception := simple(uid, "1", "Moved")
+	exception.sharedSigned = occurrence
+	exID := w.mustCreate(t, w.create(t, exception, k))
+	if code := cancel(exID, exception); code != 1000 {
+		t.Fatalf("an exception's update cancelling nothing: code %d, want 1000", code)
+	}
+	if code := cancel(exID, exception, part); code != 2001 {
+		t.Errorf("on an exception's update: code %d, want 2001", code)
 	}
 }
 

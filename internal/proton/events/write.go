@@ -115,6 +115,13 @@ type Body struct {
 	// AddedProtonAttendees are the Proton guests this write adds, omitted
 	// when none.
 	AddedProtonAttendees []AddedAttendee `json:",omitempty"`
+	// RemovedAttendeeAddresses are the guests an update removes, omitted
+	// when none. Read from Proton's public source, not measured live.
+	RemovedAttendeeAddresses []string `json:",omitempty"`
+	// CancelledOccurrenceContent is the shared signed part of the
+	// occurrence an update cancels, omitted when none. Read from Proton's
+	// public source, not measured live.
+	CancelledOccurrenceContent PartList `json:",omitempty"`
 	// Notifications: absent is null, on an update as on a create (never the
 	// row's own) [verified: live 2026-11-13, L.4 #10]; null is the
 	// calendar's defaults; [] none; an array is custom (research D).

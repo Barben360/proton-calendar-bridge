@@ -152,6 +152,47 @@ func captureBody(t *testing.T, ops []events.Op) map[string]json.RawMessage {
 	return m
 }
 
+// The guest fields are left out of the body unless they hold something: a
+// write without guests stays as it was.
+func TestBodyOmitsGuestFieldsWhenEmpty(t *testing.T) {
+	t.Parallel()
+	fields := func(b events.Body) map[string]json.RawMessage {
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	empty := events.Body{
+		WireEvent:                  events.WireEvent{},
+		AddedProtonAttendees:       []events.AddedAttendee{},
+		RemovedAttendeeAddresses:   []string{},
+		CancelledOccurrenceContent: events.PartList{},
+	}
+	for name, b := range map[string]events.Body{"nil": {}, "empty": empty} {
+		m := fields(b)
+		for _, f := range []string{"AddedProtonAttendees", "RemovedAttendeeAddresses", "CancelledOccurrenceContent"} {
+			if v, ok := m[f]; ok {
+				t.Errorf("%s: %s is sent as %s, want it left out", name, f, v)
+			}
+		}
+	}
+	m := fields(events.Body{
+		RemovedAttendeeAddresses:   []string{"bob@example.org"},
+		CancelledOccurrenceContent: events.PartList{{Type: events.PartSigned, Data: "d", Signature: "s"}},
+	})
+	if got := string(m["RemovedAttendeeAddresses"]); got != `["bob@example.org"]` {
+		t.Errorf("RemovedAttendeeAddresses = %s", got)
+	}
+	if got := string(m["CancelledOccurrenceContent"]); got != `[{"Type":2,"Data":"d","Signature":"s"}]` {
+		t.Errorf("CancelledOccurrenceContent = %s", got)
+	}
+}
+
 func TestSyncEnvelope(t *testing.T) {
 	t.Parallel()
 	m := captureBody(t, []events.Op{

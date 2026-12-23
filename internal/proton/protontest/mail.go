@@ -601,8 +601,8 @@ func (f *Fake) backendRaw(path string, hdr http.Header) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-// serveCanonical answers GET /core/v4/addresses/canonical: each address of
-// Emails[] lowercased, a Gmail one also without its dots and its +tag.
+// serveCanonical answers GET /core/v4/addresses/canonical: the canonical
+// form of each address of Emails[].
 func (f *Fake) serveCanonical(w http.ResponseWriter, r *http.Request) {
 	if _, ok := f.whoami(r); !ok {
 		reply(w, http.StatusUnauthorized, http.StatusUnauthorized, "Invalid access token")
@@ -610,12 +610,18 @@ func (f *Fake) serveCanonical(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []any{}
 	for _, e := range r.URL.Query()["Emails[]"] {
-		canon := strings.ToLower(e)
-		if local, ok := strings.CutSuffix(canon, "@gmail.com"); ok {
-			local, _, _ = strings.Cut(local, "+")
-			canon = strings.ReplaceAll(local, ".", "") + "@gmail.com"
-		}
-		out = append(out, map[string]any{"Email": e, "Response": map[string]any{"Code": codeOK, "CanonicalEmail": canon}})
+		out = append(out, map[string]any{"Email": e, "Response": map[string]any{"Code": codeOK, "CanonicalEmail": canonicalEmail(e)}})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"Code": 1001, "Responses": out})
+}
+
+// canonicalEmail is email lowercased, a Gmail one also without its dots and
+// its +tag.
+func canonicalEmail(email string) string {
+	canon := strings.ToLower(email)
+	if local, ok := strings.CutSuffix(canon, "@gmail.com"); ok {
+		local, _, _ = strings.Cut(local, "+")
+		canon = strings.ReplaceAll(local, ".", "") + "@gmail.com"
+	}
+	return canon
 }

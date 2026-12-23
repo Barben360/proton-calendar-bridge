@@ -12,7 +12,9 @@ package protontest
 
 import (
 	"bytes"
+	"crypto/sha1" //nolint:gosec // G505: as Proton computes a guest's token
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,8 +147,11 @@ type SyncEvent struct {
 	// AddedProtonAttendees gives new Proton guests the shared session key,
 	// each packet wrapped to that guest's address key (checked).
 	AddedProtonAttendees []SyncAddedAttendee
-	// RemovedAttendeeAddresses: anything but null or [] is refused.
-	RemovedAttendeeAddresses json.RawMessage
+	// RemovedAttendeeAddresses are guests an update removes (checked).
+	RemovedAttendeeAddresses []string
+	// CancelledOccurrenceContent is the shared signed part of the
+	// occurrence an update of a master cancels (checked).
+	CancelledOccurrenceContent []SyncPart
 	// PersonalEventContent is a personal part (the field name is not
 	// verified, research A.2): refused (2001) unless a lenient LabAnswer
 	// takes it.
@@ -494,8 +499,11 @@ func (tx *syncTx) build(ev SyncEvent, old *eventRec, keys sessionKeys, lenient b
 	if ev.Permissions == nil { // assumption: every bridge sends it (research A.2)
 		return nil, failed(codeInvalid, "fake: Permissions is missing")
 	}
-	if s := string(bytes.TrimSpace(ev.RemovedAttendeeAddresses)); s != "" && s != "null" && s != "[]" {
-		return nil, failed(codeInvalid, "fake: removing attendees is out of scope")
+	if err := removesGuests(ev.RemovedAttendeeAddresses, old); err != nil {
+		return nil, failed(codeInvalid, "fake: RemovedAttendeeAddresses: %v", err)
+	}
+	if err := tx.cancels(ev.CancelledOccurrenceContent, old); err != nil {
+		return nil, failed(codeInvalid, "fake: CancelledOccurrenceContent: %v", err)
 	}
 	for _, a := range ev.AddedProtonAttendees {
 		if err := tx.f.opensShared(a, keys.shared); err != nil {
@@ -716,6 +724,63 @@ type partGroup struct {
 	slots  map[int]slot // part Type → slot
 	key    *crypto.SessionKey
 	needed []int // the Types the list must hold
+}
+
+// removesGuests checks that each address is a guest of old, the row before
+// the update (nil on a create): the row's Attendees hold the token of its
+// canonical address, SHA-1 of the UID followed by it, as Proton's apps
+// compute it. The rule and the code are the fake's (not measured).
+func removesGuests(addresses []string, old *eventRec) error {
+	if len(addresses) == 0 {
+		return nil
+	}
+	if old == nil {
+		return errors.New("a create has no guest to remove")
+	}
+	guests := map[any]bool{}
+	rows, _ := old.parts["Attendees"].([]any)
+	for _, r := range rows {
+		if a, ok := r.(map[string]any); ok {
+			guests[a["Token"]] = true
+		}
+	}
+	for _, email := range addresses {
+		sum := sha1.Sum([]byte(old.cols.UID + canonicalEmail(email))) //nolint:gosec // G401: as Proton computes it
+		if !guests[hex.EncodeToString(sum[:])] {
+			return errors.New("an address that is not a guest of the event")
+		}
+	}
+	return nil
+}
+
+// cancels checks the cancelled occurrence of an update of old, a master: one
+// shared signed part of an occurrence of its UID, signed like the row's
+// parts. The rule and the code are the fake's (not measured).
+func (tx *syncTx) cancels(parts []SyncPart, old *eventRec) error {
+	switch {
+	case len(parts) == 0:
+		return nil
+	case old == nil || old.cols.RecurrenceID != nil:
+		return errors.New("only an update of a main event cancels an occurrence")
+	case len(parts) != 1 || parts[0].Type != 2:
+		return errors.New("not one signed part")
+	}
+	addrKR, err := memberKey(tx.cal)
+	if err != nil {
+		return err
+	}
+	if !verifies([]byte(parts[0].Data), parts[0].Signature, addrKR) {
+		return errors.New("not signed using the address key")
+	}
+	props, err := partProperties(slotSharedSigned, parts[0].Data, false)
+	if err != nil {
+		return err
+	}
+	uid := propValues(props, "UID")[0]
+	if unescapeText(uid) != old.cols.UID || propValues(props, "RECURRENCE-ID") == nil {
+		return errors.New("not an occurrence of the event")
+	}
+	return nil
 }
 
 // openCard checks every part of ev and returns their properties by slot: the

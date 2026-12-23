@@ -105,6 +105,22 @@ func MailAvailable(ctx context.Context, c *api.Client) (bool, error) {
 	return false, fmt.Errorf("asking whether Proton allows mail: %w", err)
 }
 
+// defaultRecipientLimit is the limit when the settings name none.
+const defaultRecipientLimit = 100
+
+// RecipientLimit is how many recipients one email may have, the mail
+// setting RecipientLimit of GET /mail/v4/settings.
+func RecipientLimit(ctx context.Context, c *api.Client) (int, error) {
+	var out struct{ MailSettings struct{ RecipientLimit int } }
+	if err := c.Get(ctx, "/mail/v4/settings", nil, &out); err != nil {
+		return 0, fmt.Errorf("reading the recipient limit: %w", err)
+	}
+	if n := out.MailSettings.RecipientLimit; n > 0 {
+		return n, nil
+	}
+	return defaultRecipientLimit, nil
+}
+
 // Recipient is how an email to one address is sealed: Scheme is
 // InternalScheme (a Proton address), PGPMIMEScheme (an external address
 // with a published key) or ClearScheme; Key is the key to encrypt to (nil
