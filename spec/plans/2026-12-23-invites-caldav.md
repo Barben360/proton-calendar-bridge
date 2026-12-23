@@ -98,9 +98,9 @@ func TestRecipientLimit(t *testing.T) {
   - `store.State.Invites bool` (`json:"invites,omitempty"`), `service.AccountInfo.Invites bool` (`json:"invites"`).
   - `func (h *Hub) SetInvites(ctx context.Context, selector string, on bool) (AccountInfo, error)`: on needs answers on (else exit 2, hint "turn answering on first: `pcb account answers on`") and mail (`needMail`, as `SetAnswers`).
   - `Hub.SetAnswers(…, false)` writes both switches off in one state write.
-  - `func (l *Local) invitesOn() bool`: both switches as `state.json` holds them now; unreadable is off.
+  - `func (l *Local) switches(ctx context.Context) (answers, invites bool)`: both switches as `state.json` holds them now, read once; invites only with answers on and `viaAccountURL`; unreadable is both off.
   - `calKeys.view(answers, invites bool)`: a third view with its own mark in the settings hash. In it, a meeting the account organises renders without the forced `SCHEDULE-AGENT=CLIENT`.
-  - `Defaults.Invites bool`, set by `writeDefaults` as `Answers` is (switch and `viaAccountURL`).
+  - `Defaults.Invites bool`, set by `writeDefaults` as `Answers` is (switch and `viaAccountURL`), and only in a calendar pcb can invite from (`canInvite`: writable and the account's own).
 
 - [ ] **Step 1: Write the failing tests**
 

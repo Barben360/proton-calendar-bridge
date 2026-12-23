@@ -1865,8 +1865,9 @@ func TestLogoutAliasesWipeFailureIsReturnedAndRetried(t *testing.T) {
 	}
 }
 
-// The journal of invitations belongs to the session too: nothing recorded
-// under this one is sent from a later login.
+// The journal of invitations and its switch belong to the session too: nothing
+// recorded under this one is sent from a later login, and a logout turns the
+// switch off, with answers.
 func TestLogoutWipesInvites(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, protontest.Options{})
@@ -1878,11 +1879,19 @@ func TestLogoutWipesInvites(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	st := e.loadState(t)
+	st.Answers, st.Invites = true, true
+	if err := store.SaveState(e.dirs.State, st); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(invites.Path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("invites.sealed remains after logout: %v", err)
+	}
+	if got := e.loadState(t); got.Answers || got.Invites {
+		t.Errorf("a switch is still on after logout: %+v", got)
 	}
 }
 

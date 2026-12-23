@@ -2,6 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/cards"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
@@ -214,5 +217,26 @@ func TestInvitesViewLeavesTheOthersUnchanged(t *testing.T) {
 		if on.etag == other.etag || on.hash == other.hash || on.gen == other.gen {
 			t.Errorf("owned, both on: %+v, want none of %+v", on, other)
 		}
+	}
+}
+
+// A state.json that cannot be read turns no switch on. Only switches itself
+// can tell: a request reads the file before, and is refused when it is damaged.
+func TestSwitchesUnreadableStateIsOff(t *testing.T) {
+	t.Parallel()
+	l := &Local{}
+	l.o.Dirs.State = t.TempDir()
+	if err := store.SaveState(l.o.Dirs.State, store.State{Phase: store.PhaseReady, Answers: true, Invites: true}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithAccountURL(t.Context())
+	if answers, invites := l.switches(ctx); !answers || !invites {
+		t.Fatalf("precondition: switches = %v, %v, want both on", answers, invites)
+	}
+	if err := os.WriteFile(filepath.Join(l.o.Dirs.State, "state.json"), []byte("{damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if answers, invites := l.switches(ctx); answers || invites {
+		t.Errorf("state.json damaged: switches = %v, %v, want both off", answers, invites)
 	}
 }
