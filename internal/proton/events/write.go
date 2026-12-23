@@ -92,6 +92,12 @@ func (l AttendeeList) MarshalJSON() ([]byte, error) {
 	return json.Marshal([]Attendee(l))
 }
 
+// AddedAttendee is a Proton guest new to an event: its address and the
+// row's shared session key wrapped to its first address key (base64), which
+// gives the guest the event without the email's session key (design
+// 2026-12-20-invites §7.4).
+type AddedAttendee struct{ Email, AddressKeyPacket string }
+
 // eventPermissions is the Permissions every bridge sends for its own events
 // (research A.2).
 const eventPermissions = 1
@@ -106,6 +112,9 @@ type Body struct {
 	IsOrganizer *int `json:",omitempty"`
 	// Attendees: re-send the row's {Token, Status, Comment} on an update.
 	Attendees AttendeeList
+	// AddedProtonAttendees are the Proton guests this write adds, omitted
+	// when none.
+	AddedProtonAttendees []AddedAttendee `json:",omitempty"`
 	// Notifications: absent is null, on an update as on a create (never the
 	// row's own) [verified: live 2026-11-13, L.4 #10]; null is the
 	// calendar's defaults; [] none; an array is custom (research D).

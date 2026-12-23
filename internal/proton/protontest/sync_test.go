@@ -698,6 +698,13 @@ func TestSyncRefusesWhatProtonRefuses(t *testing.T) {
 		{"invitations (AddedProtonAttendees)", with(func(*card) {}), func(ev map[string]any) {
 			ev["AddedProtonAttendees"] = []any{map[string]any{"Email": "ann@pcb.test"}}
 		}, 2001},
+		{"an added guest given another key than the row's", with(func(*card) {}), func(ev map[string]any) {
+			kp, err := w.signer.EncryptSessionKey(newKeys(t).shared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev["AddedProtonAttendees"] = []any{map[string]any{"Email": "ann@pcb.test", "AddressKeyPacket": base64.StdEncoding.EncodeToString(kp)}}
+		}, 2001},
 		{"invitations (RemovedAttendeeAddresses)", with(func(*card) {}), func(ev map[string]any) {
 			ev["RemovedAttendeeAddresses"] = []any{"ann@pcb.test"}
 		}, 2001},

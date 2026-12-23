@@ -194,7 +194,8 @@ func RSVP(ctx context.Context, s *session.Session, rec *record.Recorder, o RSVPO
 		}
 	} else {
 		replyPath = "/mail/v4/messages/{draft}"
-		res.Reply, res.DraftStateAfter = sendByDraft(ctx, c, rec, inv, rcp, msg, ok)
+		res.Reply, res.DraftStateAfter = sendByDraft(ctx, c, rec, inv.from, inv.kr,
+			[]mail.Addressee{{Email: inv.organizer, Recipient: rcp}}, msg, ok)
 	}
 	if err := saveStep(rec, "reply", http.MethodPost, replyPath, res.Reply,
 		map[string]any{"Scheme": res.Scheme, "Transport": o.Transport, "DraftStateAfter": res.DraftStateAfter}); err != nil {
@@ -221,22 +222,21 @@ func RSVP(ctx context.Context, s *session.Session, rec *record.Recorder, o RSVPO
 // the draft's state. The answer is the first failed call's (its step in the
 // Note), else the send's. A draft whose ICS did not attach, or whose send
 // definitely failed, is deleted.
-func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, inv invitation, rcp mail.Recipient, msg mail.Message,
-	ok func() Answer) (Answer, string) {
-	to := []mail.Addressee{{Email: inv.organizer, Recipient: rcp}}
+func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, from gpa.Address, kr *crypto.KeyRing,
+	to []mail.Addressee, msg mail.Message, ok func() Answer) (Answer, string) {
 	failed := func(step string, err error) Answer {
 		a := answerOf(err)
 		a.Note = strings.TrimSuffix(step+"; "+a.Note, "; ")
 		return a
 	}
-	d, err := mail.CreateDraft(ctx, c, inv.from, inv.kr, to, msg)
+	d, err := mail.CreateDraft(ctx, c, from, kr, to, msg)
 	if err != nil {
 		return failed("creating the draft", err), ""
 	}
 	if rec != nil {
 		rec.Forbid(d.ID)
 	}
-	if err := mail.AttachICS(ctx, c, inv.kr, &d, msg); err != nil {
+	if err := mail.AttachICS(ctx, c, kr, &d, msg); err != nil {
 		a := failed("attaching the ICS", err)
 		if derr := mail.DeleteDraft(ctx, c, d.ID); derr != nil {
 			a.Note += "; the draft is left: " + answerOf(derr).String()
@@ -244,7 +244,7 @@ func sendByDraft(ctx context.Context, c *api.Client, rec *record.Recorder, inv i
 		return a, ""
 	}
 	var a Answer
-	if err := mail.SendDraft(ctx, c, d, inv.kr, to, msg); err != nil {
+	if err := mail.SendDraft(ctx, c, d, kr, to, msg); err != nil {
 		a = failed("sending the draft", err)
 		// Design F5: a send that definitely did not leave (nothing sent, or
 		// a 4xx) has its draft deleted; an ambiguous one keeps it, its state
@@ -378,6 +378,11 @@ func rowAfter(ctx context.Context, c *api.Client, rec *record.Recorder, o RSVPOp
 
 // saveStep records one step's answer as e21-rsvp-<step>, with extra fields.
 func saveStep(rec *record.Recorder, step, method, path string, a Answer, extra map[string]any) error {
+	return saveAnswer(rec, "e21-rsvp-"+step, method, path, a, extra)
+}
+
+// saveAnswer records a as name: its status and codes, and extra.
+func saveAnswer(rec *record.Recorder, name, method, path string, a Answer, extra map[string]any) error {
 	if rec == nil || a.Status == 0 && a.Note == "" {
 		return nil
 	}
@@ -390,7 +395,7 @@ func saveStep(rec *record.Recorder, step, method, path string, a Answer, extra m
 	if err != nil {
 		return err
 	}
-	_, err = rec.Save("e21-rsvp-"+step, record.Exchange{Method: method, Path: path, Status: a.Status, Body: body, At: time.Now().UTC()})
+	_, err = rec.Save(name, record.Exchange{Method: method, Path: path, Status: a.Status, Body: body, At: time.Now().UTC()})
 	return err
 }
 
