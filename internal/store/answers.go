@@ -102,9 +102,17 @@ const (
 	ActivityAliasUpdated   ActivityKind = "alias-updated"
 	ActivityAliasCancelled ActivityKind = "alias-cancelled"
 	ActivityAliasIgnored   ActivityKind = "alias-ignored"
+	// The emails to the guests of a meeting saved from a calendar app.
+	ActivityInvitationSent           ActivityKind = "invitation-sent"
+	ActivityUpdateSent               ActivityKind = "update-sent"
+	ActivityCancellationSent         ActivityKind = "cancellation-sent"
+	ActivityInvitationNotSent        ActivityKind = "invitation-not-sent"
+	ActivityInvitationOutcomeUnknown ActivityKind = "invitation-outcome-unknown"
+	ActivityInvitationNotRecorded    ActivityKind = "invitation-not-recorded"
+	ActivityGuestsNotTold            ActivityKind = "guests-not-told"
 )
 
-// ActivityEntry is one line of the answers' activity log.
+// ActivityEntry is one line of the activity log.
 type ActivityEntry struct {
 	At                          time.Time
 	Kind                        ActivityKind
@@ -116,6 +124,8 @@ type ActivityEntry struct {
 	Answer  string
 	Emailed bool
 	Held    StatusHeld
+	// Guests are those an invitation's entry is about.
+	Guests []string `json:",omitempty"`
 }
 
 // StatusHeld is whether Proton holds an answer's status: it does (what is

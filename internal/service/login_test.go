@@ -1865,6 +1865,55 @@ func TestLogoutAliasesWipeFailureIsReturnedAndRetried(t *testing.T) {
 	}
 }
 
+// The journal of invitations belongs to the session too: nothing recorded
+// under this one is sent from a later login.
+func TestLogoutWipesInvites(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	invites := store.NewInvites(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	if err := invites.Update(t.Context(), func(l *store.InviteLog) error {
+		l.Runs = append(l.Runs, store.InviteRun{ID: "r1", Step: store.InviteStepPrepared})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(invites.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("invites.sealed remains after logout: %v", err)
+	}
+}
+
+// A wipe of invites.sealed that fails makes the logout return the error; the
+// logout run again, the cause gone, finishes the job.
+func TestLogoutInvitesWipeFailureIsReturnedAndRetried(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	invites := store.NewInvites(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	// A non-empty directory in place of the file cannot be removed.
+	if err := os.MkdirAll(filepath.Join(invites.Path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err == nil {
+		t.Fatal("Logout returned no error though invites.sealed could not be removed")
+	}
+	if err := os.RemoveAll(invites.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(invites.Path, []byte("left over"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatalf("second Logout: %v", err)
+	}
+	if _, err := os.Stat(invites.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("invites.sealed remains after the second logout: %v", err)
+	}
+}
+
 // A logout drops the unfinished answers with answers.sealed: the result
 // counts them by how far each got, so the person learns which may have been
 // emailed and which Proton does not hold. An answer whose status Proton

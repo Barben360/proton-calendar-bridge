@@ -2022,14 +2022,15 @@ func TestSetSwitchSignedOutRefused(t *testing.T) {
 	}
 }
 
-// A directory holding aliases.sealed holds data too: not an abandoned add,
-// however old.
-func TestAbandonedStateKeepsAliases(t *testing.T) {
+// A directory holding aliases.sealed or invites.sealed holds data too: not
+// an abandoned add, however old.
+func TestAbandonedStateKeepsSealedLogs(t *testing.T) {
 	t.Parallel()
 	e := newHubEnv(t)
 	_ = e.open(t).Close()
-	old, aliases := "0000000a", "0000000d"
-	for _, id := range []string{old, aliases} {
+	old, aliases, invites := "0000000a", "0000000d", "0000000e"
+	holds := map[string]string{aliases: "aliases.sealed", invites: "invites.sealed"}
+	for _, id := range []string{old, aliases, invites} {
 		dir := store.AccountDir(e.dirs.State, id)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -2037,8 +2038,8 @@ func TestAbandonedStateKeepsAliases(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "state.lock"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if id == aliases {
-			if err := os.WriteFile(filepath.Join(dir, "aliases.sealed"), []byte("{}"), 0o600); err != nil {
+		if name := holds[id]; name != "" {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -2048,10 +2049,16 @@ func TestAbandonedStateKeepsAliases(t *testing.T) {
 		}
 	}
 	h := e.open(t)
-	if got := h.Accounts(); len(got) != 1 || got[0].ID != aliases {
-		t.Errorf("Accounts = %+v, want only %s listed", got, aliases)
+	var listed []string
+	for _, a := range h.Accounts() {
+		listed = append(listed, a.ID)
 	}
-	if got := e.accountDirs(t); !slices.Equal(got, []string{aliases}) {
-		t.Errorf("accounts/ = %v, want only %s, which holds aliases (and %s gone)", got, aliases, old)
+	slices.Sort(listed)
+	want := []string{aliases, invites}
+	if !slices.Equal(listed, want) {
+		t.Errorf("Accounts = %v, want %v listed", listed, want)
+	}
+	if got := e.accountDirs(t); !slices.Equal(got, want) {
+		t.Errorf("accounts/ = %v, want only %v, which hold data (and %s gone)", got, want, old)
 	}
 }

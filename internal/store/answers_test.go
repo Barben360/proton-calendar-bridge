@@ -47,7 +47,7 @@ func TestAnswersRoundTripSealed(t *testing.T) {
 			Created: at, SendAt: at.Add(time.Minute), Attempts: 2, NextTry: at.Add(time.Hour),
 			Alarms: []store.IntentAlarm{{EventID: "ev", Notifications: json.RawMessage(`[{"Type":1}]`)}},
 		}},
-		Activity: []store.ActivityEntry{{At: at, Kind: store.ActivityReplySent, Title: "Secret planning meeting", Counterparty: "Zed Counterparty", Detail: "ok"}},
+		Activity: []store.ActivityEntry{{At: at, Kind: store.ActivityReplySent, Title: "Secret planning meeting", Counterparty: "Zed Counterparty", Detail: "ok", Guests: []string{"guest@example.test"}}},
 	}
 	setLog(t, a, want)
 	raw, err := os.ReadFile(filepath.Join(state, "answers.sealed"))
@@ -68,6 +68,14 @@ func TestAnswersRoundTripSealed(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(state, "answers.sealed")); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v, %v", fi, err)
+	}
+}
+
+// An entry with no guests is written as before there were any.
+func TestActivityEntryWithoutGuests(t *testing.T) {
+	raw, err := json.Marshal(store.ActivityEntry{Kind: store.ActivityReplySent})
+	if err != nil || bytes.Contains(raw, []byte("Guests")) {
+		t.Errorf("Marshal = %s, %v", raw, err)
 	}
 }
 
