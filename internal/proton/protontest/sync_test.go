@@ -950,10 +950,13 @@ func TestSyncCancelledOccurrence(t *testing.T) {
 		ev["CancelledOccurrenceContent"] = parts
 		return w.entryCode(t, map[string]any{"ID": id, "Event": ev})
 	}
+	// The occurrence's part, valid but for its Type.
+	typed := signedPart(t, w.signer, fragment(uid, occurrence...))
+	typed["Type"] = 3
 	for name, parts := range map[string][]any{
 		"an unsigned part":  {map[string]any{"Type": 2, "Data": fragment(uid, occurrence...)}},
 		"another signer":    {signedPart(t, stranger(t), fragment(uid, occurrence...))},
-		"another part type": {encryptedPart(t, w.signer, fragment(uid, occurrence...), k.shared)},
+		"another part type": {typed},
 		"two parts":         {part, part},
 		"another UID":       {signedPart(t, w.signer, fragment("other@pcb.test", occurrence...))},
 		"no RECURRENCE-ID":  {signedPart(t, w.signer, fragment(uid, master.sharedSigned...))},
