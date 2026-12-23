@@ -898,6 +898,8 @@ When it passes: `macTested` in `internal/doctor/checks.go`, and the "tested in C
 
 ## 18. E24a: what Proton takes from pcb as an organizer (agent runs the probes; the two guests played by the author, or by the agent when the author asks; test account only)
 
+**Done on 2026-12-23**: results in `spec/experiments/E24-organizer-live.md`.
+
 Design `spec/designs/2026-12-20-invites-design.md` §7.1, §7.3 and §13 (https://github.com/Barben360/proton-calendar-bridge/issues/170). Early on purpose: a surprise here changes the CalDAV work. The rules of step 15 apply (roles, never an address; the settle time of 60 s, then 5 minutes; hashed UIDs), and "Acting for the author on the counterparties' side" says what the agent may do. The guests are "the Proton guest" (`PCB_E20_PROTON_ORGANIZER`) and "the external guest" (`PCB_E20_EXTERNAL_ORGANIZER`).
 
 **18.0 Prepare.**
