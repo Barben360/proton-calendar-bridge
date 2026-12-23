@@ -16,6 +16,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/lab/record"
 	"github.com/Barben360/proton-calendar-bridge/internal/lab/session"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 )
 
@@ -271,5 +272,47 @@ func TestOrganizerLookups(t *testing.T) {
 	b, err := json.Marshal(res)
 	if err != nil || strings.Contains(string(b), "1797") || strings.Contains(string(b), guest) {
 		t.Errorf("the result holds a time or the address: %s, %v", b, err)
+	}
+}
+
+// A guest's token is computed from Proton's canonical address, on the row
+// and in the email alike: with the address as typed, Proton does not find
+// the guest when they answer (E24a, a Gmail address with a dot).
+func TestOrganizerInviteCanonicalTokens(t *testing.T) {
+	t.Parallel()
+	r := newOrganizerRig(t)
+	o := r.invite(false)
+	const typed, canonical = "Erin.External+pcb@gmail.com", "erinexternal@gmail.com"
+	o.Guests[1].Email = typed
+	res, err := probe.OrganizerInvite(t.Context(), r.s, nil, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.CanonicalDiffers["external"] || res.CanonicalDiffers["proton"] {
+		t.Errorf("canonical differs = %v, want the external guest's alone", res.CanonicalDiffers)
+	}
+	ics := unfold(r.f.Backend.SentMail()[0].Opened[strings.ToLower(typed)].ICS)
+	_, uid, _ := strings.Cut(ics, "\r\nUID:")
+	uid, _, _ = strings.Cut(uid, "\r\n")
+	want := mail.AttendeeToken(uid, canonical)
+	if !strings.Contains(ics, "X-PM-TOKEN="+want) {
+		t.Errorf("the email lacks the canonical token:\n%s", ics)
+	}
+	calls := r.f.Backend.SyncCalls()
+	if got := calls[1].Body.Events[0].Event.Attendees; len(got) != 2 || got[1].Token != want {
+		t.Errorf("the row's guests = %+v, want the second token %s", got, want)
+	}
+}
+
+// Without the canonical addresses nothing is created and nothing is sent.
+func TestOrganizerInviteCanonicalLookupFails(t *testing.T) {
+	t.Parallel()
+	r := newOrganizerRig(t)
+	r.f.Backend.FailNext(http.MethodGet, "/core/v4/addresses/canonical", http.StatusUnprocessableEntity, 2001, 0)
+	if _, err := probe.OrganizerInvite(t.Context(), r.s, nil, r.invite(false)); err == nil {
+		t.Fatal("no error")
+	}
+	if n, m := len(r.f.Backend.SyncCalls()), len(r.f.Backend.SentMail()); n != 0 || m != 0 {
+		t.Errorf("%d event writes and %d emails, want none", n, m)
 	}
 }

@@ -160,6 +160,41 @@ func LookupRecipient(ctx context.Context, c *api.Client, email string) (Recipien
 	return Recipient{Scheme: gpa.ClearScheme}, nil
 }
 
+// CanonicalEmails is Proton's canonical form of each address, by the
+// address as given: the form a guest's token is computed from
+// (AttendeeToken). For some providers it is more than the lowercased
+// address: Gmail's has no dots. An address without an answer is an error,
+// since a token from another form would lose the guest's answers.
+func CanonicalEmails(ctx context.Context, c *api.Client, emails []string) (map[string]string, error) {
+	if len(emails) == 0 {
+		return map[string]string{}, nil
+	}
+	var out struct {
+		Responses []struct {
+			Email    string
+			Response struct {
+				Code           int
+				CanonicalEmail string
+			}
+		}
+	}
+	if err := c.Get(ctx, "/core/v4/addresses/canonical", url.Values{"Emails[]": emails}, &out); err != nil {
+		return nil, fmt.Errorf("reading canonical addresses: %w", err)
+	}
+	got := map[string]string{}
+	for _, r := range out.Responses {
+		if r.Response.Code == api.CodeOK && r.Response.CanonicalEmail != "" {
+			got[r.Email] = r.Response.CanonicalEmail
+		}
+	}
+	for _, e := range emails {
+		if got[e] == "" {
+			return nil, errors.New("reading canonical addresses: an address has none in the answer")
+		}
+	}
+	return got, nil
+}
+
 // encryptionKey is the first key that is active (Flags has
 // KeyStateActive), alone in its ring; nil when there is none.
 func encryptionKey(keys gpa.PublicKeys) (*crypto.KeyRing, error) {

@@ -143,6 +143,8 @@ func (f *Fake) serveMail(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusForbidden, 9101, "Access token does not have sufficient scope")
 	case route == "GET /core/v4/keys":
 		f.serveKeys(w, r)
+	case route == "GET /core/v4/addresses/canonical":
+		f.serveCanonical(w, r)
 	case route == "GET /mail/v4/messages":
 		f.serveForwardedList(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/mail/v4/messages/") &&
@@ -597,4 +599,23 @@ func (f *Fake) backendRaw(path string, hdr http.Header) ([]byte, error) {
 		return nil, fmt.Errorf("backend: HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(resp.Body)
+}
+
+// serveCanonical answers GET /core/v4/addresses/canonical: each address of
+// Emails[] lowercased, a Gmail one also without its dots and its +tag.
+func (f *Fake) serveCanonical(w http.ResponseWriter, r *http.Request) {
+	if _, ok := f.whoami(r); !ok {
+		reply(w, http.StatusUnauthorized, http.StatusUnauthorized, "Invalid access token")
+		return
+	}
+	out := []any{}
+	for _, e := range r.URL.Query()["Emails[]"] {
+		canon := strings.ToLower(e)
+		if local, ok := strings.CutSuffix(canon, "@gmail.com"); ok {
+			local, _, _ = strings.Cut(local, "+")
+			canon = strings.ReplaceAll(local, ".", "") + "@gmail.com"
+		}
+		out = append(out, map[string]any{"Email": e, "Response": map[string]any{"Code": codeOK, "CanonicalEmail": canon}})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"Code": 1001, "Responses": out})
 }

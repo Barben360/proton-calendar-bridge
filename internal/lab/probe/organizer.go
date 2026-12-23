@@ -78,15 +78,18 @@ type OrganizerInviteOptions struct {
 // OrganizerResult is what each step got. Schemes is how the email was
 // sealed for each guest, by role (or guest-1, guest-2 in a cancel).
 type OrganizerResult struct {
-	Create          Answer            `json:"create"`
-	Schemes         map[string]string `json:"schemes,omitempty"`
-	SessionKeySent  bool              `json:"session_key_sent"`
-	Email           Answer            `json:"email"`
-	DraftStateAfter string            `json:"draft_state_after,omitempty"`
-	AddGuests       Answer            `json:"add_guests"`
-	Delete          Answer            `json:"delete"`
-	Row             RowFacts          `json:"row"`
-	RowNote         string            `json:"row_note,omitempty"`
+	Create  Answer            `json:"create"`
+	Schemes map[string]string `json:"schemes,omitempty"`
+	// CanonicalDiffers says, by role, whether Proton's canonical address is
+	// more than the lowercased one: the guest's token is computed from it.
+	CanonicalDiffers map[string]bool `json:"canonical_differs,omitempty"`
+	SessionKeySent   bool            `json:"session_key_sent"`
+	Email            Answer          `json:"email"`
+	DraftStateAfter  string          `json:"draft_state_after,omitempty"`
+	AddGuests        Answer          `json:"add_guests"`
+	Delete           Answer          `json:"delete"`
+	Row              RowFacts        `json:"row"`
+	RowNote          string          `json:"row_note,omitempty"`
 }
 
 // organizer is the account's side of a probe, unlocked.
@@ -185,6 +188,7 @@ func OrganizerInvite(ctx context.Context, s *session.Session, rec *record.Record
 
 	// Every guest is looked up before anything is written.
 	var to []mail.Addressee
+	var emails []string
 	res.Schemes = map[string]string{}
 	for _, gu := range o.Guests {
 		g.forbid(gu.Email)
@@ -194,6 +198,16 @@ func OrganizerInvite(ctx context.Context, s *session.Session, rec *record.Record
 		}
 		res.Schemes[gu.Role] = schemeName(rcp.Scheme)
 		to = append(to, mail.Addressee{Email: gu.Email, Recipient: rcp})
+		emails = append(emails, gu.Email)
+	}
+	canon, err := mail.CanonicalEmails(ctx, g.c, emails)
+	if err != nil {
+		return res, err
+	}
+	res.CanonicalDiffers = map[string]bool{}
+	for _, gu := range o.Guests {
+		g.forbid(canon[gu.Email])
+		res.CanonicalDiffers[gu.Role] = canon[gu.Email] != strings.ToLower(gu.Email)
 	}
 
 	uid, err := newUID()
@@ -222,7 +236,7 @@ func OrganizerInvite(ctx context.Context, s *session.Session, rec *record.Record
 	stored, invited := append([]ical.Property{}, base...), append([]ical.Property{}, base...)
 	var statuses events.AttendeeList
 	for _, gu := range o.Guests {
-		token := mail.AttendeeToken(uid, gu.Email)
+		token := mail.AttendeeToken(uid, canon[gu.Email])
 		p := ical.Property{Name: "ATTENDEE", Value: "mailto:" + gu.Email,
 			Params: ";CN=" + gu.Email + ";ROLE=REQ-PARTICIPANT;RSVP=TRUE;X-PM-TOKEN=" + token}
 		stored = append(stored, p)

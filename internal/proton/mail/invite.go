@@ -93,7 +93,8 @@ var (
 
 // AttendeeToken is Proton's X-PM-TOKEN of a guest: it ties the ATTENDEE
 // line, encrypted, to the guest's status on the row. uid is the UID as
-// Proton stores it (unescaped).
+// Proton stores it (unescaped); email is the guest's canonical address
+// (CanonicalEmails): Proton finds an answer's guest by it.
 func AttendeeToken(uid, email string) string {
 	sum := sha1.Sum([]byte(uid + strings.ToLower(email))) //nolint:gosec // G401: as Proton computes it
 	return hex.EncodeToString(sum[:])
