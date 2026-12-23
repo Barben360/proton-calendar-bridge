@@ -19,7 +19,7 @@ Does a third-party session (`x-pm-appversion: Other`) get what the web app gets 
 
 | # | Finding | State |
 |---|---|---|
-| F1 | `X-PM-TOKEN` computed from the lowercased address: Proton takes the meeting (200) and never applies the answer of a guest whose canonical address differs (here a Gmail address with a dot) | Fixed for invitations: `mail.CanonicalEmails` (`GET /core/v4/addresses/canonical`). **Open**: `internal/service/aliasplan.go` still computes the other guests' tokens from the lowercased address; whether that matters there is not checked |
+| F1 | `X-PM-TOKEN` computed from the lowercased address: Proton takes the meeting (200) and never applies the answer of a guest whose canonical address differs (here a Gmail address with a dot) | Fixed for invitations: `mail.CanonicalEmails` (`GET /core/v4/addresses/canonical`). Not a bug for invitations received on an alias (code read 2026-12-23): `internal/service/aliasplan.go` computes tokens from the lowercased address, but writes the same one on the `ATTENDEE` line and on the row, and pcb only ever matches one against the other; the guests' answers go to the organizer, so Proton has none to match on that copy |
 | F2 | A Proton address that does not exist answers 422, code **33102**; a domain that does not exist answers 200/1000, no key, as any external address | `mail.ErrUnreachable` covers the first (any lasting 4xx). Narrowing it to this code is left to 3c. pcb cannot warn about the second |
 
 ## Results (2026-12-23, UTC)
