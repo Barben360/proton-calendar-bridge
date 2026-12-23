@@ -16,10 +16,10 @@ import (
 )
 
 // sealedFile is a JSON value of type T sealed in a file, under its own lock.
-// It is what answers.sealed and aliases.sealed share: the envelope, its
-// version, the sealing, the lock and the rules on failure. aad is the
-// prefix of the additional data the sealer authenticates (the sealer's name
-// follows), so that one file cannot be passed for the other's.
+// It is what answers.sealed, aliases.sealed and invites.sealed share: the
+// envelope, its version, the sealing, the lock and the rules on failure. aad
+// is the prefix of the additional data the sealer authenticates (the sealer's
+// name follows), so that one file cannot be passed for another.
 type sealedFile[T any] struct {
 	path, lock, aad string
 	version         int

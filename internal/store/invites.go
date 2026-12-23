@@ -20,11 +20,20 @@ type InviteStep string
 
 // The steps, in order.
 const (
-	InviteStepPrepared InviteStep = "prepared" // recorded, nothing called yet: no email left
-	InviteStepCreated  InviteStep = "created"  // the rows of Created exist: deleted if nothing leaves
-	InviteStepSending  InviteStep = "sending"  // emails are going: each one's Outcome says whether it may have left
-	InviteStepTold     InviteStep = "told"     // the emails are settled: Body remains to be written
-	InviteStepWritten  InviteStep = "written"  // Proton holds Body: nothing to send or write again
+	// No email left. The rows may have been created all the same, the answer
+	// lost: Known tells them from the others.
+	InviteStepPrepared InviteStep = "prepared"
+	// The rows of Created exist: deleted if nothing leaves.
+	InviteStepCreated InviteStep = "created"
+	// Emails are going: each one's Outcome says whether it may have left.
+	InviteStepSending InviteStep = "sending"
+	// No email is left to send: Body remains to be written, or the object
+	// deleted (a nil Body).
+	InviteStepTold InviteStep = "told"
+	// Proton holds Body, or the object is deleted (a nil Body). An email may
+	// still be unknown: it is read back, and an invitation that did not leave
+	// has its guest removed, by another write.
+	InviteStepWritten InviteStep = "written"
 )
 
 // InviteEmailKind is what an email tells its guests.
@@ -68,17 +77,27 @@ type InviteRun struct {
 	ID, CalendarID, UID, Name, Title, From string
 	Step                                   InviteStep
 	Emails                                 []InviteEmail
-	Body                                   []byte    // the object to write, normalised, SEQUENCEs set; nil: delete it
-	Created                                []string  // rows made for the occasion, deleted if nothing leaves
-	Dropped                                []string  // guests added whose invitation did not leave
-	Started, NextTry, Ends                 time.Time // Ends zero: no end
-	Attempts                               int
+	Body                                   []byte // the object to write, normalised, SEQUENCEs set; nil: delete it
+	// Known is the IDs of the UID's rows before the run, recorded at prepared.
+	// After a create whose answer was lost, any other row of the UID without
+	// guests is the run's own.
+	Known                  []string
+	Created                []string  // rows made for the occasion, deleted if nothing leaves
+	Dropped                []string  // guests added whose invitation did not leave
+	Started, NextTry, Ends time.Time // Ends zero: no end
+	Attempts               int
 }
 
-// NotTold is a guest who stays on a meeting and was not told of its change.
+// NotTold is a guest an email did not reach: one who stays on a meeting and
+// was not told of its change or, with Added, one who could not be invited.
 type NotTold struct {
 	CalendarID, UID, Title, Email string
-	Since, Ends                   time.Time // Ends zero: no end
+	RecurrenceID                  *int64 // the occurrence they were not told about; nil: the series or the single meeting
+	// Added: the guest was being added and their invitation did not leave, so
+	// they are not in Proton. The entry only feeds the alert ("add them
+	// again"): no SCHEDULE-STATUS, and not part of the next update.
+	Added       bool
+	Since, Ends time.Time // Ends zero: no end
 }
 
 // SentCount is the recipients of one email sent, kept for the rate.

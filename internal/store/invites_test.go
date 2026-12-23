@@ -73,11 +73,14 @@ func TestInvitesRoundTrip(t *testing.T) {
 				Subject: "Updated invitation", Body: "it moved", ICS: []byte("BEGIN:VCALENDAR"), DraftID: "d1",
 				SendAt: at(1), Outcome: store.InviteOutcomeSending,
 			}},
-			Body: []byte("the object"), Created: []string{"row-1"}, Dropped: []string{"dropped@example.test"},
+			Body: []byte("the object"), Known: []string{"row-0"}, Created: []string{"row-1"}, Dropped: []string{"dropped@example.test"},
 			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2,
 		}},
-		NotTold: []store.NotTold{{CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test", Since: at(5), Ends: at(6)}},
-		Sent:    []store.SentCount{{At: at(-7), Recipients: 3}},
+		NotTold: []store.NotTold{{
+			CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test",
+			RecurrenceID: &rid, Added: true, Since: at(5), Ends: at(6),
+		}},
+		Sent: []store.SentCount{{At: at(-7), Recipients: 3}},
 	}
 	noZeroField(t, "InviteLog", reflect.ValueOf(want))
 	setInvites(t, s, want)

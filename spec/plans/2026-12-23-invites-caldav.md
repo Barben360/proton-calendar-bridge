@@ -156,13 +156,19 @@ type InviteRun struct {
 	Step      InviteStep
 	Emails    []InviteEmail
 	Body      []byte   // the object to write, normalised, SEQUENCEs set; nil: delete it
+	Known     []string // the UID's rows before the run, recorded at "prepared": after a create whose answer was lost, any other row without guests is the run's own
 	Created   []string // rows made for the occasion, deleted if nothing leaves
 	Dropped   []string // guests added whose invitation did not leave
 	Started, NextTry, Ends time.Time
 	Attempts  int
 }
 
-type NotTold struct{ CalendarID, UID, Title, Email string; Since, Ends time.Time }
+type NotTold struct {
+	CalendarID, UID, Title, Email string
+	RecurrenceID *int64 // the occurrence the guest was not told about; nil: the series or the single meeting
+	Added        bool   // being added, their invitation did not leave, so not in Proton: only feeds the alert ("add them again")
+	Since, Ends  time.Time
+}
 
 type InviteLog struct { Runs []InviteRun; NotTold []NotTold; Sent []SentCount } // Sent: the rate, so a restart keeps it
 type SentCount struct { At time.Time; Recipients int }
