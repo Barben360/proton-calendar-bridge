@@ -678,7 +678,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		WriteChallenge(w, f.captchaToken(user), f.o.CaptchaMethods)
 	case strings.HasPrefix(r.URL.Path, "/calendar/"):
 		f.serveCalendar(w, r)
-	case strings.HasPrefix(r.URL.Path, "/mail/") || route == "GET /core/v4/keys":
+	case strings.HasPrefix(r.URL.Path, "/mail/") || route == "GET /core/v4/keys" || route == "GET /core/v4/addresses/canonical":
 		f.serveMail(w, r)
 	case route == "POST /auth/v4/2fa":
 		f.twoFA(w, r)

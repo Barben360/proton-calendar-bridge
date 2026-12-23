@@ -609,3 +609,19 @@ func TestSendDraftErrors(t *testing.T) {
 		t.Errorf("a second send of a sent draft: %v, %d email(s); want a refusal and one email", err, len(r.f.SentMail()))
 	}
 }
+
+func TestCanonicalEmails(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	got, err := mail.CanonicalEmails(t.Context(), r.c, []string{"Bob.B+x@gmail.com", "Dan.D@Example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["Bob.B+x@gmail.com"] != "bobb@gmail.com" || got["Dan.D@Example.org"] != "dan.d@example.org" {
+		t.Errorf("canonical = %v", got)
+	}
+	r.f.FailNext(http.MethodGet, "/core/v4/addresses/canonical", http.StatusUnprocessableEntity, 2001, 0)
+	if got, err := mail.CanonicalEmails(t.Context(), r.c, []string{"bob@gmail.com"}); err == nil {
+		t.Errorf("a refused lookup gave %v, want an error", got)
+	}
+}

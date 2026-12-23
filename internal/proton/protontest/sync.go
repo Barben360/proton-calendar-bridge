@@ -142,13 +142,19 @@ type SyncEvent struct {
 	AttendeesEventContent              []SyncPart
 	Attendees                          []SyncAttendee
 	Notifications, Color               json.RawMessage
-	// Invitations are out of M4's scope: anything but null or [] is refused.
-	AddedProtonAttendees, RemovedAttendeeAddresses json.RawMessage
+	// AddedProtonAttendees gives new Proton guests the shared session key,
+	// each packet wrapped to that guest's address key (checked).
+	AddedProtonAttendees []SyncAddedAttendee
+	// RemovedAttendeeAddresses: anything but null or [] is refused.
+	RemovedAttendeeAddresses json.RawMessage
 	// PersonalEventContent is a personal part (the field name is not
 	// verified, research A.2): refused (2001) unless a lenient LabAnswer
 	// takes it.
 	PersonalEventContent json.RawMessage
 }
+
+// SyncAddedAttendee is a Proton guest an entry adds.
+type SyncAddedAttendee struct{ Email, AddressKeyPacket string }
 
 // SyncPart is a card part as sent: Type 2 clear and signed, 3 encrypted and
 // signed.
@@ -488,9 +494,12 @@ func (tx *syncTx) build(ev SyncEvent, old *eventRec, keys sessionKeys, lenient b
 	if ev.Permissions == nil { // assumption: every bridge sends it (research A.2)
 		return nil, failed(codeInvalid, "fake: Permissions is missing")
 	}
-	for _, raw := range []json.RawMessage{ev.AddedProtonAttendees, ev.RemovedAttendeeAddresses} {
-		if s := string(bytes.TrimSpace(raw)); s != "" && s != "null" && s != "[]" {
-			return nil, failed(codeInvalid, "fake: invitations are out of scope")
+	if s := string(bytes.TrimSpace(ev.RemovedAttendeeAddresses)); s != "" && s != "null" && s != "[]" {
+		return nil, failed(codeInvalid, "fake: removing attendees is out of scope")
+	}
+	for _, a := range ev.AddedProtonAttendees {
+		if err := tx.f.opensShared(a, keys.shared); err != nil {
+			return nil, failed(codeInvalid, "fake: AddedProtonAttendees: %v", err)
 		}
 	}
 	var personal []SyncPart
@@ -1015,4 +1024,25 @@ func nullable(s *string) any {
 
 func sameInstant(a, b *int64) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+// opensShared checks that a's packet opens, with a's own address keys, to
+// the row's shared session key: a guest given another key could not read
+// the event. The codes are the fake's (not measured).
+func (f *Fake) opensShared(a SyncAddedAttendee, shared *crypto.SessionKey) error {
+	kp, err := base64.StdEncoding.DecodeString(a.AddressKeyPacket)
+	if err != nil || len(kp) == 0 || a.Email == "" {
+		return errors.New("an entry has no address or no key packet")
+	}
+	rings, err := f.addressRings(a.Email)
+	if err != nil {
+		return err
+	}
+	for _, kr := range rings {
+		sk, err := kr.DecryptSessionKey(kp)
+		if err == nil && shared != nil && bytes.Equal(sk.Key, shared.Key) {
+			return nil
+		}
+	}
+	return errors.New("a key packet does not open to the shared session key")
 }

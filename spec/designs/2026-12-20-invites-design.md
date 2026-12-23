@@ -151,13 +151,13 @@ pcb compares the client's body with the stored event (`ical.AttendeeChanges` and
 - **`invite.ics`**, `text/calendar; method=REQUEST` or `CANCEL`; `VCALENDAR` with `PRODID` pcb's, `VERSION:2.0`, `METHOD`, `CALSCALE:GREGORIAN`, one `VTIMEZONE` per `TZID` used.
   - REQUEST: the event as stored, without alarms or personal parts: `UID`, `DTSTART`, `DTEND`, `RRULE`, `EXDATE` or `RECURRENCE-ID`, `SEQUENCE`, `DTSTAMP` (now), `SUMMARY`, `LOCATION`, `DESCRIPTION`, `ORGANIZER;CN=…`, each `ATTENDEE` with its `CN` as the client sent it, `ROLE`, `RSVP=TRUE`, `PARTSTAT` and `X-PM-TOKEN`, and `X-PM-SHARED-EVENT-ID`.
   - CANCEL: only `UID`, `DTSTART`, `DTEND`, `SEQUENCE`, `RECURRENCE-ID`, `ORGANIZER`, `RRULE`, `LOCATION`, `SUMMARY`, `COMMENT`, `DTSTAMP`, `X-PM-SHARED-EVENT-ID`, and bare `ATTENDEE` lines.
-- **`X-PM-SESSION-KEY`** (the event's shared session key, in clear inside the ICS) goes in every REQUEST, to every guest of it, as Proton's web app does [call]. One email has one `invite.ics`, and splitting each group by kind of guest would double the emails and stop guests from seeing each other. The key decrypts only this event's shared parts, whose content the guest receives in the same ICS. If the early live check (§13, E24a) shows a Proton guest needs no more than `AddedProtonAttendees`, it is left out for everyone instead. `docs/security.md` says which.
+- **`X-PM-SESSION-KEY`** (the event's shared session key, in clear inside the ICS), which Proton's web app sends, is **left out for everyone**: a Proton guest needs no more than `AddedProtonAttendees` [live, E24a]. `docs/security.md` says so.
 
 ### 7.4 Proton guests
 
 - A guest is a Proton guest when `mail.LookupRecipient` answers the internal scheme (Proton's own rule: internal, or Proton with end-to-end mail encryption off).
 - The sync carries, beside the parts pcb writes today, `AddedProtonAttendees` `[{Email, AddressKeyPacket}]` for newly invited Proton guests (the shared session key as a key packet to the guest's first address key), `RemovedAttendeeAddresses` for removed guests, and, on an occurrence deleted, `CancelledOccurrenceContent`. `events.WireEvent` gains them.
-- `AttendeesEventContent` (the ATTENDEE lines with `X-PM-TOKEN`, without `PARTSTAT`, encrypted with the shared session key) and the clear `Attendees` list `{Token, Status, Comment}` (0 needs action, 1 tentative, 2 declined, 3 accepted) are written as the web app writes them. `X-PM-TOKEN` is the SHA-1 hex of UID and the canonical address, as pcb computes it for replies.
+- `AttendeesEventContent` (the ATTENDEE lines with `X-PM-TOKEN`, without `PARTSTAT`, encrypted with the shared session key) and the clear `Attendees` list `{Token, Status, Comment}` (0 needs action, 1 tentative, 2 declined, 3 accepted) are written as the web app writes them. `X-PM-TOKEN` is the SHA-1 hex of UID and the guest's canonical address, asked of Proton before anything is written (`mail.CanonicalEmails`): with the lowercased address the answer of a Gmail guest with a dot is never applied [live, E24a F1].
 - External guests get no key packet; their answers reach the row through Proton (E20 15.5).
 
 ## 8. Sending during the save
@@ -198,7 +198,7 @@ The emails go in §7.2's order. A failed email does not stop the ones after it, 
 - **Inbox**: an empty calendar collection, always [call, as cal-gateway]: Proton adds invitations to the calendar itself (E20), so the inbox has nothing to hold.
 - **Outbox `POST`**: a `VFREEBUSY` request answers a `C:schedule-response`, one entry per `Recipient`:
   - the account's own addresses: its busy time from its own calendars (the free-busy-query code of decision 0024);
-  - a Proton user: Proton's `busy-schedule` (§7.1, four calls per guest, one per `Type`), when `IsDataAccessible` [call; whether a third-party session may call it is a live check, to check];
+  - a Proton user: Proton's `busy-schedule` (§7.1, four calls per guest, one per `Type`), when `IsDataAccessible` [call; pcb's session may call it, but the one Proton guest tested was not accessible: live, E24a];
   - anyone else, or data not accessible: `3.8;No authority` (RFC 6638 §3.2.9), which Thunderbird shows as unknown.
 
   The request's window is capped at 60 days and its recipients at 20 [call: Thunderbird asks for the view it shows].
@@ -291,7 +291,7 @@ A fresh reviewer read this document as its builder. Its questions, and where eac
 
 | Question | Settled in |
 |---|---|
-| `X-PM-SESSION-KEY` to Proton guests only, yet one email per group | §7.3: to every guest, as Proton, unless E24a shows it unneeded |
+| `X-PM-SESSION-KEY` to Proton guests only, yet one email per group | §7.3: to nobody, E24a showed it unneeded |
 | Several emails in one save, some failing | §7.2 (order: CANCEL first) and §8 (once one email left, Proton is written; failed added guests left out) |
 | A guest pcb cannot reach, on a removal or a delete | §7.2: only added guests block the save |
 | Series with moved occurrences | §7.2: REQUEST carries the exceptions; guest changes follow onto matching exceptions |
