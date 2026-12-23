@@ -233,7 +233,8 @@ type Defaults struct {
 	// that PARTSTAT is ignored as in phase 1.
 	Answers bool
 	// Invites: the guests of a meeting the account organises are emailed.
-	// Set as Answers is, when the invites switch is on too.
+	// Set as Answers is, when the invites switch is on too and pcb can
+	// invite from the calendar (canInvite).
 	Invites bool
 	// Keyless reports whether an email is an address of the account pcb
 	// cannot send from: its key is not unlocked, though clients may be told

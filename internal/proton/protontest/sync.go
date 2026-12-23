@@ -745,6 +745,7 @@ func removesGuests(addresses []string, old *eventRec) error {
 		}
 	}
 	for _, email := range addresses {
+		// Written again on purpose: a check independent of mail.AttendeeToken.
 		sum := sha1.Sum([]byte(old.cols.UID + canonicalEmail(email))) //nolint:gosec // G401: as Proton computes it
 		if !guests[hex.EncodeToString(sum[:])] {
 			return errors.New("an address that is not a guest of the event")

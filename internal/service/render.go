@@ -129,11 +129,17 @@ func (ck *calKeys) marked(calID, mark string) *calKeys {
 	return &v
 }
 
+// canInvite reports whether pcb can email guests from a calendar: one the
+// account may write and that is its own. The served view and the plan
+// (writeDefaults) both ask it, so that a calendar app is never told to email
+// guests pcb emails too.
+func canInvite(a *calendar.Access) bool { return a.Writable() && a.Owned() }
+
 // withViews sets ck's views.
 func withViews(calID string, ck *calKeys) *calKeys {
 	ck.answersView = ck.marked(calID, answersMark)
 	ck.answersView.markOrganised = true
-	if ck.access.Writable() && ck.access.Owned() {
+	if canInvite(ck.access) {
 		ck.invitesView = ck.answersView.marked(calID, invitesMark)
 		ck.invitesView.markOrganised = false
 	}
@@ -315,21 +321,13 @@ func (l *Local) servedKeys(ctx context.Context, id string) *calKeys {
 // switches are the account's answers and invites switches for ctx's request.
 // pcb invites on the account's own URLs only, so on any other the invites
 // switch is off: the two families of URLs serve different ETags and tokens.
+// Both come from one read of state.json; one that cannot be read is both off.
 func (l *Local) switches(ctx context.Context) (answers, invites bool) {
-	return l.answersOn(), viaAccountURL(ctx) && l.invitesOn()
-}
-
-// answersOn is the account's answers switch (state.json).
-func (l *Local) answersOn() bool {
 	st, err := store.LoadState(l.o.Dirs.State)
-	return err == nil && st.Answers
-}
-
-// invitesOn is the account's invites switch (state.json), off without the
-// answers switch.
-func (l *Local) invitesOn() bool {
-	st, err := store.LoadState(l.o.Dirs.State)
-	return err == nil && st.InvitesOn()
+	if err != nil {
+		return false, false
+	}
+	return st.Answers, viaAccountURL(ctx) && st.InvitesOn()
 }
 
 // acquire returns the generation and the keys, counting the caller as a

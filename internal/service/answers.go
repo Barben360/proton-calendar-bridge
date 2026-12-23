@@ -1196,7 +1196,7 @@ func (l *Local) standing(ctx context.Context, w *write, in *store.AnswerIntent) 
 }
 
 // answersSwitch is the account's answers switch, or an error when state.json
-// does not tell (answersOn reads that as off).
+// does not tell (switches reads that as off).
 func (l *Local) answersSwitch() (bool, error) {
 	st, err := store.LoadState(l.o.Dirs.State)
 	if err != nil {

@@ -667,10 +667,14 @@ type accountURLKey struct{}
 
 // WithAccountURL marks ctx as a request on an account's own URLs
 // (/dav/<local-id>/, AccountPath); the CalDAV server marks those requests,
-// never the compatibility URLs'. Only a marked PUT answers an invitation
-// (ruling S4): the compatibility URLs choose the account by password, which
-// OPTIONS does not carry, so calendar-auto-schedule is never advertised
-// there and Thunderbird sends its own reply by email.
+// never the compatibility URLs'. Mark every request, reads included:
+//   - only a marked PUT answers an invitation (ruling S4): the compatibility
+//     URLs choose the account by password, which OPTIONS does not carry, so
+//     calendar-auto-schedule is never advertised there and Thunderbird sends
+//     its own reply by email;
+//   - while the invites switch is on, the mark also selects the bodies, ETags
+//     and sync tokens of every read (Local.switches). Were only writes marked,
+//     the ETag a client read would never match at its next PUT.
 func WithAccountURL(ctx context.Context) context.Context {
 	return context.WithValue(ctx, accountURLKey{}, true)
 }
@@ -685,7 +689,8 @@ func viaAccountURL(ctx context.Context) bool {
 // the sealing keys, the write time, the account's addresses, and whether
 // an invitation's PARTSTAT is an answer and a meeting's guests are emailed:
 // the switch (answers, invites) is on and ctx is a request on the account's
-// own URLs (ruling S4). Invites is never set without answers.
+// own URLs (ruling S4). Invites is never set without answers, nor in a
+// calendar pcb cannot invite from (canInvite), as in the served view.
 func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own func(string) bool, answers, invites bool) Defaults {
 	conv := func(ns []calendar.Notification) []ical.Notification {
 		if ns == nil {
@@ -699,7 +704,7 @@ func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own f
 	}
 	answers = answers && viaAccountURL(ctx)
 	return Defaults{PartDay: conv(a.Settings.DefaultPartDayNotifications), FullDay: conv(a.Settings.DefaultFullDayNotifications),
-		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers, Invites: answers && invites}
+		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers, Invites: answers && invites && canInvite(a)}
 }
 
 // planned is a plan and what sending it needs.
