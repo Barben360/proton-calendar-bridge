@@ -36,11 +36,18 @@ Where the design leaves the builder a choice, or the code showed a gap. Each is 
 |---|---|---|---|
 | P1 | The plan is made twice: once to know whether and whom to email, once under the calendar's lock after the network lookups. A difference in whom to email is 412 | The planner makes no network call, and a slow lookup must not hold the calendar's lock. The answer engine does the same | A client retries a save |
 | P2 | The journal keeps the content to write (the normalised body, SEQUENCEs set), not the sync operations; a retry plans it again on the rows Proton holds then | Operations are sealed to row IDs and keys that may have changed | A change made in Proton's web app between the email and a retried write is overwritten by what guests were told |
-| P3 | The calendar's lock is held from the second plan to the write | Another save or a sync pass between the email and the write would need a merge | That calendar's sync waits while the emails leave, at most `inviteSend` |
+| P3 | The calendar's lock is held from the second plan to the write | Another save or a sync pass between the email and the write would need a merge | That calendar's sync waits for the whole run, the create, the emails and the write: about 330 s at most, with Proton at its slowest. Another save there gets 503 after its 20 s |
 | P4 | `SCHEDULE-AGENT=CLIENT` or `NONE` on an added guest is stored on its `ATTENDEE` line and served back | RFC 6638 §7.1 is about the guest, not one save; not stored, the next save would email them | A parameter Proton's web app may drop on its own edit: that guest is then emailed |
 | P5 | Between this plan and 172, an agent's change to a meeting with guests saves without telling them, as today | §11's `invite` capability does not exist yet | Said in the pull request |
 | P6 | One occurrence changed or deleted together with the series' guests in one PUT sends the series' emails first, then the occurrence's, each group counted apart | The design describes each alone; clients may send both in one body | At most six emails in one save |
-| P7 | `RemovedAttendeeAddresses` (a list of addresses) and `CancelledOccurrenceContent` (a list of card parts without `Author`: the occurrence's shared signed part) are read from source, not measured (E24a, "Not measured") | They need the write path to be probed | E24b steps 4 and 5 (remove a guest, delete an occurrence) must pass before a release ships 171's switch |
+| P7 | `RemovedAttendeeAddresses` (a list of addresses) and `CancelledOccurrenceContent` (a list of card parts without `Author`: the occurrence's shared signed part) are read from source, not measured (E24a, "Not measured") | They need the write path to be probed | E24b steps 4 and 5 (remove a guest, delete an occurrence) must pass before a release ships 171's switch, and the live checks below be made |
+
+Live checks to add to E24b (P7), each on what the code assumes today:
+
+- What the canonical lookup answers for a malformed address, and for one that does not exist.
+- What a send answers when the calendar's address is disabled while pcb serves.
+- Whether Proton changes a row's `ModifyTime` by itself after a create: the row's ETag would change, and the undo of a new meeting would take it for edited.
+- Whether Proton accepts an exception row that is kept and matches no date of a new rule.
 
 ## Review Focus
 
@@ -170,7 +177,7 @@ type NotTold struct {
 	Since, Ends  time.Time
 }
 
-type InviteLog struct { Runs []InviteRun; NotTold []NotTold; Sent []SentCount } // Sent: the rate, so a restart keeps it
+type InviteLog struct { Runs []InviteRun; NotTold []NotTold; Cancelled []Cancelled; Sent []SentCount } // Cancelled: Task 6; Sent: the rate, so a restart keeps it
 type SentCount struct { At time.Time; Recipients int }
 
 func NewInvites(stateDir string, s seal.Sealer) *Invites // Load, Update, Wipe as Answers; invites.sealed, invites.lock, aad "pcb-invites/v1/"
@@ -259,7 +266,7 @@ func TestPlanInviteOffIsToday(t *testing.T) {
 ```
 
 - [ ] **Step 2: Run** `go test ./internal/service -run PlanInvite` — expected: FAIL.
-- [ ] **Step 3: Implement.** Added guests are written as `ATTENDEE;CN=…;ROLE=REQ-PARTICIPANT;RSVP=TRUE;X-PM-TOKEN=…`, without `PARTSTAT`.
+- [ ] **Step 3: Implement.** Added guests are written as `ATTENDEE;CN=…;ROLE=REQ-PARTICIPANT;RSVP=TRUE;X-PM-TOKEN=…`, without `PARTSTAT`; a `ROLE=OPT-PARTICIPANT` the client sends is kept.
 - [ ] **Step 4: Run** `go test ./internal/service ./internal/ical` — expected: PASS, today's planner tests unchanged.
 - [ ] **Step 5: Commit** `✨ Plan whom a save must tell`
 
@@ -355,9 +362,17 @@ func TestInviteNotToldIsToldNext(t *testing.T) {
 
 - [ ] **Step 2: Run** `go test ./internal/service ./internal/caldav -run Invit` — expected: FAIL.
 - [ ] **Step 3: Implement.** A guest in `NotTold` who stays is added to the update group of any save that sends something; a save that sends nothing leaves them.
-- [ ] **Step 4: Serve** `SCHEDULE-STATUS=5.1` on the `ATTENDEE` of each `NotTold` guest; the ETag changes when one is added or cleared. Test: `TestNotToldGuestIsServed`.
+- [ ] **Step 4: Serve** `SCHEDULE-STATUS=5.1` on the `ATTENDEE` of each `NotTold` guest; the ETag changes when one is added or cleared, and so does the calendar's sync token, or no client would read the meeting again. Tests: `TestNotToldGuestIsServed`, `TestNotToldMovesTheSyncToken`.
 - [ ] **Step 5: Run** the same — expected: PASS.
 - [ ] **Step 6: Commit** `✨ Email the guests of a meeting during its save`, then the gate and pull request 2.
+
+Ruled while it was built, beside the text above:
+
+- A run taken up again asks for four drafts at most without Proton saying whether it made them, then gives up what is left to send: each may stay in Proton Mail. Test: `TestInviteTakenUpWithDraftsUnanswered`.
+- The journal keeps the UID and the SEQUENCE of a deleted meeting's cancellation until the meeting is over, a year for a series without end. A new meeting of that UID, an app's Undo, starts one above it, or the guests' calendars would keep it cancelled. Test: `TestInviteAfterACancellationIsNewer`.
+- An unfinished run refuses any other save of its meeting, whatever the URL and the switches, an agent's included. Test: `TestInviteInFlightWhoeverSaves`.
+- A journal that cannot be opened refuses only the saves of an event with guests, with invites on. Test: `TestInviteJournalUnreadable`.
+- A meeting whose cancellation cannot be written (a time zone pcb does not know) is deleted without telling its guests, and the activity names them. Test: `TestInviteUnwritableEmail`.
 
 ---
 
@@ -371,6 +386,15 @@ func TestInviteNotToldIsToldNext(t *testing.T) {
 
 **Interfaces:**
 - Consumes: `InviteGroup.RecurrenceID`, `Body.CancelledOccurrenceContent`, `ical.OccurrenceAt`.
+
+What Task 6 leaves to settle here:
+
+- `PlanTold` keeps every exception row the body does not hold, as one made in Proton meanwhile: the rows a save deletes on purpose must travel in the run.
+- `Stub` and `undoCreate` cover one create, a new meeting's. An exception created before its email needs its own.
+- Six emails (P6) make about 27 records of the journal, at up to 10 s each: more than `MaxWriteDuration` allows.
+- A save that changes nothing visible on a series with exceptions (an alarm, `TRANSP`) must not be refused.
+- Each event of a series' email has the shared event ID of its own row; `writeEmails` gives them all the group's.
+- A series whose only attendee is the account under another spelling has no guests.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -419,6 +443,10 @@ End to end: `TestInviteMoveOccurrence` and `TestInviteDeleteOccurrence` (order o
   - an email at `sending` or `unknown`: `mail.Resolve`. Sent: the run goes on, later emails included. Not sent: as §8's row for that email. Unknown within `mail.SendGrace`: later.
   - `told`: `writeInvited`, until it lands or `Ends` passes.
 - Switch off (`SetInvites` false, or answers off): a run no email of which left ends as not sent; one with an email out is finished; `NotTold` is cleared.
+- A write Proton refuses for good (422), and a run without `Ends` (a series without end), must not block their meeting for ever: `pcb:invitation-in-flight` refuses every other save of it meanwhile.
+- A run taken up again leaves out one guest Proton cannot reach any more, instead of giving up their whole group.
+- `NotTold` after an edit in Proton's web app: the guests removed there, or told by it, are no longer not told.
+- A logout says what it drops of the journal, as it does of `answers.sealed`.
 
 - [ ] **Step 1: Write the failing tests**
 

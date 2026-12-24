@@ -44,9 +44,9 @@ import (
 )
 
 // writeBudget is how long a PUT or DELETE keeps its connection usable: the
-// service's bound on a write (lock wait, refresh and plan, Sync call,
-// read-back; an answer to an invitation is the longest) and a margin for sending the answer (ruling M4-R42: at least
-// 150 s).
+// service's bound on a write (service.MaxWriteDuration: a new meeting whose
+// guests are emailed, then not told in the end, is the longest) and a margin
+// for sending the answer (ruling M4-R42: at least 150 s).
 const writeBudget = service.MaxWriteDuration + 40*time.Second
 
 // extendDeadline gives a write's answer writeBudget from now, past the
