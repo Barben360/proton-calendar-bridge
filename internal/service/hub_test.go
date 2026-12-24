@@ -1887,7 +1887,12 @@ func TestInvitesOffForgetsThoseNotTold(t *testing.T) {
 			h := e.open(t)
 			e.skip(t, h)
 			ra := e.mustLogin(t, h, userA)
-			journal := store.NewInvites(store.AccountDir(e.dirs.State, ra.Account), &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+			// The sealer of the state: DPAPI on Windows, where the Hub chose it.
+			sealer, err := service.NewSealer(e.dirs.State, layoutSealer(t, e), e.cfg.Secrets.KeyFile, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal := store.NewInvites(store.AccountDir(e.dirs.State, ra.Account), sealer)
 			journal.Now = e.clk.Now
 			held := func() store.InviteLog {
 				t.Helper()
