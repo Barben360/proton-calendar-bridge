@@ -9,6 +9,7 @@ import (
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
@@ -67,7 +68,7 @@ func (g *guestCalendar) take(cancel bool, evs []ical.Component) string {
 }
 
 // Ruling R31: saves in a row, each guest's calendar taking every email of them.
-// What the journal keeps between two is WritePlan.Dates and a delete's
+// What the journal keeps between two is WritePlan.LastTold and a delete's
 // SEQUENCE.
 func TestPlanInviteSequenceNeverGoesDown(t *testing.T) {
 	const m = "15T10 COUNT=10"
@@ -216,11 +217,11 @@ func TestPlanInviteSequenceNeverGoesDown(t *testing.T) {
 					t.Errorf("save %d: told\n%s\nwant\n%s", i+1, got, step.want)
 				}
 				s.write(p, d)
-				for _, date := range p.Dates {
+				for _, date := range p.LastTold {
 					if date.UID != planUID || !date.Until.After(d.Now) {
 						t.Errorf("save %d: keeps %+v, want this meeting's date until it is over", i+1, date)
 					}
-					d.LeastDates[date.RecurrenceID] = max(d.LeastDates[date.RecurrenceID], date.Sequence+1)
+					d.LeastDates[*date.RecurrenceID] = max(d.LeastDates[*date.RecurrenceID], date.Sequence+1)
 				}
 			}
 		})
@@ -254,5 +255,33 @@ func TestPlanInviteNewSeriesIsNewerThanItsDates(t *testing.T) {
 	}
 	if got := vevents(t, email(t, p.Invite.Groups[0], d)); !slices.Equal(got, []string{"series#7 15T10 COUNT=10"}) {
 		t.Errorf("dan is told %q, want SEQUENCE 7", got)
+	}
+}
+
+// N4: one record of each thing told, the highest number until the latest end; a
+// run in progress keeps its own, which it may take back.
+func TestMergeTold(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2026, 11, n, 0, 0, 0, 0, time.UTC) }
+	x, sameX, y := int64(1), int64(1), int64(2)
+	got := mergeTold([]store.LastTold{
+		{UID: "a", RecurrenceID: &x, Sequence: 3, Until: day(9)},
+		{UID: "a", RecurrenceID: &sameX, Sequence: 2, Until: day(12)},
+		{UID: "a", Sequence: 4, Until: day(9)},
+		{UID: "a", RecurrenceID: &y, Sequence: 1, Until: day(9)},
+		{UID: "b", RecurrenceID: &x, Sequence: 1, Until: day(9)},
+		{Run: "r", UID: "a", RecurrenceID: &x, Sequence: 5, Until: day(9)},
+		{UID: "a", Sequence: 6, Until: day(8)},
+	})
+	var out []string
+	for _, d := range got {
+		rid := int64(0)
+		if d.RecurrenceID != nil {
+			rid = *d.RecurrenceID
+		}
+		out = append(out, fmt.Sprintf("%s%s/%d#%d until %d", d.Run, d.UID, rid, d.Sequence, d.Until.Day()))
+	}
+	want := []string{"a/1#3 until 12", "a/0#6 until 9", "a/2#1 until 9", "b/1#1 until 9", "ra/1#5 until 9"}
+	if !slices.Equal(out, want) {
+		t.Errorf("kept %q, want %q", out, want)
 	}
 }

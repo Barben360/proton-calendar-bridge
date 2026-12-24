@@ -530,7 +530,7 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 
 	plan := WritePlan{Added: addresses(added), Removed: len(removed)}
 	if master != nil {
-		plan.Dates = datesTold(in.UID, dates, seq, about)
+		plan.LastTold = datesTold(in.UID, dates, seq, about)
 	}
 	for _, g := range guests {
 		if !pl.self(g.email) {

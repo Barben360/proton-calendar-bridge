@@ -175,9 +175,9 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 			t.plan.Invite.Groups = nil
 		}
 		if len(t.plan.Invite.Groups) == 0 {
-			dates := t.plan.Dates
+			told := t.plan.LastTold
 			if t.plan, err = l.planUntold(pre, t); err == nil {
-				t.plan.Dates = dates
+				t.plan.LastTold = told
 				err = l.sendable(pre)
 			}
 			if err != nil {
@@ -189,7 +189,7 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 		if len(t.plan.Ops) == 0 {
 			return PutResult{}, nil
 		}
-		l.keepDates(ctx, w, t.plan.Dates)
+		l.keepTold(ctx, w, t.plan.LastTold)
 		if err := l.execute(ctx, w, uid, t.state.group, t.plan, in == nil); err != nil {
 			return PutResult{}, err
 		}

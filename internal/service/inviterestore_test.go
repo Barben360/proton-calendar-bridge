@@ -143,6 +143,24 @@ func TestInviteSequenceAcrossSaves(t *testing.T) {
 			t.Errorf("bob received %q, want three updates, each newer", got)
 		}
 	})
+	t.Run("a save that tells nobody and fails, tried again", func(t *testing.T) {
+		t.Parallel()
+		a := newSeriesRig(t, nil, bob)
+		plain := a.body(t)
+		noContent(t, a, moving(t, plain, 2, 7200))
+		noContent(t, a, moving(t, plain, 2, 0))
+		for range 3 {
+			a.hook(nil, a.failingSync(0, false))
+			if rec := a.save(t, plain); rec.Code < 500 {
+				t.Fatalf("the save answers %d, want it to fail", rec.Code)
+			}
+		}
+		a.hook(nil, nil)
+		noContent(t, a, plain)
+		if told := a.runs(t).LastTold; len(told) != 1 || told[0].Sequence != 2 || told[0].RecurrenceID == nil || *told[0].RecurrenceID != base+2*week {
+			t.Errorf("the journal holds %+v, want one record of the date, at 2", told)
+		}
+	})
 	t.Run("kept until the date is over", func(t *testing.T) {
 		t.Parallel()
 		a := newSeriesRig(t, nil, bob)

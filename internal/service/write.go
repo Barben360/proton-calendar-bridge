@@ -784,13 +784,13 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 			notTold = append(notTold, n.Email)
 		}
 	}
-	least, dates := 0, map[int64]int(nil)
+	least, toldSeries, dates := 0, 0, map[int64]int(nil)
 	if invites {
-		least, dates = l.newerThan(uid)
+		least, toldSeries, dates = l.newerThan(uid)
 	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold, d.LeastSequence, d.LeastDates = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold, least, dates
+		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold, d.LeastSequence, d.ToldSeries, d.LeastDates = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold, least, toldSeries, dates
 		if l.defaultsHook != nil {
 			l.defaultsHook(d)
 		}
@@ -898,7 +898,7 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	case len(p.Ops) == 0:
 		return PutResult{}, nil
 	}
-	l.keepDates(ctx, w, p.Dates)
+	l.keepTold(ctx, w, p.LastTold)
 	if err := l.execute(ctx, w, in.UID, st.group, p, false); err != nil {
 		return PutResult{}, err
 	}

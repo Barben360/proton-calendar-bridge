@@ -300,9 +300,14 @@ type Defaults struct {
 	LeastSequence int
 	// LeastDates is the same of the dates of a series, by RECURRENCE-ID, that
 	// their guests were told of and that have no row of their own any more
-	// (store.DateTold): the lowest SEQUENCE of what is next said of each, by
+	// (store.LastTold): the lowest SEQUENCE of what is next said of each, by
 	// itself or with the series. Read with Invites only.
 	LeastDates map[int64]int
+	// ToldSeries is the highest SEQUENCE a guest taken off the series was told
+	// (store.LastTold), 0 for none known: above the row's, it is what they are
+	// invited at again, and what a later email of the series is above. Read with
+	// Invites only.
+	ToldSeries int
 	// Statuses are the guests' answers when they were told, by answerKey
 	// (InviteWrite.Statuses): one that changed since is to the new time, and
 	// PlanTold keeps it. nil: none was given since.
@@ -364,9 +369,8 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // Untold is set when a delete tells nobody of a meeting that seems to have
 // guests (UntoldMeeting).
 //
-// Dates are those the write leaves without a row that their guests were told of,
-// or are by Invite, at a SEQUENCE the series does not have (store.DateTold, its Run
-// not set): the journal keeps them.
+// LastTold is what guests were told, or are by Invite, at a SEQUENCE that no row
+// has once written (its Run not set): the journal keeps it.
 //
 // Guests is how many guests the meeting has once written, with
 // Defaults.Invites and whatever is told, the account aside; Added are the
@@ -386,7 +390,7 @@ type WritePlan struct {
 	Guests     int
 	Added      []string
 	Removed    int
-	Dates      []store.DateTold
+	LastTold   []store.LastTold
 }
 
 // UntoldMeeting is a meeting deleted without telling its guests: its title,

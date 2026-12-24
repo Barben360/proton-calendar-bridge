@@ -513,8 +513,8 @@ func (pl *planner) toldOfDates(c ical.Component, list []*seriesDate, own int, mo
 // datesTold are the dates of list the save leaves without a row of their own that
 // the guests know, or are now told of, by a SEQUENCE above seq, the series':
 // nothing in Proton says so any more.
-func datesTold(uid string, list []*seriesDate, seq int, apart []*seriesDate) []store.DateTold {
-	var out []store.DateTold
+func datesTold(uid string, list []*seriesDate, seq int, apart []*seriesDate) []store.LastTold {
+	var out []store.LastTold
 	for _, o := range list {
 		if o.we != nil || o.over {
 			continue
@@ -527,7 +527,7 @@ func datesTold(uid string, list []*seriesDate, seq int, apart []*seriesDate) []s
 			last = max(last, o.seq)
 		}
 		if last > seq {
-			out = append(out, store.DateTold{UID: uid, RecurrenceID: o.rid, Sequence: last, Until: o.until})
+			out = append(out, store.LastTold{UID: uid, RecurrenceID: new(o.rid), Sequence: last, Until: o.until})
 		}
 	}
 	return out
