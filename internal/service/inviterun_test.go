@@ -1133,4 +1133,45 @@ func TestInviteDeleteOfAnUnprovenMeetingIsSaid(t *testing.T) {
 	a.wantQuietLog(t)
 }
 
+// A meeting whose email pcb cannot write, for a time zone it does not know, can
+// be deleted: its guests are not told, and the activity names them. A change of
+// it stays refused.
+func TestInviteUnwritableEmail(t *testing.T) {
+	t.Parallel()
+	rig := func(t *testing.T) *inviteRig {
+		return newInviteRig(t, inviteOptions{seed: func(f *protontest.Fake, cal string) {
+			e := meeting(base, bob, cat)
+			for _, name := range []string{"DTSTART", "DTEND"} {
+				e.Card = strings.Replace(e.Card, name+":", name+";TZID=Mars/Olympus:", 1)
+			}
+			e.Card = strings.ReplaceAll(e.Card, "00Z\r\nDTEND", "00\r\nDTEND")
+			e.Card = strings.ReplaceAll(e.Card, "00Z\r\nSUMMARY", "00\r\nSUMMARY")
+			f.AddEvent(cal, e)
+		}})
+	}
+	t.Run("a delete", func(t *testing.T) {
+		t.Parallel()
+		a := rig(t)
+		wantAnswer(t, a.remove(t), http.StatusNoContent, "")
+		if rows := a.proton(t, meetUID); len(rows) != 0 {
+			t.Errorf("Proton still holds %d rows", len(rows))
+		}
+		a.wantNobodyTold(t)
+		a.wantActivity(t, "guests-not-told "+bob+","+cat)
+		contains(t, "the activity", []byte(a.lastDetail(t)), "deleted without an email")
+		contains(t, "the log", []byte(a.logs.String()), "a meeting was deleted without telling its guests")
+		a.wantQuietLog(t)
+	})
+	t.Run("a change", func(t *testing.T) {
+		t.Parallel()
+		a := rig(t)
+		wantAnswer(t, a.save(t, titled(a.body(t))), http.StatusForbidden, "unknown-tzid")
+		if h := a.wantGuests(t, bob, cat); h.value("SUMMARY") != "Planning" {
+			t.Errorf("Proton holds %q, want the meeting as it was", h.value("SUMMARY"))
+		}
+		a.wantNothing(t)
+		a.wantActivity(t)
+	})
+}
+
 func last[T any](list []T) T { return list[len(list)-1] }

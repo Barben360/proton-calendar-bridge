@@ -110,8 +110,9 @@ func (p WritePlan) needsLookup() bool { return p.Invite != nil || len(p.Unresolv
 //     tell the same guests the same as the plan the lookups were made for,
 //     else ErrPreconditionFailed: the client reads the meeting again. One that
 //     repeats what Proton holds by now is saved already;
-//  4. the guests Proton cannot reach are left out. Nobody left to tell: an
-//     ordinary write;
+//  4. the guests Proton cannot reach are left out, and all of them from a
+//     delete whose email cannot be written (unwritable). Nobody left to tell:
+//     an ordinary write;
 //  5. the checks that need the lock (inviteRefused). Up to there nothing is
 //     sent, written nor recorded, and a caller that hangs up ends it;
 //  6. the run: the journal, the emails, the write (runInvite), which nothing
@@ -164,10 +165,15 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 	if t.plan.stale || !sameTelling(want, t.plan.WritePlan) || quiet && t.plan.Invite != nil || t.plan.Answer != nil || len(t.plan.Personal) > 0 {
 		return PutResult{}, preconditionFailed()
 	}
-	title := "" // for the activity, when nobody is left to tell
+	title, detail := "", skippedDetail // for the activity, when nobody is left to tell
 	if t.plan.Invite != nil {
 		title = titleOf(t.plan.Invite.Groups[0].Events[0])
-		if t.skipped = t.plan.Invite.leaveOut(book.unreachable); len(t.plan.Invite.Groups) == 0 {
+		t.skipped = t.plan.Invite.leaveOut(book.unreachable)
+		if unwritten := l.unwritable(t); len(unwritten) > 0 {
+			t.skipped, detail = append(t.skipped, unwritten...), unwrittenDetail
+			t.plan.Invite.Groups = nil
+		}
+		if len(t.plan.Invite.Groups) == 0 {
 			if t.plan, err = l.planUntold(pre, t); err == nil {
 				err = l.sendable(pre)
 			}
@@ -184,8 +190,11 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 			return PutResult{}, err
 		}
 		l.forgetNotTold(ctx, w, uid)
+		if detail == unwrittenDetail {
+			w.log.Warn("a meeting was deleted without telling its guests: pcb could not write their email", "calendar", calID)
+		}
 		if len(t.skipped) > 0 {
-			l.noteInvites(ctx, calID, l.inviteEntry(title, store.ActivityGuestsNotTold, t.skipped, skippedDetail))
+			l.noteInvites(ctx, calID, l.inviteEntry(title, store.ActivityGuestsNotTold, t.skipped, detail))
 		}
 		return PutResult{Created: t.plan.Created}, nil
 	}
@@ -211,6 +220,30 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 		return PutResult{}, err
 	}
 	return PutResult{Created: t.plan.Created}, nil
+}
+
+// unwrittenDetail is why the activity names the guests of a deleted meeting
+// (unwritable).
+const unwrittenDetail = "deleted without an email: pcb could not write it"
+
+// unwritable are the guests of t, a delete, when the email to them cannot be
+// written, for a time zone pcb does not know, say: no try would ever send it,
+// and the meeting must not stay for it. A change is refused instead.
+func (l *Local) unwritable(t telling) (guests []string) {
+	if !t.plan.Invite.Delete || len(t.plan.Invite.Groups) == 0 {
+		return nil
+	}
+	run, err := l.newInviteRun(t)
+	if err == nil {
+		_, err = l.writeEmails(run, t.state.group)
+	}
+	if err == nil {
+		return nil
+	}
+	for _, g := range t.plan.Invite.Groups {
+		guests = append(guests, g.To...)
+	}
+	return guests
 }
 
 // inviteTurn waits, within the pre-send budget, until the account sends no

@@ -610,21 +610,30 @@ func (l *Local) composeEmails(ctx context.Context, w *write, run *store.InviteRu
 	if err != nil {
 		return fmt.Errorf("%w: %w", errNotTried, err)
 	}
+	made, err := l.writeEmails(run, st.group)
+	if err != nil {
+		return err
+	}
+	return l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) { r.Step, r.Emails = store.InviteStepSending, made })
+}
+
+// writeEmails is run's emails as they are sent, about the rows g.
+func (l *Local) writeEmails(run *store.InviteRun, g cache.Group) ([]store.InviteEmail, error) {
 	made := slices.Clone(run.Emails)
 	for i := range made {
 		e := &made[i]
 		evs, err := eventsOf(e.Events)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		in := mail.Invite{Kind: mailKind(e.Kind), From: run.From, Now: l.o.Now()}
 		for _, f := range e.Changed {
 			in.Changed = append(in.Changed, mail.Field(f))
 		}
 		for _, ev := range evs {
-			id, err := sharedEventID(st.group, e.RecurrenceID)
+			id, err := sharedEventID(g, e.RecurrenceID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			in.Events = append(in.Events, mail.InviteEvent{Event: ev, SharedEventID: id})
 			if organizer, ok := ev.Get("ORGANIZER"); ok {
@@ -635,11 +644,11 @@ func (l *Local) composeEmails(ctx context.Context, w *write, run *store.InviteRu
 		}
 		m, err := mail.BuildInvite(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		e.Subject, e.Body, e.ICS, e.Events, e.Changed = m.Subject, m.Body, m.ICS, nil, nil
 	}
-	return l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) { r.Step, r.Emails = store.InviteStepSending, made })
+	return made, nil
 }
 
 func mailKind(k store.InviteEmailKind) mail.InviteKind {
