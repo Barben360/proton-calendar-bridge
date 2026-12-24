@@ -1351,6 +1351,7 @@ func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (Account
 	if err != nil {
 		return info, err
 	}
+	h.forgetNotTold(ctx, a)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), MaxWriteDuration)
 	defer cancel()
 	ctx, leave, err := a.enterLong(ctx) // an account being removed does not wait for it
@@ -1387,7 +1388,7 @@ func (h *Hub) SetAliases(ctx context.Context, selector string, on bool) (Account
 // needs the answers switch on (a Usage error otherwise: once pcb schedules, a
 // calendar app sends neither replies nor invitations), then Proton to allow
 // mail, as SetAnswers does; nothing is written when either fails. Turning it
-// off writes at once.
+// off writes at once, and forgets the guests an email did not reach.
 func (h *Hub) SetInvites(ctx context.Context, selector string, on bool) (AccountInfo, error) {
 	needAnswers := func() error {
 		return usage("inviting guests needs the answers switch on", "turn answering on first: pcb account answers on")
@@ -1412,7 +1413,21 @@ func (h *Hub) SetInvites(ctx context.Context, selector string, on bool) (Account
 	if err == nil && on && !info.Invites { // answers was turned off while Proton was asked
 		return AccountInfo{}, needAnswers()
 	}
+	if err == nil && !on {
+		if a, err := h.pick(info.ID); err == nil {
+			h.forgetNotTold(ctx, a)
+		}
+	}
 	return info, err
+}
+
+// forgetNotTold drops the guests of a's meetings whom an email did not reach:
+// the invites switch is off, so that no save tells them any more. If that
+// fails they are not shown all the same while it stays off.
+func (h *Hub) forgetNotTold(ctx context.Context, a *hubAccount) {
+	if err := a.local.dropNotTold(ctx); err != nil {
+		h.log().Warn("the invites switch is off but the guests not told could not be forgotten", "account", a.id, "error_class", errorClass(err))
+	}
 }
 
 // needMail is nil when Proton allows mail for the account: a MustAct when it

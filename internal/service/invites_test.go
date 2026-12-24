@@ -3,8 +3,8 @@ package service_test
 // Saving a meeting the account organises, over CalDAV on the account's own
 // URL with the invites switch on, up to the first email: what is refused, and
 // that a refusal leaves nothing behind (no email, no draft, no write, no
-// journal). A save that passes every check ends in the interim refusal
-// (wantTold), where the emails will leave.
+// journal). What becomes of a save that passes every check is in
+// inviterun_test.go.
 
 import (
 	"bytes"
@@ -107,8 +107,8 @@ func newInviteRig(t *testing.T, o inviteOptions) *inviteRig {
 				}
 			}
 		}
-		// Task 6 sends and writes here: the account's turn and the
-		// calendar's lock are held.
+		// The run starts here: the account's turn and the calendar's lock are
+		// held.
 		ended, cancel := context.WithCancel(context.Background())
 		cancel()
 		if _, err := a.svc.HoldAnswers(ended); err == nil {
@@ -243,15 +243,22 @@ func (a *inviteRig) wantNobodyTold(t *testing.T) {
 	}
 }
 
-// wantTold: rec's save passed every check, about to send emails, and ended in
-// the interim refusal: nothing is sent nor written yet.
+// wantTold: rec's save passed every check and succeeded, its emails are the
+// only ones that left, and nothing of it is left to do.
 func (a *inviteRig) wantTold(t *testing.T, rec *httptest.ResponseRecorder, emails ...string) {
 	t.Helper()
-	wantAnswer(t, rec, http.StatusServiceUnavailable, "attendee-change")
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusNoContent {
+		t.Fatalf("answered %d %q, want a success", rec.Code, rec.Body)
+	}
 	if len(a.told) != 1 || !slices.Equal(a.told[0], emails) {
 		t.Errorf("about to tell %v, want once %v", a.told, emails)
 	}
-	a.wantNothing(t)
+	if got := a.emails(); !slices.Equal(got, emails) {
+		t.Errorf("sent %v, want %v", got, emails)
+	}
+	if log, err := a.journal().Load(); err != nil || len(log.Runs) != len(a.log.Runs) || len(log.NotTold) != 0 {
+		t.Errorf("the journal holds the runs %+v and %+v not told, %v; want %+v and nobody", log.Runs, log.NotTold, err, a.log.Runs)
+	}
 }
 
 func isCanonical(req *http.Request) bool {
@@ -338,6 +345,9 @@ func TestInviteRefusals(t *testing.T) {
 			req: add(dan), status: 403, code: "too-many-guests", reason: []string{"2"}, noKeys: true},
 		{name: "more guests than a day's emails", o: inviteOptions{Options: protontest.Options{RecipientLimit: 1000}}, req: create(crowd(301)...),
 			status: 403, code: "too-many-guests", reason: []string{"300"}, noKeys: true},
+		{name: "more guests than a day's emails, the hour's spent too", o: inviteOptions{Options: protontest.Options{RecipientLimit: 1000}},
+			prep: func(t *testing.T, a *inviteRig) { a.counted(t, 30, 1, a.clk.Now()) }, req: create(crowd(301)...),
+			status: 403, code: "too-many-guests", reason: []string{"300"}, free: true},
 		{name: "one more guest than 130, over the limit already", o: inviteOptions{guests: crowd(130)}, req: add(dan),
 			status: 403, code: "too-many-guests", reason: []string{"100"}, noKeys: true},
 		{name: "a new title for 129 guests, one of 130 removed", o: inviteOptions{guests: crowd(130)},
@@ -513,7 +523,7 @@ func TestInviteLookupHumanVerification(t *testing.T) {
 	a.wantNothing(t)
 }
 
-// What is just within each limit is not refused: it reaches the first email.
+// What is just within each limit is not refused: its emails leave.
 func TestInviteWithinTheLimits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -665,6 +675,8 @@ func TestInviteUnreachableGuestWhoStays(t *testing.T) {
 				rec := tc.req(t, a)
 				if tc.emails != nil {
 					a.wantTold(t, rec, tc.emails...)
+					kind, to, _ := strings.Cut(tc.emails[0], ":")
+					a.wantActivity(t, map[string]string{"update": "update", "cancel": "cancellation"}[kind]+"-sent "+to, "guests-not-told "+bob)
 					if len(a.skipped) != 1 || !slices.Equal(a.skipped[0], []string{bob}) {
 						t.Errorf("skipped %v, want %s", a.skipped, bob)
 					}
@@ -674,6 +686,7 @@ func TestInviteUnreachableGuestWhoStays(t *testing.T) {
 				if len(a.told) != 0 || !slices.Equal(a.order(), []string{"sync"}) {
 					t.Errorf("about to tell %v, writes %v; want one write alone", a.told, a.order())
 				}
+				a.wantActivity(t, "guests-not-told "+bob)
 				a.wantNobodyTold(t)
 				tc.check(t, a)
 			})
@@ -834,7 +847,7 @@ func TestInvitePlansWithTheAccountsAddresses(t *testing.T) {
 		a.remove,
 	} {
 		seen = nil
-		wantAnswer(t, req(t), http.StatusServiceUnavailable, "attendee-change")
+		wantAnswer(t, req(t), http.StatusNoContent, "")
 		if len(seen) < 2 {
 			t.Fatalf("planned %d times, want before the lookups and after", len(seen))
 		}
@@ -1210,14 +1223,19 @@ func TestInviteLookupPanicReachesTheGuards(t *testing.T) {
 	t.Parallel()
 	a := newInviteRig(t, inviteOptions{guests: []string{bob, cat}})
 	body := titled(a.body(t))
-	cut := make(chan struct{})
+	other, cut := make(chan struct{}), make(chan struct{})
 	a.hook(nil, func(req *http.Request) (*http.Response, error) {
 		if !isLookup(req) {
 			return nil, nil
 		}
 		if req.URL.Query().Get("Email") == bob {
+			select { // one not started yet would not be there to cut short
+			case <-other:
+			case <-time.After(waitLimit):
+			}
 			lookupPanics()
 		}
+		close(other)
 		select {
 		case <-req.Context().Done():
 			close(cut)

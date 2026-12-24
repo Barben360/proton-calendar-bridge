@@ -4,13 +4,15 @@ package service
 // something or adds one (design 2026-12-20-invites §7.2 and §8). PutObject
 // and DeleteObject plan it first without the network, and hand it over to
 // Local.invite, which has the guests looked up at Proton and refuses, before
-// anything is sent or written, what could not be delivered.
+// anything is sent or written, what could not be delivered; what passes is sent
+// and written by its run (inviterun.go).
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -109,10 +111,10 @@ func (p WritePlan) needsLookup() bool { return p.Invite != nil || len(p.Unresolv
 //     else ErrPreconditionFailed: the client reads the meeting again;
 //  4. the guests Proton cannot reach are left out. Nobody left to tell: an
 //     ordinary write;
-//  5. the checks that need the lock (inviteRefused).
-//
-// Up to there nothing is sent, written nor recorded, and a caller that hangs
-// up ends it.
+//  5. the checks that need the lock (inviteRefused). Up to there nothing is
+//     sent, written nor recorded, and a caller that hangs up ends it;
+//  6. the run: the journal, the emails, the write (runInvite), which nothing
+//     stops any more.
 //
 // Lock order: the turn, then the calendar's lock, as Local.answer.
 func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.Incoming, cond Precondition, first firstPlan) (PutResult, error) {
@@ -158,7 +160,9 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 	if !sameTelling(want, t.plan.WritePlan) || quiet && t.plan.Invite != nil || t.plan.Answer != nil || len(t.plan.Personal) > 0 {
 		return PutResult{}, preconditionFailed()
 	}
+	title := "" // for the activity, when nobody is left to tell
 	if t.plan.Invite != nil {
+		title = titleOf(t.plan.Invite.Groups[0].Events[0])
 		if t.skipped = t.plan.Invite.leaveOut(book.unreachable); len(t.plan.Invite.Groups) == 0 {
 			if t.plan, err = l.planUntold(pre, t); err == nil {
 				err = l.sendable(pre)
@@ -175,6 +179,10 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 		if err := l.execute(ctx, w, uid, t.state.group, t.plan, in == nil); err != nil {
 			return PutResult{}, err
 		}
+		l.forgetNotTold(ctx, w, uid)
+		if len(t.skipped) > 0 {
+			l.noteInvites(ctx, calID, l.inviteEntry(title, store.ActivityGuestsNotTold, t.skipped, skippedDetail))
+		}
 		return PutResult{Created: t.plan.Created}, nil
 	}
 	if err := l.inviteRefused(pre, t); err != nil {
@@ -183,18 +191,22 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 	if err := l.sendable(pre); err != nil {
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
-	// The run goes here: the journal, the emails, the write. preparePut left
-	// the alias of a new meeting (t.name) unrecorded.
-	return PutResult{}, l.refuseTelling(t)
-}
-
-// refuseTelling refuses t, which pcb cannot send yet, before anything is sent
-// or written.
-func (l *Local) refuseTelling(t telling) error {
 	if l.tellHook != nil {
 		l.tellHook(t)
 	}
-	return refusal(&WriteRefusal{Code: RefuseAttendeeChange, Reason: "pcb cannot tell a meeting's guests yet", Status: http.StatusServiceUnavailable})
+	run, err := l.newInviteRun(t)
+	if err != nil {
+		return PutResult{}, err
+	}
+	if t.plan.Created && t.state.hrefOf(uid) != name { // preparePut left it to the run
+		if err := l.recordAlias(ctx, w, name, uid, t.state); err != nil {
+			return PutResult{}, err
+		}
+	}
+	if err := l.runInvite(ctx, w, run, *t.plan.Invite, t.book); err != nil {
+		return PutResult{}, err
+	}
+	return PutResult{Created: t.plan.Created}, nil
 }
 
 // inviteTurn waits, within the pre-send budget, until the account sends no
@@ -283,7 +295,8 @@ func (l *Local) inviteUnsettled(calID, uid string) error {
 // Proton cannot send to.
 //
 // It is refused over the rate too, before anything is asked, so that a looping
-// client costs no lookup. The guests Proton cannot reach are not known then,
+// client costs no lookup; one that would email more guests than a day allows
+// is refused for good instead, as no wait would mend it. The guests Proton cannot reach are not known then,
 // and count; inviteRefused has the last word. A plan that removes a guest and
 // adds one waits for their canonical addresses: they may be the same.
 func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.Incoming, first firstPlan) (want WritePlan, book guestBook, err error) {
@@ -294,8 +307,14 @@ func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.In
 
 	want = first.WritePlan
 	maybeSame := len(first.Unresolved) > 0 && first.Removed > 0
+	early := func(p WritePlan) error {
+		if err := tooManyGuests(p, math.MaxInt); err != nil { // the account's own limit is asked below
+			return err
+		}
+		return l.inviteRate(p.Invite)
+	}
 	if !maybeSame {
-		if err := l.inviteRate(first.Invite); err != nil {
+		if err := early(first.WritePlan); err != nil {
 			return want, book, err
 		}
 	}
@@ -317,7 +336,7 @@ func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.In
 			return want, book, err
 		}
 		if maybeSame {
-			if err := l.inviteRate(want.Invite); err != nil {
+			if err := early(want); err != nil {
 				return want, book, err
 			}
 		}

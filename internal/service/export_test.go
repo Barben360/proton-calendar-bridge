@@ -367,3 +367,29 @@ func (l *Local) HoldAlarms(calID, uid string, eventIDs ...string) (left func() [
 		return out
 	}, func() { l.releaseAlarms(h) }
 }
+
+// ResumeInvite takes up the run the journal holds for the meeting uid of
+// calendar calID, from its step, with nothing but the journal: as what finishes
+// the runs left there does.
+func (l *Local) ResumeInvite(ctx context.Context, calID, uid string) error {
+	release, err := l.lockAnswers(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	w, err := l.beginWrite(ctx, calID)
+	if err != nil {
+		return err
+	}
+	defer w.unlock()
+	log, err := l.invites.Load()
+	if err != nil {
+		return err
+	}
+	for _, run := range log.Runs {
+		if run.CalendarID == calID && run.UID == uid {
+			return l.runInvite(ctx, w, &run, InviteWrite{}, guestBook{})
+		}
+	}
+	return errRunGone
+}

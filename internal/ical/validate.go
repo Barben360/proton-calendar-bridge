@@ -112,10 +112,11 @@ func deferrable(code RefusalCode) bool {
 }
 
 // deferral collects the deferrable refusals of a lenient parse; on is
-// false for ParseWrite, which returns them at once.
+// false for ParseWrite, which returns them at once. tokens keeps the guests'
+// X-PM-TOKEN (ParseJournalled).
 type deferral struct {
-	on    bool
-	first *Refusal
+	on, tokens bool
+	first      *Refusal
 }
 
 // soft returns r, or nil when the parse is lenient and r is deferrable
@@ -365,7 +366,7 @@ func normalise(c Component, n *notes, d *deferral) (we WriteEvent, rid *when, r 
 		case name == "STATUS" && strings.EqualFold(strings.TrimSpace(p.Value), "TENTATIVE"):
 			n.add(noteTentative)
 			continue
-		case name == "ATTENDEE":
+		case name == "ATTENDEE" && !d.tokens:
 			if params, dropped := dropParam(p.Params, "X-PM-TOKEN"); dropped {
 				p.Params = params
 				n.add(noteToken)

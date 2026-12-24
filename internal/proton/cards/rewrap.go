@@ -31,3 +31,17 @@ func Rewrap(addressKeyPacket string, addr, calendar *crypto.KeyRing) (string, er
 	}
 	return base64.StdEncoding.EncodeToString(out), nil
 }
+
+// SessionKeyPacket wraps shared, an event's shared session key, to the key of
+// a guest who has a Proton address, as base64: the AddressKeyPacket of an
+// events.AddedAttendee. The session key never appears in an error.
+func SessionKeyPacket(shared *crypto.SessionKey, to *crypto.KeyRing) (string, error) {
+	if shared == nil || to == nil {
+		return "", errors.New("wrapping an event's session key to a guest: a key is missing")
+	}
+	out, err := to.EncryptSessionKey(shared)
+	if err != nil {
+		return "", errors.New("wrapping an event's session key to a guest failed")
+	}
+	return base64.StdEncoding.EncodeToString(out), nil
+}

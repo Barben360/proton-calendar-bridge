@@ -854,29 +854,40 @@ func (l *Local) sendReply(ctx context.Context, account string, in *store.AnswerI
 // resolveReply reads back the draft of in, whose send was called, within
 // readBackTimeout (mail.Resolve).
 func (l *Local) resolveReply(ctx context.Context, account string, in store.AnswerIntent) mail.Result {
+	return l.resolveDraft(ctx, account, in.DraftID, in.SendAt)
+}
+
+// resolveDraft is resolveReply for the draft draftID of any email, whose send
+// was called at sendAt.
+func (l *Local) resolveDraft(ctx context.Context, account, draftID string, sendAt time.Time) mail.Result {
 	ctx, cancel := context.WithTimeout(ctx, readBackTimeout)
 	defer cancel()
-	return l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeUnknown, DraftID: in.DraftID}, func(ctx context.Context, c *api.Client) mail.Result {
-		return mail.Resolve(ctx, c, in.DraftID, in.SendAt, l.o.Now())
+	return l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeUnknown, DraftID: draftID}, func(ctx context.Context, c *api.Client) mail.Result {
+		return mail.Resolve(ctx, c, draftID, sendAt, l.o.Now())
 	})
 }
 
 // discardDraft deletes the draft of in, which was never sent (StepDrafted),
 // and says what it found: mail.Resolve with no grace to wait for.
 func (l *Local) discardDraft(ctx context.Context, account string, in store.AnswerIntent) mail.Result {
-	in.SendAt = time.Time{}
-	return l.resolveReply(ctx, account, in)
+	return l.resolveDraft(ctx, account, in.DraftID, time.Time{})
 }
 
 // neverSent is the result of a reply pcb gives up before any send of it
 // (in is not at StepSending), for cause: its draft, if there is one, is
 // deleted.
 func (l *Local) neverSent(ctx context.Context, account string, in store.AnswerIntent, cause error) mail.Result {
-	res := mail.Result{Outcome: mail.OutcomeNotSent, DraftID: in.DraftID, Cause: cause}
-	if in.DraftID == "" {
+	return l.giveUpDraft(ctx, account, in.DraftID, cause)
+}
+
+// giveUpDraft is neverSent for the draft draftID ("": none) of any email. It
+// runs even when ctx has ended.
+func (l *Local) giveUpDraft(ctx context.Context, account, draftID string, cause error) mail.Result {
+	res := mail.Result{Outcome: mail.OutcomeNotSent, DraftID: draftID, Cause: cause}
+	if draftID == "" {
 		return res
 	}
-	draft := l.discardDraft(ctx, account, in)
+	draft := l.resolveDraft(context.WithoutCancel(ctx), account, draftID, time.Time{})
 	if draft.Outcome == mail.OutcomeSent {
 		return draft
 	}

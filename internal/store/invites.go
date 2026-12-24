@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
@@ -61,9 +65,14 @@ const (
 
 // InviteEmail is one email of a run.
 type InviteEmail struct {
-	Kind          InviteEmailKind
-	To            []string // addresses, as the body spells them
-	RecurrenceID  *int64   // nil: the series or the single meeting
+	Kind         InviteEmailKind
+	To           []string // addresses, as the body spells them
+	RecurrenceID *int64   // nil: the series or the single meeting
+	// Events (a VCALENDAR) and Changed are what the email is made of. Subject,
+	// Body and ICS are empty until it is: it names the event's row, which a new
+	// meeting does not have before InviteStepCreated.
+	Events        []byte
+	Changed       []string
 	Subject, Body string
 	ICS           []byte
 	DraftID       string
@@ -77,7 +86,19 @@ type InviteRun struct {
 	ID, CalendarID, UID, Name, Title, From string
 	Step                                   InviteStep
 	Emails                                 []InviteEmail
-	Body                                   []byte // the object to write, normalised, SEQUENCEs set; nil: delete it
+	// Body is the object to write, normalised, SEQUENCEs set, its guests' lines
+	// with their X-PM-TOKEN and its alarms (ical.Incoming.Bytes); nil: delete
+	// the object.
+	Body []byte
+	// New: the save makes the meeting. Its rows are deleted if nothing leaves.
+	New bool
+	// Statuses are the guests' answers when the save was planned, by
+	// X-PM-TOKEN: one given since is to the time they were told, and a write
+	// that moves the meeting keeps it. nil for a new meeting.
+	Statuses map[string]int
+	// Skipped are guests who stay or are removed and whom Proton cannot send
+	// to: no email is for them, and the activity names them.
+	Skipped []string
 	// Known is the IDs of the UID's rows before the run, recorded at prepared.
 	// After a create whose answer was lost, any other row of the UID without
 	// guests is the run's own.
@@ -120,8 +141,22 @@ type Invites struct {
 	Path     string // invites.sealed
 	LockPath string // invites.lock
 	Sealer   seal.Sealer
-	Now      func() time.Time // the clock the counts age by
+	Now      func() time.Time // the clock the counts and the guests not told age by
+	untold   *untoldCopy
 }
+
+// untoldCopy is the last NotTold read, and the file it was read from.
+type untoldCopy struct {
+	mu   sync.Mutex
+	file fs.FileInfo // nil: none
+	read time.Time
+	list []NotTold
+	err  error
+}
+
+// untoldRetry is how long a file that cannot be opened counts as nobody
+// before it is opened again.
+const untoldRetry = time.Minute
 
 // NewInvites returns the store in stateDir, sealed by s.
 func NewInvites(stateDir string, s seal.Sealer) *Invites {
@@ -130,6 +165,7 @@ func NewInvites(stateDir string, s seal.Sealer) *Invites {
 		LockPath: filepath.Join(stateDir, "invites.lock"),
 		Sealer:   s,
 		Now:      time.Now,
+		untold:   &untoldCopy{},
 	}
 }
 
@@ -141,9 +177,48 @@ func (i *Invites) file() sealedFile[InviteLog] {
 // seal.ErrNoKey or seal.ErrCorrupt rather than return an empty log.
 func (i *Invites) Load() (InviteLog, error) { return i.file().load() }
 
+// NotTold are the guests not told of a meeting that is not over. The file is
+// opened only when it changed since the last call, whoever wrote it: every read
+// of a calendar asks. One that cannot be opened is an error once a minute, and
+// nobody in between. The list is never to be changed.
+func (i *Invites) NotTold() ([]NotTold, error) {
+	u := i.untold
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	fi, err := os.Stat(i.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		u.file, u.list, u.err = nil, nil, nil
+		return nil, nil
+	}
+	now := i.Now()
+	same := err == nil && u.file != nil && os.SameFile(fi, u.file) && fi.ModTime().Equal(u.file.ModTime()) && fi.Size() == u.file.Size()
+	switch {
+	case same && u.err != nil && now.Sub(u.read) < untoldRetry:
+		return nil, nil
+	case !same || u.err != nil:
+		var log InviteLog
+		if err == nil {
+			log, err = i.Load()
+		}
+		u.file, u.read, u.list, u.err = fi, now, log.NotTold, err
+	}
+	if u.err != nil {
+		return nil, u.err
+	}
+	ended := func(n NotTold) bool { return n.over(now) }
+	if slices.ContainsFunc(u.list, ended) {
+		return slices.DeleteFunc(slices.Clone(u.list), ended), nil
+	}
+	return u.list, nil
+}
+
+// over reports whether n's meeting is over at now.
+func (n NotTold) over(now time.Time) bool { return !n.Ends.IsZero() && !now.Before(n.Ends) }
+
 // Update runs fn on the log under invites.lock and saves the result, without
-// the counts older than sentCountAge; an empty log removes the file. If the
-// file cannot be opened, or fn fails, nothing is written.
+// the counts older than sentCountAge nor the guests not told of a meeting that
+// is over; an empty log removes the file. If the file cannot be opened, or fn
+// fails, nothing is written.
 func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 	return i.file().update(ctx, func(l *InviteLog) error {
 		if err := fn(l); err != nil {
@@ -151,6 +226,7 @@ func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 		}
 		now := i.Now()
 		l.Sent = slices.DeleteFunc(l.Sent, func(c SentCount) bool { return now.Sub(c.At) > sentCountAge })
+		l.NotTold = slices.DeleteFunc(l.NotTold, func(n NotTold) bool { return n.over(now) })
 		return nil
 	}, func(l InviteLog) bool { return len(l.Runs) == 0 && len(l.NotTold) == 0 && len(l.Sent) == 0 })
 }

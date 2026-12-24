@@ -111,6 +111,9 @@ type calKeys struct {
 	// on a view. invitesView is also nil in a calendar pcb cannot invite
 	// from: one that is not writable or not the account's own.
 	answersView, invitesView *calKeys
+	// notTold are the guests served as not told of their meeting's last
+	// change, by UID (telling).
+	notTold map[string][]store.NotTold
 }
 
 // answersMark and invitesMark are what each switch adds to the settings.
@@ -157,6 +160,22 @@ func (ck *calKeys) view(answers, invites bool) *calKeys {
 	}
 	return ck
 }
+
+// telling is ck with the guests not told of their meetings (Local.notTold),
+// which the objects show (notToldStatus) and their ETags stand on; ck itself
+// when there are none.
+func (ck *calKeys) telling(notTold map[string][]store.NotTold) *calKeys {
+	if len(notTold) == 0 {
+		return ck
+	}
+	v := *ck
+	v.notTold = notTold
+	return &v
+}
+
+// notToldStatus is the SCHEDULE-STATUS of a guest an email did not reach: it
+// could not be delivered (RFC 6638 §3.2.9). It is served, never stored.
+const notToldStatus = "5.1"
 
 // newCalKeys builds calendar calID's keys from its unlocked access and the
 // address-key tags of the account (addressKeyTags).
@@ -315,7 +334,8 @@ func (l *Local) servedKeys(ctx context.Context, id string) *calKeys {
 	if ck == nil {
 		return nil
 	}
-	return ck.view(l.switches(ctx))
+	answers, invites := l.switches(ctx)
+	return ck.view(answers, invites).telling(l.notTold(id, invites))
 }
 
 // switches are the account's answers and invites switches for ctx's request.
@@ -525,9 +545,9 @@ func (l *Local) RenderCounts() RenderCounts {
 }
 
 // objectETag is the ETag of g's object: "v1-" and 32 hex of the SHA-256 of
-// the render version, every row's (ID, ETag) sorted by ID, and the calendar
-// settings the render uses. Any row change, a settings change or a new
-// render version changes it.
+// the render version, every row's (ID, ETag) sorted by ID, the calendar
+// settings the render uses, and the guests not told, if any. Any row change, a
+// settings change, a guest told or not or a new render version changes it.
 func objectETag(g cache.Listed, ck *calKeys) string {
 	rows := slices.Clone(g.Rows)
 	slices.SortFunc(rows, func(a, b cache.ListedRow) int { return strings.Compare(a.ID, b.ID) })
@@ -538,6 +558,18 @@ func objectETag(g cache.Listed, ck *calKeys) string {
 		field(h, []byte(r.ETag))
 	}
 	field(h, ck.settings)
+	var untold []string
+	for _, n := range ck.notTold[g.UID] {
+		at := ""
+		if n.RecurrenceID != nil {
+			at = strconv.FormatInt(*n.RecurrenceID, 10)
+		}
+		untold = append(untold, at+" "+strings.ToLower(n.Email))
+	}
+	slices.Sort(untold)
+	for _, u := range untold {
+		field(h, []byte(u))
+	}
 	return `"v1-` + hex.EncodeToString(h.Sum(nil))[:32] + `"`
 }
 
@@ -652,6 +684,14 @@ func (l *Local) decryptRow(row *cache.StoredRow, ks *keyState, ck *calKeys) (ev 
 		if _, mine := ks.own[strings.ToLower(email)]; mine && email != "" {
 			ical.ScheduleAgentClient(&ev)
 		}
+	}
+	if untold := ck.notTold[row.UID]; len(untold) > 0 {
+		ical.ScheduleStatus(&ev, notToldStatus, func(address string) bool {
+			return slices.ContainsFunc(untold, func(n store.NotTold) bool {
+				return strings.EqualFold(n.Email, address) &&
+					(n.RecurrenceID == nil || row.RecurrenceID != nil && *row.RecurrenceID == *n.RecurrenceID)
+			})
+		})
 	}
 	ical.MarkIntegrity(&ev, unverified)
 	return ev, unverified, dropped, true

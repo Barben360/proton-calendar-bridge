@@ -714,11 +714,10 @@ func TestInvitesViewNotInASharedCalendar(t *testing.T) {
 	s.stop(t)
 }
 
-// Until pcb sends invitations, a save or a delete with the invites switch on
-// that must tell guests is refused (503): nothing is sent and nothing
-// written. The rest is saved, and with the switch off all is as
-// before.
-func TestAMeetingIsNotWrittenUntold(t *testing.T) {
+// With the invites switch on, a save or a delete that guests must be told of
+// emails them; the rest is saved without an email, and with the switch off all
+// is as before.
+func TestInvitesSwitchEmailsTheGuests(t *testing.T) {
 	t.Parallel()
 	meeting := card("org@x", "Planning", base, "ORGANIZER;CN=Me:mailto:"+answerMe,
 		"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokann:mailto:ann@example.org")
@@ -731,25 +730,30 @@ func TestAMeetingIsNotWrittenUntold(t *testing.T) {
 	requests := []struct {
 		name, method, uid string
 		body              []byte
-		off               int // the answer with the switch off
+		off, on           int    // the answer with the switch off, and on
+		guest             string // emailed with the switch on
 	}{
-		{"a new meeting", http.MethodPut, "new@x", newMeeting, http.StatusForbidden},
-		{"a title", http.MethodPut, "org@x", edit(t, served, "SUMMARY:Planning", "SUMMARY:Planning v2"), http.StatusNoContent},
-		{"a delete", http.MethodDelete, "org@x", nil, http.StatusNoContent},
+		{"a new meeting", http.MethodPut, "new@x", newMeeting, http.StatusForbidden, http.StatusCreated, "bob@example.org"},
+		{"a title", http.MethodPut, "org@x", edit(t, served, "SUMMARY:Planning", "SUMMARY:Planning v2"), http.StatusNoContent, http.StatusNoContent, "ann@example.org"},
+		{"a delete", http.MethodDelete, "org@x", nil, http.StatusNoContent, http.StatusNoContent, "ann@example.org"},
 	}
-	setInvites(t, a.env, true, true)
-	before := raws(a.proton(t, "org@x"))
 	for _, r := range requests {
-		rec := a.do(t.Context(), r.method, url(r.uid), r.body)
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "attendee-change") {
-			t.Errorf("%s = %d %s, want 503 attendee-change", r.name, rec.Code, rec.Body)
+		if rec := a.do(t.Context(), r.method, url(r.uid), r.body); rec.Code != r.off {
+			t.Errorf("the switch off: %s = %d %s, want %d", r.name, rec.Code, rec.Body, r.off)
 		}
 	}
-	if sent, calls := a.f.SentMail(), a.sendCalls(); len(sent) != 0 || calls != 0 {
-		t.Errorf("refused saves sent %d emails and made %d sync calls, want none", len(sent), calls)
+	if sent := a.f.SentMail(); len(sent) != 0 {
+		t.Errorf("the switch off: %d emails sent, want none", len(sent))
 	}
-	if got := raws(a.proton(t, "org@x")); !slices.Equal(got, before) || len(a.proton(t, "new@x")) != 0 {
-		t.Errorf("Proton's rows changed:\n%s\nwant\n%s", got, before)
+	a.f.AddEvent(a.cal, protontest.Event{UID: "org@x", Start: base, End: base + 3600, Color: green, Card: meeting})
+	setInvites(t, a.env, true, true)
+	for i, r := range requests {
+		if rec := a.do(t.Context(), r.method, url(r.uid), r.body); rec.Code != r.on {
+			t.Errorf("%s = %d %s, want %d", r.name, rec.Code, rec.Body, r.on)
+		}
+		if sent := a.f.SentMail(); len(sent) != i+1 || !slices.Equal(sent[i].To, []string{r.guest}) {
+			t.Fatalf("%s: %d emails sent in all, want one more, to %s", r.name, len(sent), r.guest)
+		}
 	}
 	if rec := a.do(t.Context(), http.MethodPut, url("own@x"), newEvent("own@x", "Alone")); rec.Code != http.StatusCreated {
 		t.Errorf("an event without guests = %d %s, want 201", rec.Code, rec.Body)
@@ -757,11 +761,8 @@ func TestAMeetingIsNotWrittenUntold(t *testing.T) {
 	if rec := a.do(t.Context(), http.MethodDelete, url("own@x"), nil); rec.Code != http.StatusNoContent {
 		t.Errorf("its delete = %d %s, want 204", rec.Code, rec.Body)
 	}
-	setInvites(t, a.env, true, false)
-	for _, r := range requests {
-		if rec := a.do(t.Context(), r.method, url(r.uid), r.body); rec.Code != r.off {
-			t.Errorf("the switch off: %s = %d %s, want %d", r.name, rec.Code, rec.Body, r.off)
-		}
+	if sent := a.f.SentMail(); len(sent) != len(requests) {
+		t.Errorf("%d emails sent, want none for an event without guests", len(sent)-len(requests))
 	}
 }
 
@@ -814,16 +815,14 @@ func TestInvitesSwitchChangesETagsOfOrganisedMeetings(t *testing.T) {
 		t.Errorf("refused saves made %d sync calls and sent %d emails, want none", len(calls), len(sent))
 	}
 
-	// A change no guest sees: one they must be told of is refused for now
-	// (TestAMeetingIsNotWrittenUntold), as the delete below, past its ETag.
-	rec := a.do(t.Context(), http.MethodPut, own("org@x"), edit(t, fresh, "SUMMARY:Planning", "TRANSP:TRANSPARENT\r\nSUMMARY:Planning"), "If-Match", e2)
+	rec := a.do(t.Context(), http.MethodPut, own("org@x"), edit(t, fresh, "SUMMARY:Planning", "SUMMARY:Planning v2"), "If-Match", e2)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("PUT under the current ETag = %d %s, want 204", rec.Code, rec.Body)
 	}
 	saved, e3 := read(own("org@x"), 0)
-	contains(t, "the saved meeting", saved, "TRANSP:TRANSPARENT")
-	if rec := a.do(t.Context(), http.MethodDelete, own("org@x"), nil, "If-Match", e3); rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("DELETE under the current ETag = %d %s, want 503", rec.Code, rec.Body)
+	contains(t, "the saved meeting", saved, "SUMMARY:Planning v2")
+	if rec := a.do(t.Context(), http.MethodDelete, own("org@x"), nil, "If-Match", e3); rec.Code != http.StatusNoContent {
+		t.Errorf("DELETE under the current ETag = %d %s, want 204", rec.Code, rec.Body)
 	}
 	body, e4 := read(compat("org2@x"), 2)
 	rec = a.do(t.Context(), http.MethodPut, compat("org2@x"), edit(t, body, "SUMMARY:Planning", "SUMMARY:Planning v2"), "If-Match", e4)

@@ -526,13 +526,15 @@ func (l *Local) objects(ctx context.Context, calID string, pick func(nameIndex) 
 	if err != nil {
 		return nil, err
 	}
+	answers, invites := l.switches(ctx)
+	notTold := l.notTold(calID, invites) // it may open a file: not under kmu
 	l.r.kmu.RLock()
 	defer l.r.kmu.RUnlock()
 	ks := l.r.ks
 	if ks == nil || ks.cals[calID] == nil {
 		return nil, errKeysDropped()
 	}
-	ck := ks.cals[calID].view(l.switches(ctx))
+	ck := ks.cals[calID].view(answers, invites).telling(notTold)
 	out := make([]Object, len(uids))
 	for i, uid := range uids {
 		g := groups[i]

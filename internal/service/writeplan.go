@@ -289,6 +289,18 @@ type Defaults struct {
 	// Organizer is the calendar's address (Access.AddressID): who a meeting's
 	// guests are invited by.
 	Organizer gpa.Address
+	// NotTold are the addresses of the guests who stay on the meeting and
+	// missed its last email: any save that sends one tells them too. Read with
+	// Invites only.
+	NotTold []string
+	// Statuses are the guests' answers when they were told, by X-PM-TOKEN
+	// (InviteWrite.Statuses): one that changed since is to the new time, and
+	// PlanTold keeps it. nil: none was given since.
+	Statuses map[string]int
+	// GuestKey is the key of a guest who has a Proton address, nil for any
+	// other guest: the write that adds them gives them the event's key
+	// (Body.AddedProtonAttendees). nil: none has.
+	GuestKey func(email string) *crypto.KeyRing
 	// Keyless reports whether an email is an address of the account pcb
 	// cannot send from: its key is not unlocked, though clients may be told
 	// it is the account's (Local.keylessAddresses). An answer from one is
@@ -331,6 +343,9 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // and the plan made again with them before anything is sent: the tokens it
 // holds may be wrong.
 //
+// Untold is set when a delete tells nobody of a meeting that seems to have
+// guests: pcb cannot prove who they are.
+//
 // Guests is how many guests the meeting has once written, with
 // Defaults.Invites and whatever is told, the account aside; Added are the
 // addresses, as the client wrote them, of those the write adds, and Removed
@@ -343,11 +358,16 @@ type WritePlan struct {
 	Answer   *AnswerWrite
 
 	Invite     *InviteWrite
+	Untold     *UntoldMeeting
 	Unresolved []string
 	Guests     int
 	Added      []string
 	Removed    int
 }
+
+// UntoldMeeting is a meeting deleted without telling its guests: its title,
+// "" when it cannot be read.
+type UntoldMeeting struct{ Title string }
 
 // PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
 // in the calendar the write is for. Color is the row's, re-sent unchanged
@@ -1224,7 +1244,11 @@ func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence b
 	}
 	if pl.meeting {
 		body.IsOrganizer = new(1)
-		body.Attendees, body.RemovedAttendeeAddresses = pl.guestFields(r, c, attendees)
+		var added []string
+		body.Attendees, body.RemovedAttendeeAddresses, added = pl.guestFields(r, c, attendees)
+		if body.AddedProtonAttendees, err = pl.protonGuests(r, added); err != nil {
+			return 0, nil, err
+		}
 	}
 	return seq, &events.Op{Update: &events.Update{ID: r.ID, Body: body}}, nil
 }

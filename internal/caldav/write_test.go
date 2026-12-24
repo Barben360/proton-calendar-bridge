@@ -11,12 +11,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,9 +32,11 @@ import (
 	webdavcaldav "github.com/emersion/go-webdav/caldav"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/caldav"
+	"github.com/Barben360/proton-calendar-bridge/internal/config"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
+	"github.com/Barben360/proton-calendar-bridge/internal/store/seal"
 )
 
 // waitLimit bounds a wait for Serve: past it the test fails, never hangs.
@@ -1310,5 +1315,84 @@ func TestScheduleAgentEchoNotStored(t *testing.T) {
 	}
 	if off := r.body(t, href); strings.Contains(off, "SCHEDULE-AGENT") {
 		t.Errorf("the parameter was stored; served with the switch off:\n%s", off)
+	}
+}
+
+// A save whose email to the guests fails, may have left, or cannot be sent
+// yet, end to end: the client gets the status and the pcb: element of what
+// happened, and Retry-After when a later try can pass.
+func TestPutInvitationFailureStatuses(t *testing.T) {
+	t.Parallel()
+	const uid = "org-7f3a@example.org"
+	isSend := func(req *http.Request) bool {
+		id, ok := strings.CutPrefix(req.URL.Path, "/mail/v4/messages/")
+		return ok && req.Method == http.MethodPost && !strings.Contains(id, "/")
+	}
+	for _, tc := range []struct {
+		name    string
+		on      func(*http.Request) (*http.Response, error)
+		journal func(l *store.InviteLog, cal string)
+		status  int
+		code    string
+		retry   string // Retry-After, whole seconds; "" for none
+	}{
+		{name: "refused", on: func(req *http.Request) (*http.Response, error) {
+			if !isSend(req) {
+				return nil, nil
+			}
+			return &http.Response{StatusCode: http.StatusUnprocessableEntity, Request: req, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+				Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"Code":2001,"Error":"no"}`))}, nil
+		}, status: http.StatusBadGateway, code: "invitation-not-sent"},
+		{name: "the answer lost", on: func(req *http.Request) (*http.Response, error) {
+			if isSend(req) {
+				return nil, errors.New("connection reset by peer")
+			}
+			return nil, nil
+		}, status: http.StatusGatewayTimeout, code: "invitation-outcome-unknown"},
+		{name: "too many emails", journal: func(l *store.InviteLog, _ string) {
+			for range 30 {
+				l.Sent = append(l.Sent, store.SentCount{At: time.Now(), Recipients: 1})
+			}
+		}, status: http.StatusTooManyRequests, code: "too-many-invitations", retry: "3[56][0-9][0-9]"},
+		{name: "an earlier save unsettled", journal: func(l *store.InviteLog, cal string) {
+			l.Runs = append(l.Runs, store.InviteRun{ID: "run", CalendarID: cal, UID: uid, NextTry: time.Now().Add(time.Minute)})
+		}, status: http.StatusServiceUnavailable, code: "invitation-in-flight", retry: "[3-6][0-9]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var cal string
+			r := newServingRig(t, func(f *protontest.Fake) {
+				cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
+				f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600, Color: green,
+					Card: card(uid, "Planning", base, "ORGANIZER;CN=Me:mailto:pcbfake@proton.local",
+						"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=ta:mailto:a@example.org")})
+			})
+			if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers, s.Invites = true, true; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if tc.journal != nil {
+				journal := store.NewInvites(r.dirs.State, &seal.KeyFile{Path: config.Defaults(r.dirs).Secrets.KeyFile})
+				if err := journal.Update(t.Context(), func(l *store.InviteLog) error { tc.journal(l, cal); return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			href := account.objPath(cal, uid)
+			served := r.body(t, href)
+			r.tr.set(tc.on)
+			res := r.put(href, strings.Replace(served, "SUMMARY:Planning", "SUMMARY:Planning v2", 1), "If-Match", r.etag(t, href))
+			wantStatus(t, res, tc.status)
+			if b := res.Body.String(); !strings.Contains(b, "<pcb:"+tc.code+" ") || !strings.Contains(b, "<pcb:reason ") {
+				t.Errorf("body %s, want pcb:%s with its reason", b, tc.code)
+			}
+			if got := res.Header().Get("Retry-After"); !regexp.MustCompile("^" + tc.retry + "$").MatchString(got) {
+				t.Errorf("Retry-After %q, want %q", got, tc.retry)
+			}
+			if n := r.sent(); n != 0 {
+				t.Errorf("%d requests reached Proton's write endpoint, want none", n)
+			}
+			if got := r.body(t, href); got != served {
+				t.Errorf("the meeting is served as\n%s\nwant it as before", got)
+			}
+		})
 	}
 }

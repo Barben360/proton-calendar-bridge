@@ -52,6 +52,32 @@ type rig struct {
 	dirs paths.Dirs
 	h    http.Handler
 	pass string
+	tr   *hookedTransport
+}
+
+// hookedTransport is the way to the fake: on, when set, may answer a request in
+// its place.
+type hookedTransport struct {
+	mu sync.Mutex
+	on func(*http.Request) (*http.Response, error)
+}
+
+func (h *hookedTransport) set(on func(*http.Request) (*http.Response, error)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.on = on
+}
+
+func (h *hookedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	on := h.on
+	h.mu.Unlock()
+	if on != nil {
+		if res, err := on(req); res != nil || err != nil {
+			return res, err
+		}
+	}
+	return http.DefaultTransport.RoundTrip(req)
 }
 
 func noSleep(context.Context, time.Duration) error { return nil }
@@ -60,11 +86,11 @@ func noSleep(context.Context, time.Duration) error { return nil }
 // setup adds the account's calendars and events before the login, and the
 // first sync runs when firstSync.
 func buildRig(ctx context.Context, tb testing.TB, root string, setup func(f *protontest.Fake), firstSync bool) (*rig, error) {
-	r := &rig{f: protontest.New(tb, protontest.Options{})}
+	r := &rig{f: protontest.New(tb, protontest.Options{}), tr: &hookedTransport{}}
 	r.dirs = paths.Dirs{Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")}
 	cfg := config.Defaults(r.dirs)
 	cfg.Proton.BaseURL = r.f.URL
-	svc, err := service.NewLocal(service.Options{Dirs: r.dirs, Config: cfg, Sleep: noSleep})
+	svc, err := service.NewLocal(service.Options{Dirs: r.dirs, Config: cfg, Sleep: noSleep, HTTP: &http.Client{Transport: r.tr}})
 	if err != nil {
 		return nil, err
 	}

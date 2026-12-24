@@ -152,7 +152,7 @@ type Local struct {
 	// Tests only: a write's pre-send budget when set (preSendBudget
 	// otherwise), and a failure injected at a write's cache steps (fault).
 	preSend       time.Duration
-	answerSend    time.Duration // an answer's send budget when set (sendBudget otherwise)
+	answerSend    time.Duration // the send budget of an answer, or of a save's emails, when set (sendBudget, inviteSend otherwise)
 	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
 	writeFault    func(stage string) error
 	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one

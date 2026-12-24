@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -915,21 +917,40 @@ func TestPlanInviteOneOccurrenceRefused(t *testing.T) {
 // data, which says nothing of the guests, does not silence it.
 func TestPlanInviteDeleteOfAnUnprovenMeeting(t *testing.T) {
 	d := inviteDefaults(t)
+	unsigned := func(s *seed) { s.unsigned = []ical.PartKind{ical.Attendees} }
 	for name, c := range map[string]struct {
-		fault func(*seed)
-		want  string
+		fault  func(*seed)
+		want   string
+		untold string // the title of the meeting whose guests are not told, "none"
+		now    time.Time
 	}{
-		"unreadable":                    {func(s *seed) { s.otherCal = true }, "nobody"},
-		"guests signed by someone else": {func(s *seed) { s.foreign = []ical.PartKind{ical.Attendees} }, "nobody"},
-		"guests unsigned":               {func(s *seed) { s.unsigned = []ical.PartKind{ical.Attendees} }, "nobody"},
-		"someone else's invitation":     {func(s *seed) { s.invitation = true }, "nobody"},
-		"a personal part":               {func(s *seed) { s.personal = "own" }, "cancel:bob,cat"},
-		"a personal part unreadable":    {func(s *seed) { s.personal = "undecryptable" }, "cancel:bob,cat"},
+		"unreadable":                    {fault: func(s *seed) { s.otherCal = true }, want: "nobody"},
+		"guests signed by someone else": {fault: func(s *seed) { s.foreign = []ical.PartKind{ical.Attendees} }, want: "nobody", untold: "Standup"},
+		"guests unsigned":               {fault: unsigned, want: "nobody", untold: "Standup"},
+		"guests unsigned, over":         {fault: unsigned, want: "nobody", untold: "none", now: dayAfter},
+		"no guest but the person": {fault: func(s *seed) {
+			unsigned(s)
+			s.parts = organisedParts(masterParts(), "ATTENDEE;X-PM-TOKEN=tokme:mailto:"+meEmail)
+		}, want: "nobody", untold: "none"},
+		"someone else's invitation":  {fault: func(s *seed) { s.invitation = true; s.isOrganizer = new(0) }, want: "nobody", untold: "none"},
+		"a personal part":            {fault: func(s *seed) { s.personal = "own" }, want: "cancel:bob,cat", untold: "none"},
+		"a personal part unreadable": {fault: func(s *seed) { s.personal = "undecryptable" }, want: "cancel:bob,cat", untold: "none"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := meetingSeed()
 			c.fault(&s)
+			d := d
+			if !c.now.IsZero() {
+				d.Now = c.now
+			}
 			p, err := PlanDeleteTelling(group(t, s), d)
+			untold := "none"
+			if p.Untold != nil {
+				untold = p.Untold.Title
+			}
+			if untold != c.untold {
+				t.Errorf("deleted without telling the guests of %q, want %q", untold, c.untold)
+			}
 			if err != nil || told(p.Invite) != c.want {
 				t.Fatalf("told %q, %v; want %q", told(p.Invite), err, c.want)
 			}
@@ -968,6 +989,134 @@ func TestPlanTold(t *testing.T) {
 	lost := parse(t, string(ical.Object(&p.Invite.Body.Master.Comp, nil)))
 	if again, err := PlanTold(group(t, meetingSeed()), lost, d); err == nil {
 		t.Errorf("a guest without a token: ops %s, want a fault", describe(again))
+	}
+}
+
+// A guest who answered the time they were told, before the write that moves
+// the meeting, keeps that answer; one who did not is asked again.
+func TestPlanToldKeepsAnAnswerToTheNewTime(t *testing.T) {
+	d := inviteDefaults(t)
+	s := meetingSeed()
+	p, err := Plan(group(t, s), parse(t, cal(with(t, meetingBody(), at(15, 11)))), d)
+	if err != nil || told(p.Invite) != "update:bob,cat:time" {
+		t.Fatalf("told %q, %v", told(p.Invite), err)
+	}
+	s.attendees = strings.Replace(guestStatuses, `"tokcat","Status":1`, `"tokcat","Status":3`, 1)
+	d.Statuses = p.Invite.Statuses
+	stored := s.row(t)
+	w, err := PlanTold(groupOf(t, stored), p.Invite.Body, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[" + strings.Replace(bobStatus, `"Status":3`, `"Status":0`, 1) + "," + strings.Replace(catStatus, `"Status":1`, `"Status":3`, 1) + "]"
+	if got := open(t, onlyUpdate(t, w, "row-m"), &stored).field("Attendees"); got != want {
+		t.Errorf("Attendees = %s, want bob's answer reset and cat's new one kept: %s", got, want)
+	}
+}
+
+// The write planned from the journal is the one planned from memory: tokens,
+// alarms, statuses and all.
+func TestPlanToldFromTheJournal(t *testing.T) {
+	d := inviteDefaults(t)
+	stored := meetingSeed().row(t)
+	body := append(with(t, meetingBody(), at(15, 11), danSent), "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:-PT25M", "END:VALARM")
+	p, err := Plan(groupOf(t, stored), parse(t, cal(body)), d)
+	if err != nil || told(p.Invite) != "update:bob,cat:time request:dan" {
+		t.Fatalf("told %q, %v", told(p.Invite), err)
+	}
+	reloaded, err := ical.ParseJournalled(p.Invite.Body.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Statuses = p.Invite.Statuses
+	var got [2]opened
+	for i, in := range []ical.Incoming{p.Invite.Body, reloaded} {
+		w, err := PlanTold(groupOf(t, stored), in, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[i] = open(t, onlyUpdate(t, w, "row-m"), &stored)
+	}
+	for _, name := range []string{"Attendees", "Notifications"} {
+		if a, b := got[0].field(name), got[1].field(name); a != b {
+			t.Errorf("%s from the journal = %s, from memory %s", name, b, a)
+		}
+	}
+	for kind, text := range got[0].parts {
+		if got[1].parts[kind] != text {
+			t.Errorf("part %v from the journal:\n%s\nfrom memory:\n%s", kind, got[1].parts[kind], text)
+		}
+	}
+	if len(got[0].parts) != len(got[1].parts) || !strings.Contains(got[1].field("Notifications"), "-PT25M") || !strings.Contains(strings.ReplaceAll(got[1].parts[ical.Attendees], "\r\n ", ""), danToken) {
+		t.Errorf("the write lacks the alarm or dan's token: %s\n%s", got[1].field("Notifications"), got[1].parts[ical.Attendees])
+	}
+}
+
+// The event's key goes to the added guests who have a Proton address, and to
+// nobody who is there already.
+func TestPlanToldGivesProtonGuestsTheKey(t *testing.T) {
+	d := inviteDefaults(t)
+	stored := meetingSeed().row(t)
+	p, err := Plan(groupOf(t, stored), parse(t, cal(with(t, meetingBody(), nil, danSent, "ATTENDEE:mailto:eve@x.test"))), d)
+	if err != nil || told(p.Invite) != "request:dan,eve" {
+		t.Fatalf("told %q, %v", told(p.Invite), err)
+	}
+	guest := groupKeys(t).Own(meEmail)
+	d.GuestKey = func(email string) *crypto.KeyRing {
+		if strings.EqualFold(email, "eve@x.test") {
+			return nil // not a Proton address
+		}
+		return guest
+	}
+	w, err := PlanTold(groupOf(t, stored), p.Invite.Body, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := onlyUpdate(t, w, "row-m").Update.Body.AddedProtonAttendees
+	if len(added) != 1 || added[0].Email != "dan@x.test" {
+		t.Fatalf("AddedProtonAttendees = %+v, want dan alone", added)
+	}
+	packet, err := base64.StdEncoding.DecodeString(added[0].AddressKeyPacket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := guest.DecryptSessionKey(packet)
+	if err != nil {
+		t.Fatalf("the guest's key does not open the packet: %v", err)
+	}
+	shared, _, err := groupOf(t, stored).Rows[0].Event.SessionKeys()
+	if err != nil || !bytes.Equal(got.Key, shared.Key) {
+		t.Errorf("the packet does not hold the event's key (%v)", err)
+	}
+}
+
+// A guest who missed an email is told with the next one of any save, of the
+// meeting as it is by then; a save that sends none leaves them.
+func TestPlanInviteTellsThoseNotTold(t *testing.T) {
+	d := inviteDefaults(t)
+	d.NotTold = []string{"Bob@x.test", "gone@x.test"}
+	stored := meetingSeed().row(t)
+	for name, c := range map[string]struct {
+		body []string
+		want string
+	}{
+		"a guest added":   {with(t, meetingBody(), nil, danSent), "update:bob request:dan"},
+		"a guest removed": {with(t, meetingBody(), map[string]string{catServed: ""}), "cancel:cat update:bob"},
+		"bob removed":     {with(t, meetingBody(), map[string]string{bobServed: ""}), "cancel:bob"},
+		"a new title":     {with(t, meetingBody(), map[string]string{"SUMMARY:Standup": summaryEdit}), "update:bob,cat:title"},
+		"an alarm":        {with(t, meetingBody(), map[string]string{"TRIGGER:-PT15M": "TRIGGER:-PT5M"}), "nobody"},
+		"nothing":         {meetingBody(), "nobody"},
+	} {
+		p, err := Plan(groupOf(t, stored), parse(t, cal(c.body)), d)
+		if err != nil || told(p.Invite) != c.want {
+			t.Errorf("%s: told %q, %v; want %q", name, told(p.Invite), err, c.want)
+			continue
+		}
+		if p.Invite != nil { // each email can be built
+			for _, g := range p.Invite.Groups {
+				email(t, g, d)
+			}
+		}
 	}
 }
 

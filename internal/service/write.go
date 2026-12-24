@@ -154,15 +154,16 @@ const (
 // they have the body: the CalDAV adapter keeps the response writable at
 // least that long (ruling M4-R42).
 //
-// Deleting an invitation that is declined first takes the longest: the
-// DELETE's preparation and the answer's own (its turn, the organizer's keys,
-// the calendar's lock, the refresh), each within preSendBudget, its upgrade
-// and email within sendBudget, the read of a send cut short or the delete of
-// its draft, then the status write, each within readBackTimeout; then a
-// delete's three budgets. A meeting's save, up to its first email, takes
-// less: its preparation, its turn, its guests' lookups (lookupBudgets) and its
-// second preparation, then a write's budgets when nobody is left to tell.
-const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout + (preSendBudget + sendBudget + readBackTimeout)
+// A new meeting whose guests are not told in the end takes the longest: its
+// preparation, its turn, its guests' lookups (lookupBudgets) and its second
+// preparation, each in pre-send budgets; its create, sent and read back; its
+// emails (inviteSend) and the read back of one cut short, or the delete of its
+// draft; then its row read again and deleted. Writing the guests, once told,
+// takes less than that last step: its preparation, then a write's two budgets.
+// So does deleting an invitation that is declined first: two preparations, the
+// email and its read back, the status write, then a delete's three budgets.
+const MaxWriteDuration = (3+lookupBudgets)*preSendBudget + (sendBudget + readBackTimeout) +
+	(inviteSend + readBackTimeout) + (readBackTimeout + sendBudget + readBackTimeout)
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}
@@ -768,9 +769,13 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 	own := l.ownFor(uid) // before l.plan: it takes the keys' lock itself
 	rec, _ := l.aliasFor(uid)
 	keyless, addresses := l.keylessAddresses(), l.accountAddresses(rec.Alias)
+	var notTold []string
+	for _, n := range l.notTold(w.calID, invites)[uid] {
+		notTold = append(notTold, n.Email)
+	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical = keyless, rec.Alias, addresses, l.addressOf(a), canonical
+		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold
 		if l.defaultsHook != nil {
 			l.defaultsHook(d)
 		}
@@ -785,7 +790,7 @@ func (l *Local) etagNow(w *write, g cache.Group, answers, invites bool) (string,
 	if ck == nil {
 		return "", errKeysDropped()
 	}
-	return objectETag(g.Listed(), ck.view(answers, invites)), nil
+	return objectETag(g.Listed(), ck.view(answers, invites).telling(l.notTold(w.calID, invites))), nil
 }
 
 // checkPrecondition evaluates cond on the object at the requested name:
@@ -878,6 +883,7 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	if err := l.execute(ctx, w, in.UID, st.group, p, false); err != nil {
 		return PutResult{}, err
 	}
+	l.forgetNotTold(ctx, w, in.UID)
 	return PutResult{Created: p.Created}, nil
 }
 
@@ -991,7 +997,7 @@ func (l *Local) serveLog() *slog.Logger {
 //
 // canonical is Defaults.Canonical, nil before the guests were looked up. A
 // plan that needsLookup is checked as one that sends parts, but no alias is
-// recorded for it: it is not run as it is (Local.invite).
+// recorded for it: it is not run as it is (Local.invite records it).
 func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in ical.Incoming, cond Precondition, canonical func(string) string) (objectState, planned, error) {
 	fresh, err := l.listRows(pre, w, in.UID)
 	if err != nil {
@@ -1048,20 +1054,25 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 		if p.needsLookup() {
 			return st, p, nil
 		}
-		// Before the write: a create that reaches Proton is then served at
-		// the client's name, whatever happens to the answer. A UID served
-		// at its alternative name because of the alias this create moves
-		// keeps that name (ruling M4-R41). On ctx, not pre: once the
-		// budget allowed the send, the alias must be recorded.
-		keep := st.displacedBy(in.UID, name)
-		err := l.onWriter(func(db *cache.Cache, _ *served) error {
-			return l.cacheFail(db.PutAliasKeeping(ctx, w.calID, name, in.UID, keep))
-		})
-		if err != nil {
+		// On ctx, not pre: once the budget allowed the send, the alias must
+		// be recorded.
+		if err := l.recordAlias(ctx, w, name, in.UID, st); err != nil {
 			return objectState{}, planned{}, err
 		}
 	}
 	return st, p, nil
+}
+
+// recordAlias records name, the client's, as the new event uid's, st being its
+// state. It comes before the write: a create that reaches Proton is then
+// served at the client's name, whatever happens to the answer. A UID served at
+// its alternative name because of the alias this create moves keeps that name
+// (ruling M4-R41).
+func (l *Local) recordAlias(ctx context.Context, w *write, name, uid string, st objectState) error {
+	keep := st.displacedBy(uid, name)
+	return l.onWriter(func(db *cache.Cache, _ *served) error {
+		return l.cacheFail(db.PutAliasKeeping(ctx, w.calID, name, uid, keep))
+	})
 }
 
 // planPut reads uid's object as the cache holds it, checks the name and the
@@ -1103,16 +1114,29 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
-	if err := checkPrecondition(cond, st.live, etag); err != nil {
-		return objectState{}, planned{}, err
+	condition := checkPrecondition(cond, st.live, etag)
+	if condition != nil && !invites {
+		return objectState{}, planned{}, condition
 	}
 	p, err := l.planWith(pre, w, in.UID, st.group, answers, invites, canonical, func(g Group, d Defaults) (WritePlan, error) {
 		return Plan(g, in, d)
 	})
+	if condition != nil && (err != nil || !p.repeats()) {
+		return objectState{}, planned{}, condition
+	}
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
 	return st, p, nil
+}
+
+// repeats reports whether p is a meeting's save that Proton holds already: its
+// guests were told, by the same client perhaps, which hung up during the emails
+// and saves again under the ETag it knew. Its precondition no longer holds, but
+// what it asks for is done (RFC 9110 §13.1.1 lets it succeed), and a failure
+// would make it a conflict.
+func (p WritePlan) repeats() bool {
+	return p.Guests > 0 && len(p.Ops) == 0 && len(p.Personal) == 0 && p.Answer == nil && !p.needsLookup()
 }
 
 // storedOtherwise reports the object at name whose cached UID, read as
@@ -1176,8 +1200,20 @@ func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Preco
 			return l.declineAndDelete(ctx, calID, uid, name, *a)
 		}
 	}
-	return false, l.execute(ctx, w, uid, st.group, p, true)
+	if err := l.execute(ctx, w, uid, st.group, p, true); err != nil {
+		return false, err
+	}
+	l.forgetNotTold(ctx, w, uid)
+	if p.Untold != nil {
+		w.log.Warn("a meeting was deleted without telling its guests: its parts are not proven to be the account's", "calendar", calID)
+		l.noteInvites(ctx, calID, l.inviteEntry(p.Untold.Title, store.ActivityGuestsNotTold, nil, untoldDetail))
+	}
+	return false, nil
 }
+
+// untoldDetail is why the guests of a deleted meeting were not told
+// (WritePlan.Untold).
+const untoldDetail = "deleted without an email: pcb could not check who its guests are"
 
 // prepareDelete is DeleteObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the UID name serves, its refresh, the checks and the
