@@ -21,16 +21,39 @@ import (
 
 // startAnswers runs answerLoop until ctx ends or the returned function is
 // called, which waits for its end.
-func (l *Local) startAnswers(ctx context.Context) func() {
+func (l *Local) startAnswers(ctx context.Context) func() { return startLoop(ctx, l.answerLoop) }
+
+// startLoop runs loop until ctx ends or the returned function is called, which
+// waits for its end.
+func startLoop(ctx context.Context, loop func(context.Context)) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		l.answerLoop(ctx)
+		loop(ctx)
 	}()
 	return func() {
 		cancel()
 		<-done
+	}
+}
+
+// rest waits for wait (0: for good), until wake or ctx's end. timer, a test's,
+// replaces the clock.
+func rest(ctx context.Context, wait time.Duration, timer func(time.Duration) <-chan time.Time, wake <-chan struct{}) {
+	var tick <-chan time.Time
+	switch {
+	case timer != nil:
+		tick = timer(wait)
+	case wait > 0:
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		tick = t.C
+	}
+	select {
+	case <-tick:
+	case <-wake:
+	case <-ctx.Done():
 	}
 }
 
@@ -44,22 +67,7 @@ func (l *Local) answerLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		wait := l.nextAnswer()
-		var tick <-chan time.Time
-		stop := func() bool { return true }
-		switch {
-		case l.answerTick != nil:
-			tick = l.answerTick(wait)
-		case wait > 0:
-			t := time.NewTimer(wait)
-			tick, stop = t.C, t.Stop
-		}
-		select {
-		case <-tick:
-		case <-l.answerWake:
-		case <-ctx.Done():
-		}
-		stop()
+		rest(ctx, l.nextAnswer(), l.answerTick, l.answerWake)
 	}
 }
 
