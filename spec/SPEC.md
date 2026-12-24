@@ -239,7 +239,7 @@ a second account is a second `service.Local` in the same process, held by
   `TestSignOutNamesTheAnswersItDropped`]. `aliases.sealed` (what pcb keeps of the invitations sent to an alias) is wiped
   after `answers.sealed`, by the same rules, and the aliases switch is reset to off; their events stay in the calendar
   [verified: `TestLogoutWipesAliases`, `TestLogoutAliasesWipeFailureIsReturnedAndRetried`]. `invites.sealed` (the journal
-  of the emails to a meeting's guests, written only with the invites switch on) is wiped after `aliases.sealed`, by the same rules, and the invites
+  of the emails to a meeting's guests, begun only with the invites switch on) is wiped after `aliases.sealed`, by the same rules, and the invites
   switch is reset to off [verified: `TestLogoutWipesInvites`,
   `TestLogoutInvitesWipeFailureIsReturnedAndRetried`]. `pcb account remove` signs
   out, then deletes the directory, confirmed as `logout --yes` is (`--non-interactive` without `--yes`:

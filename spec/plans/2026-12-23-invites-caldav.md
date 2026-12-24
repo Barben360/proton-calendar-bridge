@@ -36,7 +36,7 @@ Where the design leaves the builder a choice, or the code showed a gap. Each is 
 |---|---|---|---|
 | P1 | The plan is made twice: once to know whether and whom to email, once under the calendar's lock after the network lookups. A difference in whom to email is 412 | The planner makes no network call, and a slow lookup must not hold the calendar's lock. The answer engine does the same | A client retries a save |
 | P2 | The journal keeps the content to write (the normalised body, SEQUENCEs set), not the sync operations; a retry plans it again on the rows Proton holds then | Operations are sealed to row IDs and keys that may have changed | A change made in Proton's web app between the email and a retried write is overwritten by what guests were told |
-| P3 | The calendar's lock is held from the second plan to the write | Another save or a sync pass between the email and the write would need a merge | That calendar's sync waits for the whole run, the create, the emails and the write: about 330 s at most, with Proton at its slowest. Another save there gets 503 after its 20 s |
+| P3 | The calendar's lock is held from the second plan to the write | Another save or a sync pass between the email and the write would need a merge | That calendar's sync waits for the whole run, the create, the emails and the write: about 470 s at most, with Proton at its slowest (SPEC §8.1's sum, less the lookups, the turn and the first preparation). Another save there gets 503 after its 20 s |
 | P4 | `SCHEDULE-AGENT=CLIENT` or `NONE` on an added guest is stored on its `ATTENDEE` line and served back | RFC 6638 §7.1 is about the guest, not one save; not stored, the next save would email them | A parameter Proton's web app may drop on its own edit: that guest is then emailed |
 | P5 | Between this plan and 172, an agent's change to a meeting with guests saves without telling them, as today | §11's `invite` capability does not exist yet | Said in the pull request |
 | P6 | One occurrence changed or deleted together with the series' guests in one PUT sends the series' emails first, then the occurrence's, each group counted apart | The design describes each alone; clients may send both in one body | At most six emails in one save |
@@ -395,6 +395,7 @@ What Task 6 leaves to settle here:
 - A save that changes nothing visible on a series with exceptions (an alarm, `TRANSP`) must not be refused.
 - Each event of a series' email has the shared event ID of its own row; `writeEmails` gives them all the group's.
 - A series whose only attendee is the account under another spelling has no guests.
+- The SEQUENCE kept from a deleted meeting's CANCEL is read for a new meeting only: one made again without guests (invites off, a compatibility URL, Proton's web app) and given guests later must start above it too.
 
 - [ ] **Step 1: Write the failing tests**
 
