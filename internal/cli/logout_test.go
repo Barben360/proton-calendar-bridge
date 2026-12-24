@@ -88,6 +88,32 @@ func TestLogoutNamesTheAnswersItDropped(t *testing.T) {
 	}
 }
 
+// pcb logout names what it dropped of the invitations too, after the answers, one
+// line per kind; --json carries it as invites_dropped.
+func TestLogoutNamesTheInvitationsItDropped(t *testing.T) {
+	t.Parallel()
+	res := service.LogoutResult{WasLoggedIn: true, Revoked: true, AnswersDropped: &service.DroppedAnswers{NotSent: 1},
+		InvitesDropped: &service.DroppedInvites{NotSent: 1, OutcomeUnknown: 2, NotRecorded: 1, NotTold: 2}}
+	want := "Logged out.\n" +
+		"Dropped 1 answer to an invitation before any email left: answer again once signed in.\n" +
+		"Dropped 2 changes to meetings with guests that may or may not have been emailed: check Proton Mail's Sent folder (one not sent is left in Drafts).\n" +
+		"Dropped 1 change to a meeting with guests that left by email but that your Proton calendar does not hold yet.\n" +
+		"Dropped 1 change to a meeting with guests before any email left: make it again once signed in.\n" +
+		"Dropped the note of 2 guests who were not told of a change, or not invited: change the meeting once signed in, or add them again."
+	if got := cli.LogoutText(res); got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	res = service.LogoutResult{WasLoggedIn: true, Revoked: true, InvitesDropped: &service.DroppedInvites{Unreadable: true}}
+	want = "Logged out.\nThe invitations in progress could not be read before they were dropped: check Proton Mail's Sent folder for any that left."
+	if got := cli.LogoutText(res); got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	raw, err := json.Marshal(service.LogoutResult{WasLoggedIn: true, InvitesDropped: &service.DroppedInvites{NotTold: 1}})
+	if err != nil || string(raw) != `{"was_logged_in":true,"revoked":false,"invites_dropped":{"not_told":1}}` {
+		t.Errorf("--json = %s, %v", raw, err)
+	}
+}
+
 // On a terminal, pcb logout says it cannot revoke the session and asks
 // before it discards the store; any answer but "discard" keeps it.
 func TestLogoutOfAStoreItCannotReadAsksOnATerminal(t *testing.T) {

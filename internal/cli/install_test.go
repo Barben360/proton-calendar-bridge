@@ -819,6 +819,24 @@ func TestUninstallDeleteDataSaysWhetherTheSessionWasRevoked(t *testing.T) {
 	}
 }
 
+// An uninstall that deletes the state says what its logout dropped of the
+// invitations, as pcb logout does.
+func TestUninstallNamesTheInvitationsItDropped(t *testing.T) {
+	t.Parallel()
+	s := newSysRig(t)
+	dropped := &service.DroppedInvites{NotRecorded: 1, NotTold: 1}
+	s.logout = func() (service.LogoutResult, error) {
+		return service.LogoutResult{WasLoggedIn: true, Revoked: true, InvitesDropped: dropped}, nil
+	}
+	s.want(exitcode.OK, "install")
+	s.want(exitcode.OK, "uninstall", "--delete-data", "--yes")
+	for _, want := range strings.Split(dropped.Text(), "\n") {
+		if !strings.Contains(s.stdout.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, s.stdout.String())
+		}
+	}
+}
+
 // A logout that gets no answer has no outcome: its step's note says so, in
 // pcb logout's pointer to the sessions page.
 func TestUninstallLogoutWithoutAnAnswerIsTheStepsNote(t *testing.T) {

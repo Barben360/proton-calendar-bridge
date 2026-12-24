@@ -1,12 +1,14 @@
 package service
 
 // What the journal of invitations looks like from outside: what Health shows of
-// it, which the alerts are made from.
+// it, which the alerts are made from, and what a logout drops.
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -108,4 +110,82 @@ func notToldID(n store.NotTold) string {
 	raw, _ := json.Marshal([]any{n.CalendarID, n.UID, n.RecurrenceID}) // strings and a number: it cannot fail
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
+}
+
+// DroppedInvites counts what a logout dropped of the journal of invitations: the
+// saves of meetings with guests not finished, by how far each got (NotSent: no
+// email left; OutcomeUnknown: one may have; NotRecorded: the guests were told and
+// Proton does not hold it), and NotTold, the guests an email did not reach.
+// Unreadable: invites.sealed could not be read, so what it held is unknown.
+type DroppedInvites struct {
+	NotSent        int  `json:"not_sent,omitempty"`
+	OutcomeUnknown int  `json:"outcome_unknown,omitempty"`
+	NotRecorded    int  `json:"not_recorded,omitempty"`
+	NotTold        int  `json:"not_told,omitempty"`
+	Unreadable     bool `json:"unreadable,omitempty"`
+}
+
+// droppedInvites counts what log holds (err: it could not be read); nil when
+// there is nothing to tell.
+func droppedInvites(log store.InviteLog, err error) *DroppedInvites {
+	if err != nil {
+		return &DroppedInvites{Unreadable: true}
+	}
+	d := DroppedInvites{NotTold: len(log.NotTold)}
+	for _, r := range log.Runs {
+		switch state, _ := inviteState(&r); state {
+		case StageOutcomeUnknown:
+			d.OutcomeUnknown++
+		case StageNotRecorded:
+			d.NotRecorded++
+		case StageNotTold:
+			d.NotSent++
+		}
+	}
+	if d == (DroppedInvites{}) {
+		return nil
+	}
+	return &d
+}
+
+// Text is what pcb logout and pcb-ui say of d, one line per kind; "" for nil.
+func (d *DroppedInvites) Text() string {
+	if d == nil {
+		return ""
+	}
+	changes := func(n int) string {
+		if n == 1 {
+			return "1 change to a meeting with guests"
+		}
+		return strconv.Itoa(n) + " changes to meetings with guests"
+	}
+	var lines []string
+	if d.Unreadable {
+		lines = append(lines, "The invitations in progress could not be read before they were dropped: "+
+			"check Proton Mail's Sent folder for any that left.")
+	}
+	if d.OutcomeUnknown > 0 {
+		lines = append(lines, "Dropped "+changes(d.OutcomeUnknown)+" that may or may not have been emailed: "+
+			"check Proton Mail's Sent folder (one not sent is left in Drafts).")
+	}
+	if d.NotRecorded > 0 {
+		lines = append(lines, "Dropped "+changes(d.NotRecorded)+" that left by email but that your Proton calendar does not hold yet.")
+	}
+	if d.NotSent > 0 {
+		lines = append(lines, "Dropped "+changes(d.NotSent)+" before any email left: make it again once signed in.")
+	}
+	if d.NotTold > 0 {
+		guests := "1 guest who was"
+		if d.NotTold > 1 {
+			guests = strconv.Itoa(d.NotTold) + " guests who were"
+		}
+		lines = append(lines, "Dropped the note of "+guests+" not told of a change, or not invited: change the meeting once signed in, or add them again.")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// DroppedText is what pcb logout and pcb-ui say of what r dropped, one line per
+// kind: the answers, then the invitations.
+func (r LogoutResult) DroppedText() string {
+	return strings.Trim(r.AnswersDropped.Text()+"\n"+r.InvitesDropped.Text(), "\n")
 }

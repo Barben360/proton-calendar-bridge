@@ -893,6 +893,11 @@ func TestSignOutNamesTheAnswersItDropped(t *testing.T) {
 	if f.w.win.Canvas().Overlays().Top() != nil {
 		t.Error("the dialog stays open after OK")
 	}
+	f.act.out = service.LogoutResult{WasLoggedIn: true, Revoked: true, InvitesDropped: &service.DroppedInvites{NotRecorded: 1}}
+	f.tap("Sign out")
+	if want := f.act.out.InvitesDropped.Text(); !strings.HasPrefix(want, "Dropped 1 change to a meeting with guests") || !f.has(want) {
+		t.Fatalf("the dropped invitations are not named (%q): %v", want, f.texts())
+	}
 }
 
 func TestBusyDisablesButtonsAndShowsWorking(t *testing.T) {

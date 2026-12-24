@@ -676,7 +676,7 @@ func (p *accountPane) signInOut() {
 	}, func(err error) {
 		p.report(err)
 		if err == nil {
-			p.w.inform("Signed out", res.AnswersDropped.Text())
+			p.w.inform("Signed out", res.DroppedText())
 		}
 	})
 }

@@ -495,7 +495,9 @@ func (l *Local) Logout(ctx context.Context, req LogoutRequest) (LogoutResult, er
 		return LogoutResult{}, storeError(werr, l.keyFile())
 	}
 	l.forgetAliases()
-	// And the journal of invitations: nothing in it is sent from a later login.
+	// And the journal of invitations: nothing in it is sent from a later login,
+	// and the person is told what is dropped.
+	res.InvitesDropped = droppedInvites(l.invites.Load())
 	if werr := l.invites.Wipe(wipe); werr != nil {
 		return LogoutResult{}, storeError(werr, l.keyFile())
 	}

@@ -329,6 +329,9 @@ type LogoutResult struct {
 	Revoked        bool            `json:"revoked"`
 	SyncRunning    bool            `json:"sync_running,omitempty"`
 	AnswersDropped *DroppedAnswers `json:"answers_dropped,omitempty"`
+	// InvitesDropped is the same of the saves of meetings with guests; nil when
+	// none was in progress and every guest was told.
+	InvitesDropped *DroppedInvites `json:"invites_dropped,omitempty"`
 }
 
 // Status is the login as the files describe it. Phase is the store's phase
