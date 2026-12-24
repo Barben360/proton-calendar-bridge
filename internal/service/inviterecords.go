@@ -13,7 +13,19 @@ import (
 const inviteRecords = 90 * time.Second
 
 // recordBudget is what is left of inviteRecords to a run.
-type recordBudget struct{ left time.Duration }
+type recordBudget struct {
+	left time.Duration
+	now  func() time.Time // time.Now, but in a test
+}
+
+// limit is how long the next record may take: answersLogTimeout and, in a run (b
+// not nil), no more than what is left to it.
+func (b *recordBudget) limit() time.Duration {
+	if b == nil {
+		return answersLogTimeout
+	}
+	return min(answersLogTimeout, max(b.left, 0))
+}
 
 type recordBudgetKey struct{}
 
@@ -23,24 +35,21 @@ func (l *Local) withRecordBudget(ctx context.Context) context.Context {
 	if ctx.Value(recordBudgetKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, recordBudgetKey{}, &recordBudget{left: l.records})
+	return context.WithValue(ctx, recordBudgetKey{}, &recordBudget{left: l.records, now: time.Now})
 }
 
-// recordContext is ctx for one record, made even when ctx is cancelled: within
-// answersLogTimeout and, in a run, what is left of its budget. Past it a record
-// is made only if its file is free at once. done ends it.
+// recordContext is ctx for one record, made even when ctx is cancelled, within its
+// budget's limit. Past it a record is made only if its file is free at once. done
+// ends it.
 func recordContext(ctx context.Context) (rec context.Context, done func()) {
-	limit := answersLogTimeout
 	b, _ := ctx.Value(recordBudgetKey{}).(*recordBudget)
-	if b != nil {
-		limit = min(limit, max(b.left, 0))
+	rec, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.limit())
+	if b == nil {
+		return rec, cancel
 	}
-	start := time.Now()
-	rec, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+	start := b.now()
 	return rec, func() {
 		cancel()
-		if b != nil {
-			b.left -= time.Since(start)
-		}
+		b.left -= b.now().Sub(start)
 	}
 }
