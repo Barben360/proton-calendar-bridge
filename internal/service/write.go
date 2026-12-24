@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	gpa "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
@@ -707,6 +708,28 @@ func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own f
 		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers, Invites: answers && invites && canInvite(a)}
 }
 
+// addressOf is the account's address a calendar belongs to
+// (Access.AddressID), zero when the keys hold none. The keys' lock is held
+// (withKeys).
+func (l *Local) addressOf(a *calendar.Access) gpa.Address {
+	for _, addr := range l.r.ks.u.Addresses {
+		if addr.ID == a.AddressID {
+			return addr
+		}
+	}
+	return gpa.Address{}
+}
+
+// refuseTelling refuses a plan pcb cannot run yet, before anything is sent
+// or written: one that tells guests (Invite), or adds some whose canonical
+// addresses must be asked first (Unresolved).
+func refuseTelling(p WritePlan) error {
+	if p.Invite == nil && len(p.Unresolved) == 0 {
+		return nil
+	}
+	return refusal(&WriteRefusal{Code: RefuseAttendeeChange, Reason: "pcb cannot tell a meeting's guests yet", Status: 503})
+}
+
 // planned is a plan and what sending it needs.
 type planned struct {
 	WritePlan
@@ -1052,9 +1075,12 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	keyless := l.keylessAddresses()
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(pre, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias = keyless, rec.Alias
+		d.Keyless, d.Alias, d.Organizer = keyless, rec.Alias, l.addressOf(a)
 		return Plan(g, in, d)
 	})
+	if err == nil {
+		err = refuseTelling(p.WritePlan)
+	}
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
@@ -1155,7 +1181,15 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 	if err := checkPrecondition(cond, true, etag); err != nil {
 		return "", objectState{}, planned{}, err
 	}
-	p, err := l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g) })
+	own, keyless := l.ownFor(uid), l.keylessAddresses() // before l.plan, as in planPut
+	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
+		d := writeDefaults(pre, a, l.o.Now(), own, answers, invites)
+		d.Keyless, d.Organizer = keyless, l.addressOf(a)
+		return PlanDeleteTelling(g, d)
+	})
+	if err == nil {
+		err = refuseTelling(p.WritePlan)
+	}
 	if err != nil {
 		return "", objectState{}, planned{}, err
 	}

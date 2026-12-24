@@ -530,6 +530,53 @@ func IsSharedSignedChange(stored, incoming Component) bool {
 	return !slices.Equal(signedKeys(stored), signedKeys(incoming))
 }
 
+// visibleText are the text properties an event's guests see (Proton's web app
+// tells them when one changes: design 2026-12-20-invites §7.1).
+var visibleText = []string{"SUMMARY", "LOCATION", "DESCRIPTION", "X-PM-CONFERENCE-ID", "X-PM-CONFERENCE-URL"}
+
+// VisibleChanges are the properties of what an event's guests see that
+// incoming changes, by name: SUMMARY, LOCATION, DESCRIPTION and the
+// conference's (the text they mean: an escape, a parameter or an empty line
+// is no change), DTSTART, DTEND and RRULE as IsSharedSignedChange compares
+// them. An event without DTEND or DURATION ends when RFC 5545 §3.6.1 says.
+// reschedules is whether one of the last three changed (all-day included:
+// DTSTART's type): the guests must answer again. An EXDATE is not in it.
+func VisibleChanges(stored, incoming Component) (fields []string, reschedules bool) {
+	for _, name := range visibleText {
+		was, _ := stored.Get(name)
+		is, _ := incoming.Get(name)
+		if UnescapeText(was.Value) != UnescapeText(is.Value) {
+			fields = append(fields, name)
+		}
+	}
+	was, is := signedKeys(withEnd(stored)), signedKeys(withEnd(incoming))
+	for _, name := range []string{"DTSTART", "DTEND", "RRULE"} {
+		other := func(key string) bool { return !strings.HasPrefix(key, name+":") }
+		if !slices.Equal(slices.DeleteFunc(slices.Clone(was), other), slices.DeleteFunc(slices.Clone(is), other)) {
+			fields, reschedules = append(fields, name), true
+		}
+	}
+	return fields, reschedules
+}
+
+// withEnd is c with the DURATION an event without DTEND or DURATION means:
+// one day for a DATE start, none for a time.
+func withEnd(c Component) Component {
+	_, end := c.Get("DTEND")
+	_, dur := c.Get("DURATION")
+	start, ok := c.Get("DTSTART")
+	if end || dur || !ok {
+		return c
+	}
+	length := "PT0S"
+	if v, _ := start.Param("VALUE"); strings.EqualFold(v, "DATE") {
+		length = "P1D"
+	}
+	c = c.Clone()
+	c.add(Property{Name: "DURATION", Value: length})
+	return c
+}
+
 // SharedSignedDigest is a digest of what IsSharedSignedChange compares: two
 // events have the same one when it reports no change between them. It tells
 // later whether an event is still the one seen, without keeping the event.
