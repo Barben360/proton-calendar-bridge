@@ -463,8 +463,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The shards of the test job (the two heavy packages alone).
-        shard: [service, cli, rest]
+        # The shards of the test job (the two heavy packages alone), and
+        # service in two halves: whole, it passed 30 minutes here.
+        shard: [service, service-mail, cli, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -496,10 +497,15 @@ jobs:
           # files live, does not.
           TMP=$(cygpath -w "$LOCALAPPDATA/Temp")
           export TMP TEMP=$TMP
+          # One pattern run by a shard and skipped by the other: together they
+          # run every test, whatever its name.
+          mail='Invit|Answer|Alias'
+          only=
           case "${{ matrix.shard }}" in
-            service) pkgs=./internal/service ;;
+            service) pkgs=./internal/service only="-skip=$mail" ;;
+            service-mail) pkgs=./internal/service only="-run=$mail" ;;
             cli) pkgs=./internal/cli ;;
             *) pkgs="./internal/filelock ./internal/ctl ./internal/paths ./internal/store/... ./internal/tlsutil ./internal/doctor ./internal/shellquote ./internal/atomicfile ./internal/access ./internal/acl ./internal/winzone ./internal/runkey ./internal/wingui ./internal/daemon ./internal/mcp ./internal/ui/... ./cmd/pcb ./cmd/pcb-fake ./cmd/pcb-ui/..." ;;
           esac
           # shellcheck disable=SC2086
-          CGO_ENABLED=1 go test -race -timeout 30m $pkgs
+          CGO_ENABLED=1 go test -race -timeout 30m $only $pkgs
