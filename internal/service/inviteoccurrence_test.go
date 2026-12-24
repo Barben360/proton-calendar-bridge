@@ -371,7 +371,7 @@ func TestInviteGuestsOfASeries(t *testing.T) {
 		t.Errorf("cat received %d events, want the series'", len(evs))
 	} else {
 		// It cancels the date moved too, which cat has at SEQUENCE 1.
-		wantEvent(t, evs[0], map[string]string{"RECURRENCE-ID": "", "SEQUENCE": "1"})
+		wantEvent(t, evs[0], map[string]string{"RECURRENCE-ID": "", "SEQUENCE": "2"})
 	}
 	if _, evs := a.icsOf(t, 1, dora); len(evs) != 3 {
 		t.Errorf("dora received %d events, want the series and its two dates", len(evs))
@@ -381,7 +381,9 @@ func TestInviteGuestsOfASeries(t *testing.T) {
 	} else {
 		wantEvent(t, evs[0], map[string]string{"RECURRENCE-ID": stamp(base + 2*week)})
 	}
-	a.wantDates(t, []int64{1, 2}, bob, dora)
+	if rows := a.wantDates(t, []int64{1, 2}, bob, dora); rows[0].value("SEQUENCE") != "0" {
+		t.Errorf("Proton holds the series at SEQUENCE %s, want 0, as bob and dora have it", rows[0].value("SEQUENCE"))
+	}
 	a.wantSettled(t)
 }
 

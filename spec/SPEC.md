@@ -1456,16 +1456,31 @@ writes (PUT, DELETE) since M4.
   | takes the `EXDATE` away again | a REQUEST with its `RECURRENCE-ID`; its content, if the series' does not say it, in a row made first |
   | deletes changed dates whose series is gone | a CANCEL for each; past six, none, and the activity says so |
 
-  SEQUENCE never goes down for a guest, date by date, or their calendar would drop the email. The journal therefore keeps the
-  last one told of each date that has no row of its own any more, cancelled or back on the rule: its UID, its
-  `RECURRENCE-ID` and the number, no title and no address, until the date is over or a logout. What is next said of the
-  date is above it. So is an email about the whole series that covers the date again, or cancels it all: the series' SEQUENCE
-  may then rise although neither its time nor its rule changed. An occurrence brought back whose cancellation pcb does not
-  know (made in the web app) goes at the series' SEQUENCE + 2 [`TestPlanInviteSequenceNeverGoesDown`,
-  `TestInviteSequenceAcrossSaves`].
+  SEQUENCE never goes down for a guest, date by date, or their calendar would drop the email; and every guest on the meeting
+  holds the one Proton holds, for the series and for each date with a row, since Proton's web app drops an answer to a lower
+  one, and to a higher one. So a row's SEQUENCE rises only with an email that carries it to every guest who stays:
+
+  | The email | Its SEQUENCE |
+  |---|---|
+  | about one date | above the last one told of it; the series' row does not follow |
+  | about the series, to those who stay | above every date it puts back, excludes or moves, and above the number kept for the series; the row takes it. If it would only go to guests who missed an email, and rises, it goes to all |
+  | the CANCEL of a guest taken off | above the dates they know; the row does not follow, and the journal keeps the number |
+  | the invitation of a guest added | the row's; when the journal keeps a higher number for the series, that one: the row takes it, and those who stay get the series at it in the same save |
+
+  The journal keeps the last number told of what no row says: a date cancelled or back on the rule, and a series one of whose
+  guests was taken off. One record each: the UID, the `RECURRENCE-ID` or none, and the number, no title and no address, until
+  the date or the series is over (a series without end: for a year) or a logout. An occurrence brought back goes at the
+  series' SEQUENCE + 2 at least: pcb may not know of its cancellation (made in the web app)
+  [`TestPlanInviteSequenceNeverGoesDown`, `TestInviteSequenceAcrossSaves`, `TestInviteGuestOffAndOnAgain`].
+
+  Two limits. What was changed while the invites switch was off is not known once it is on again: a date dropped then may be
+  told again below what its guests hold. And a guest added after a date was changed and put back has it at the series' number,
+  the others at a higher one: if that date then gets a row for its alarms alone, which tells nobody, the row has the others'.
 
   A changed date that Proton holds without guests, in a series that has some, counts as having the series' guests: pcb leaves
-  one when its email did not leave and somebody had edited it meanwhile [`TestInviteUndoKeepsAnEditedDate`].
+  one when its email did not leave and somebody had edited it meanwhile [`TestInviteUndoKeepsAnEditedDate`]. On a date the
+  series excludes, those guests have it cancelled: it is brought back to them when it is saved with them or without its
+  `EXDATE`, or goes in an email about the series; dropped, it tells nobody [`TestInviteRestoreKeptOccurrence`].
 
   Invites add these answers, each with nothing sent and nothing written unless said otherwise:
 

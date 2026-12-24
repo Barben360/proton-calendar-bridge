@@ -58,11 +58,31 @@ type seriesDate struct {
 	// what those guests know, the series', and astray that its time does.
 	bare, unsaid, astray bool
 	strayed              []string
+	// again: it is unsaid on a date the series excludes, as stored and as saved:
+	// those guests have it cancelled until an email gives it to them (give).
+	again bool
 }
 
 // told reports whether o's guests have something to be told.
 func (o *seriesDate) told() bool {
 	return !o.over && (o.was != nil && (o.is == nil || len(o.changed) > 0) || o.restored)
+}
+
+// give makes o, sent without its guests (unsaid), say all that they do not know
+// of it, that it takes place again included.
+func (o *seriesDate) give() {
+	if o.changed = o.strayed; o.again {
+		o.restored, o.moved, o.changed = true, o.astray, takesPlace(o.strayed)
+	}
+}
+
+// takesPlace is changed, what an email about an occurrence brought back says
+// changed: that it takes place, whatever else did.
+func takesPlace(changed []string) []string {
+	if slices.Contains(changed, "DTSTART") {
+		return changed
+	}
+	return append(slices.Clone(changed), "DTSTART")
 }
 
 // appears reports whether the save makes an occurrence where the series never
@@ -121,6 +141,7 @@ func (pl *planner) occurrences(master *row, exceptions map[int64]*row, in ical.I
 			}
 		}
 		excluded := rule != nil && ical.Excludes(series, rid)
+		o.restored = o.row == nil && excluded && o.is != nil
 		if o.row != nil {
 			o.was = &o.row.stored
 			o.bare = master != nil && !pl.hasGuest(o.row.stored) && pl.hasGuest(master.stored)
@@ -131,16 +152,22 @@ func (pl *planner) occurrences(master *row, exceptions map[int64]*row, in ical.I
 			if o.unsaid && rule != nil {
 				o.strayed, o.astray = changesOf(*rule, *o.is)
 			}
+			if o.bare && excluded { // they have it cancelled
+				if o.unsaid && ical.Excludes(c, rid) {
+					changed, _ := changesOf(o.row.stored, *o.is)
+					o.again = len(changed) == 0
+				}
+				if !o.again {
+					o.was, o.restored = nil, o.is != nil
+				}
+			}
 		} else if !excluded {
 			o.was = rule
 		}
-		o.restored = o.row == nil && excluded && o.is != nil
 		switch {
 		case o.restored:
-			// What the email says changed: that it takes place, whatever else did.
-			if o.changed, o.moved = changesOf(*rule, *o.is); !slices.Contains(o.changed, "DTSTART") {
-				o.changed = append(o.changed, "DTSTART")
-			}
+			o.changed, o.moved = changesOf(*rule, *o.is)
+			o.changed = takesPlace(o.changed)
 		case o.was != nil && o.is != nil:
 			o.changed, o.moved = changesOf(*o.was, *o.is)
 		}
@@ -215,8 +242,8 @@ func (pl *planner) tellsBare(list []*seriesDate, known, invited []guest, gone bo
 	tells := gone || len(invited) > 0 || slices.ContainsFunc(list, (*seriesDate).told)
 	series := len(invited) > 0 || tells && slices.ContainsFunc(known, pl.missed) // an email of the series goes
 	for _, o := range list {
-		if o.unsaid && (series || len(o.changed) > 0) {
-			o.changed = o.strayed
+		if o.unsaid && !o.restored && (series || len(o.changed) > 0) {
+			o.give()
 		}
 	}
 }
@@ -444,11 +471,16 @@ func (pl *planner) dateOver(c ical.Component) (time.Time, bool) {
 
 // dateSequence sets o's SEQUENCE: that of its row, or of the series as stored
 // (own), one more when it moves or is deleted, and never under least, the
-// series' new one (Proton refuses a lower one). What is told of it, or a row made
-// for it, is no older than what its guests were last told (planner.dateFloor).
+// series' new one (Proton refuses a lower one). What is told of it is newer than
+// what its guests were last told (planner.dateFloor), and than a cancellation of
+// the whole meeting; a row made for it while they are told nothing is as new as
+// that: they hold no other number.
 func (pl *planner) dateSequence(o *seriesDate, own, least int, fresh bool) {
-	if o.row == nil || o.told() {
-		least = max(least, pl.dateFloor(o, own))
+	switch {
+	case o.told():
+		least = max(least, pl.d.LeastSequence, pl.dateFloor(o, own))
+	case o.row == nil:
+		least = max(least, pl.d.LeastDates[o.rid]-1)
 	}
 	switch {
 	case o.row != nil:
@@ -464,59 +496,78 @@ func (pl *planner) dateSequence(o *seriesDate, own, least int, fresh bool) {
 
 // dateFloor is the lowest SEQUENCE of what is next said of o: above the last one
 // its guests were told, when the journal knows it (Defaults.LeastDates). An
-// occurrence brought back whose cancellation it does not know (made in the web
-// app, or before pcb emailed anybody) was cancelled one above own, the series' as
+// occurrence brought back may have been cancelled without the journal knowing (in
+// the web app, or before pcb emailed anybody): one above own, the series' as
 // stored, as far as can be told.
 func (pl *planner) dateFloor(o *seriesDate, own int) int {
-	if least, known := pl.d.LeastDates[o.rid]; known || !o.restored || o.over {
-		return least
+	least := pl.d.LeastDates[o.rid]
+	if o.restored && !o.over {
+		least = max(least, own+2)
 	}
-	return own + 2
+	return least
 }
 
-// toldOfDates is the lowest SEQUENCE of an email about the whole series c, whose
-// guests may know a date of it by a higher one than own, the series' as stored:
-// they would drop the email for that date. cancel: it cancels them all, else it
-// says again how those without a row now are, and all of them when the series
-// moves. own when no date is above it.
-func (pl *planner) toldOfDates(c ical.Component, list []*seriesDate, own int, moved, cancel bool) int {
+// toldOfDates is the lowest SEQUENCE of an email about the whole series, c now
+// and series as stored, whose guests may know a date of it by a higher one than
+// own, the series' stored one: they would drop the email for that date. It counts
+// each date the email says something of without an event of its own: one on the
+// rule now, or that was and is no more. cancel: it cancels them all. own when no
+// date is above it.
+func (pl *planner) toldOfDates(c, series ical.Component, list []*seriesDate, own int, cancel bool) int {
 	out := own
-	c = ical.TimedExdates(c)
+	c, series = ical.TimedExdates(c), ical.TimedExdates(series)
 	apart := map[int64]bool{} // the email says it itself, by its own SEQUENCE
 	for _, o := range list {
 		apart[o.rid] = o.we != nil && !cancel
-		if o.row == nil {
-			if o.restored && !apart[o.rid] && !cancel {
-				out = max(out, pl.dateFloor(o, own))
-			}
+		if apart[o.rid] {
 			continue
 		}
-		seq, _ := sequence(o.row.stored)
-		switch {
-		case cancel:
-			out = max(out, seq)
-		case o.we == nil && seq > own:
+		if o.restored && !cancel {
+			out = max(out, pl.dateFloor(o, own))
+		}
+		if o.row == nil || !cancel && o.was == nil && !o.restored { // cancelled already, and stays so
+			continue
+		}
+		if seq, _ := sequence(o.row.stored); seq > own {
 			out = max(out, seq+1)
 		}
 	}
 	for rid, least := range pl.d.LeastDates {
-		if least <= out || apart[rid] {
+		if least <= max(out, own+1) || apart[rid] { // told at own at most: the series' own number will do
 			continue
 		}
-		if _, on := ical.OccurrenceAt(c, rid); on || moved || cancel {
+		_, on := ical.OccurrenceAt(c, rid)
+		_, was := ical.OccurrenceAt(series, rid)
+		if on || was || cancel {
 			out = least
 		}
 	}
 	return out
 }
 
+// keptAbove is the lowest SEQUENCE of what is next said of the whole series,
+// stored at own, to guests who may have been told more of it than its row says: a
+// cancellation of the meeting, or of their place on it.
+func (pl *planner) keptAbove(own int) int {
+	least := pl.d.LeastSequence
+	if pl.d.ToldSeries > own {
+		least = max(least, pl.d.ToldSeries+1)
+	}
+	return least
+}
+
+// newest is the lowest SEQUENCE of what is said of a meeting as a whole, a new one
+// or its deletion, for whoever was told anything of it.
+func (pl *planner) newest() int { return max(pl.keptAbove(0), highest(pl.d.LeastDates)) }
+
 // datesTold are the dates of list the save leaves without a row of their own that
 // the guests know, or are now told of, by a SEQUENCE above seq, the series':
-// nothing in Proton says so any more.
-func datesTold(uid string, list []*seriesDate, seq int, apart []*seriesDate) []store.LastTold {
+// nothing in Proton says so any more. One whose place in the rule is still to come
+// counts, although it was moved to a day that is over.
+func (pl *planner) datesTold(uid string, list []*seriesDate, seq int, apart []*seriesDate) []store.LastTold {
 	var out []store.LastTold
 	for _, o := range list {
-		if o.we != nil || o.over {
+		if o.we != nil || !o.until.After(pl.d.Now) {
 			continue
 		}
 		last := 0

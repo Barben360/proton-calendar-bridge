@@ -17,6 +17,7 @@ import (
 
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
+	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
@@ -244,6 +245,117 @@ func TestInviteRestoreOccurrence(t *testing.T) {
 			t.Errorf("bob received %q", got)
 		}
 	})
+}
+
+// A guest taken off a series, then invited again: at the number they were told
+// they were out by, which the others get too, as Proton's web app drops an answer
+// to any other than the row's (ruling R34).
+func TestInviteGuestOffAndOnAgain(t *testing.T) {
+	t.Parallel()
+	a := newSeriesRig(t, []int64{1}, bob, cat)
+	served := a.body(t)
+	without := served
+	for _, n := range []int64{0, 1} {
+		old := vevent(t, without, n)
+		without = strings.Replace(without, old, dropping(t, old, cat), 1)
+	}
+	// holds: Proton has the series and its date at these, with guests.
+	holds := func(series, date string, guests ...string) {
+		t.Helper()
+		rows := a.wantDates(t, []int64{1}, guests...)
+		if s, d := rows[0].value("SEQUENCE"), rows[1].value("SEQUENCE"); s != series || d != date {
+			t.Errorf("Proton holds the series at %s and its date at %s, want %s and %s", s, d, series, date)
+		}
+	}
+	wantAnswer(t, a.save(t, without), http.StatusNoContent, "")
+	holds("0", "1", bob)
+	raw, err := json.Marshal(a.runs(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(raw); !strings.Contains(s, meetUID) || strings.Contains(s, "@") || strings.Contains(s, "Planning") {
+		t.Errorf("the journal holds %s, want the UID, no title and no address", s)
+	}
+	wantAnswer(t, a.save(t, served), http.StatusNoContent, "")
+	holds("2", "2", bob, cat)
+	wantAnswer(t, a.save(t, strings.Replace(served, "RRULE:FREQ=WEEKLY;COUNT=5", "RRULE:FREQ=WEEKLY;COUNT=4", 1)), http.StatusNoContent, "")
+	holds("3", "3", bob, cat)
+	for email, want := range map[string][]string{
+		bob: {"REQUEST 0#2 1#2", "REQUEST 0#3 1#3"},
+		cat: {"CANCEL 0#2", "REQUEST 0#2 1#2", "REQUEST 0#3 1#3"},
+	} {
+		if got := slices.DeleteFunc(a.got(t, email), func(s string) bool { return s == "" }); !slices.Equal(got, want) {
+			t.Errorf("%s received %q, want %q", email, got, want)
+		}
+	}
+	a.wantSettled(t)
+	a.wantQuietLog(t)
+}
+
+// An occurrence is deleted, and the email that brings it back does not leave: its
+// row, edited meanwhile, was kept without guests, who have it cancelled.
+func TestInviteRestoreKeptOccurrence(t *testing.T) {
+	t.Parallel()
+	kept := func(t *testing.T) (a *inviteRig, served string) {
+		a = newSeriesRig(t, []int64{1}, bob, dora)
+		served = a.body(t)
+		wantAnswer(t, a.save(t, excluding(t, served, 1)), http.StatusNoContent, "")
+		a.hook(answersTo(map[int]sendFunc{0: unsent}), nil)
+		wantAnswer(t, a.save(t, served), http.StatusGatewayTimeout, "invitation-outcome-unknown")
+		a.hook(nil, nil)
+		a.clk.advance(time.Second)
+		body := a.body(t)
+		old := vevent(t, body, 1)
+		a.webPut(t, meetUID, []byte(strings.Replace(body, old, strings.Replace(old, "SUMMARY:Planning", "SUMMARY:Mine now", 1), 1)))
+		a.clk.advance(mail.SendGrace + time.Second)
+		wantRefusalCode(t, a.takeUp(t), service.RefuseInvitationNotSent)
+		rows := a.rows(t)
+		if len(rows) != 2 || len(rows[1].guests()) != 0 || rows[1].value("SUMMARY") != "Mine now" || rows[0].value("EXDATE") != stamp(base+week) {
+			t.Fatalf("precondition: Proton holds %d rows, want the series without the date, and its row without guests", len(rows))
+		}
+		return a, served
+	}
+	noExdate := func(body string) string { return strings.Replace(body, "EXDATE:"+stamp(base+week)+"\r\n", "", 1) }
+	for _, tc := range []struct {
+		name  string
+		body  func(t *testing.T, a *inviteRig, served string) string
+		told  []string // after the cancellation, at 2, and the email that did not leave, at 3
+		title string   // of the date as told, and in Proton; "": it has no row
+	}{
+		{"the same save again", func(_ *testing.T, _ *inviteRig, served string) string { return served }, []string{"REQUEST 1#4"}, "Planning"},
+		{"as served, its EXDATE gone", func(t *testing.T, a *inviteRig, _ string) string { return noExdate(a.body(t)) }, []string{"REQUEST 1#4"}, "Mine now"},
+		{"dropped, its EXDATE kept", func(t *testing.T, a *inviteRig, _ string) string {
+			body := a.body(t)
+			return strings.Replace(body, vevent(t, body, 1), "", 1)
+		}, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a, served := kept(t)
+			first := len(a.f.SentMail())
+			body := tc.body(t, a, served)
+			if body == a.body(t) {
+				t.Fatal("precondition: the save changes nothing")
+			}
+			wantAnswer(t, a.save(t, body), http.StatusNoContent, "")
+			for _, email := range []string{bob, dora} {
+				if got := a.got(t, email)[first:]; !slices.Equal(got, tc.told) {
+					t.Errorf("%s received %q, want %q", email, got, tc.told)
+				}
+			}
+			if tc.title == "" {
+				a.wantDates(t, nil, bob, dora)
+				return
+			}
+			_, evs := a.icsOf(t, first, bob)
+			wantEvent(t, evs[0], map[string]string{"RECURRENCE-ID": stamp(base + week), "DTSTART": stamp(base + week + 3600), "SUMMARY": tc.title})
+			rows := a.wantDates(t, []int64{1}, bob, dora)
+			if rows[0].value("EXDATE") != "" || rows[1].value("SEQUENCE") != "4" || rows[1].value("SUMMARY") != tc.title {
+				t.Errorf("Proton holds EXDATE %q and\n%s\nwant the date as told", rows[0].value("EXDATE"), rows[1].ev.Bytes())
+			}
+			a.wantSettled(t)
+		})
+	}
 }
 
 // Changed dates whose series was deleted in the web app: their delete cancels each

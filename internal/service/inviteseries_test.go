@@ -383,8 +383,8 @@ func seriesCases(t *testing.T) []seriesCase {
 			told: "update@29:bob,cat:title+time+description", emails: [][]string{{"29#4 29T12"}}, before: 1,
 			ops: "[update:row-m update:new-1]", holds: []string{m + asked, "29#4 29T12" + reset}},
 		{name: "dan added and an occurrence brought back", rows: []seed{seriesSeed(exdate(29))}, body: [][]string{seriesSent(danSent)},
-			told: "request:dan update@29:bob,cat:time", emails: [][]string{{"series#4 15T10 COUNT=10"}, {"29#4 29T10"}},
-			ops: "[update:row-m]", holds: []string{"series#4 15T10 COUNT=10" + asked + " dan=0"}},
+			told: "request:dan update@29:bob,cat:time", emails: [][]string{{m}, {"29#4 29T10"}},
+			ops: "[update:row-m]", holds: []string{m + asked + " dan=0"}},
 
 		// An EXDATE by its day.
 		{name: "an occurrence deleted by its day", rows: withX, body: [][]string{seriesSent("EXDATE;VALUE=DATE:20261129"), dateSent(22)},
@@ -538,8 +538,8 @@ func TestPlanInviteDateWithoutGuests(t *testing.T) {
 			"[update:row-m update:row-x]", []string{m + asked + " dan=0", x + reset + " dan=0"}},
 		{"dan added to both", [][]string{seriesSent(danSent), dateSent(22, danSent)}, "request:dan update@22:bob,cat:title+time+description", [][]string{{m, "22#4 22T12"}, {"22#4 22T12"}},
 			"[update:row-m update:row-x]", []string{m + asked + " dan=0", "22#4 22T12" + reset + " dan=0"}},
-		{"cat removed, it as served", [][]string{with(t, seriesSent(), map[string]string{catServed: ""}), served()}, "cancel:cat", [][]string{{"series#3 15T10 COUNT=10"}},
-			"[update:row-m]", []string{"series#3 15T10 COUNT=10 bob=3", x}},
+		{"cat removed, it as served", [][]string{with(t, seriesSent(), map[string]string{catServed: ""}), served()}, "cancel:cat", [][]string{{"series#4 15T10 COUNT=10"}},
+			"[update:row-m]", []string{m + " bob=3", x}},
 		{"deleted", [][]string{seriesSent(exdate(22))}, "cancel@22:bob,cat", [][]string{{"22#4 22T10"}},
 			"[update:row-m delete:row-x]", []string{m + " -22" + asked}},
 		{"put back on the rule", [][]string{seriesSent()}, "nobody", nil, "[delete:row-x]", []string{m + asked}},
@@ -980,8 +980,8 @@ func TestPlanInviteStoredMeetingIsNewerThanACancellation(t *testing.T) {
 	}{
 		{"dan its first guest", []seed{bare}, [][]string{append(seriesBody("SEQUENCE:2"), organizerLine, danSent)}, "request:dan",
 			[][]string{{"series#9 15T10 COUNT=10"}}, []string{"series#9 15T10 COUNT=10 dan=0"}},
-		{"with a changed date", []seed{seriesSeed(), xSeed("SEQUENCE:2")}, [][]string{seriesSent(danSent), dateSent(22, danSent)}, "request:dan",
-			[][]string{{"series#9 15T10 COUNT=10", "22#9 22T12"}}, []string{"series#9 15T10 COUNT=10 bob=3 cat=1 dan=0", "22#9 22T12 bob=2 cat=1 dan=0"}},
+		{"with a changed date", []seed{seriesSeed(), xSeed("SEQUENCE:2")}, [][]string{seriesSent(danSent), dateSent(22, danSent)}, "update:bob,cat request:dan",
+			[][]string{{"series#9 15T10 COUNT=10", "22#9 22T12"}, {"series#9 15T10 COUNT=10", "22#9 22T12"}}, []string{"series#9 15T10 COUNT=10 bob=3 cat=1 dan=0", "22#9 22T12 bob=2 cat=1 dan=0"}},
 		{"an occurrence deleted", []seed{seriesSeed()}, [][]string{seriesSent(exdate(29))}, "cancel@29:bob,cat",
 			[][]string{{"29#9 29T10"}}, nil},
 		{"deleted", []seed{seriesSeed()}, nil, "cancel:bob,cat", [][]string{{"series#9 15T10 COUNT=10"}}, nil},

@@ -15,6 +15,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/cards"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
 // InviteWrite is what a save or a delete tells a meeting's guests, and what
@@ -214,7 +215,7 @@ func PlanDeleteTelling(current Group, d Defaults) (WritePlan, error) {
 	}
 	out := WritePlan{Invite: &InviteWrite{
 		Groups: []InviteGroup{{Kind: mail.KindCancel, To: addresses(to),
-			Events: []ical.Component{meetingOf(master.stored, organizer, guests, max(seq+1, d.LeastSequence, highest(d.LeastDates)))}}},
+			Events: []ical.Component{meetingOf(master.stored, organizer, guests, max(seq+1, pl.newest()))}}},
 		Delete: true, Ends: ends,
 	}}
 	if evs := eventsAt(rows, nil); pl.maybeSelf(evs) {
@@ -320,10 +321,10 @@ func (pl *planner) organised(rows []*row, in ical.Incoming) (WritePlan, error) {
 		return WritePlan{}, refused(RefuseInvitation, reasonOtherOrganizer)
 	}
 	if in.Master != nil && len(rows) == 0 {
-		if seq, _ := sequence(in.Master.Comp); seq < max(pl.d.LeastSequence, highest(pl.d.LeastDates)) {
+		if seq, _ := sequence(in.Master.Comp); seq < pl.newest() {
 			we := *in.Master
 			we.Comp = we.Comp.Clone()
-			setSequence(&we.Comp, max(pl.d.LeastSequence, highest(pl.d.LeastDates)))
+			setSequence(&we.Comp, pl.newest())
 			in.Master = &we
 		}
 	}
@@ -364,10 +365,13 @@ func (pl *planner) organised(rows []*row, in ical.Incoming) (WritePlan, error) {
 // so, the plan is the write alone, its guests changed like the rest.
 //
 // SEQUENCE is pcb's, whatever the client sent: the stored one, one more when
-// the time, the all-day or the rule changes. It rises further, a change or not,
-// when a guest knows a date by a higher one and the series speaks for that date
-// now (toldOfDates), and to Defaults.LeastSequence once somebody is told or added.
-// A new meeting's is the client's, or that least one.
+// the time, the all-day or the rule changes, and more when the guests were told
+// more (toldOfDates, keptAbove). It rises only with an email of the series to every
+// guest who stays (ruling R34): Proton's web app drops an answer to any other
+// SEQUENCE than the row's. So one removed is told so by a higher one when they know
+// a date by a higher one, which the row does not take and the journal keeps
+// (Defaults.ToldSeries); and somebody added while it keeps one is invited at it,
+// with an update to the others. A new meeting's is the client's, or planner.newest.
 // A stored guest keeps their line; the organizer is the calendar's address.
 func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incoming) (WritePlan, error) {
 	c, err := pl.prepared(*in.Master)
@@ -394,7 +398,7 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 		var has bool
 		own, has = sequence(master.stored)
 		if seq = own; moved {
-			seq = max(own+1, pl.toldOfDates(c, dates, own, true, false))
+			seq = own + 1
 		}
 		hasSeq = hasSeq || has || seq > 0
 		was, wasOver := pl.seriesOver(master.stored, storedDates(exceptions))
@@ -426,6 +430,13 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 	var gone, updated, invited []guest
 	var updatedFields []mail.Field
 	var about []*seriesDate // told apart
+	// The lowest SEQUENCE of an email of the series to those who stay.
+	forAll := func() int {
+		if master == nil {
+			return 0
+		}
+		return max(pl.toldOfDates(c, master.stored, dates, own, false), pl.keptAbove(own))
+	}
 	if !over {
 		// One who stays under another spelling is not told they are out.
 		gone = slices.DeleteFunc(pl.emailed(removed), func(g guest) bool {
@@ -451,21 +462,36 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 			for _, to := range [][]guest{gone, updated, invited} {
 				emails += min(len(to), 1)
 			}
-			if emails > maxSaveEmails {
+			// The row's SEQUENCE rises: for all, or for none.
+			rises := len(updated) > 0 && forAll() > own || len(invited) > 0 && max(pl.d.ToldSeries, pl.d.LeastSequence) > own
+			if master != nil && rises || emails > maxSaveEmails {
 				updated, updatedFields, about = known, allFields(changed, about), nil
 			}
 		}
 	}
 	telling := len(gone)+len(updated)+len(invited)+len(about) > 0
-	goneSeq := 0 // of the cancellation; those removed may be invited again, so the series follows
-	if master != nil && (telling || len(added) > 0) {
+	if len(updated)+len(invited) > 0 {
+		for _, o := range dates {
+			if o.again && !o.restored { // the email of the series has it
+				o.give()
+			}
+		}
+	}
+	goneSeq := 0 // of the cancellation
+	if master != nil {
 		if len(gone) > 0 {
-			goneSeq = max(pl.toldOfDates(master.stored, dates, own, false, true), pl.d.LeastSequence)
+			goneSeq = max(pl.toldOfDates(c, master.stored, dates, own, true), pl.keptAbove(own))
 		}
-		if len(updated)+len(invited) > 0 {
-			seq = max(seq, pl.toldOfDates(c, dates, own, moved, false))
+		switch {
+		case len(invited) > 0:
+			// At the number kept, not above: they may be the one told it, and a later
+			// email of the same SEQUENCE replaces it.
+			if seq = max(seq, pl.d.ToldSeries, pl.d.LeastSequence); len(updated) > 0 {
+				seq = max(seq, pl.toldOfDates(c, master.stored, dates, own, false))
+			}
+		case len(updated) > 0:
+			seq = max(seq, forAll())
 		}
-		seq = max(seq, goneSeq, pl.d.LeastSequence)
 		hasSeq = hasSeq || seq > 0
 	}
 	filled := false
@@ -530,7 +556,14 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 
 	plan := WritePlan{Added: addresses(added), Removed: len(removed)}
 	if master != nil {
-		plan.LastTold = datesTold(in.UID, dates, seq, about)
+		plan.LastTold = pl.datesTold(in.UID, dates, seq, about)
+		if goneSeq > seq {
+			until := ends
+			if until.IsZero() {
+				until = pl.d.Now.AddDate(1, 0, 0)
+			}
+			plan.LastTold = append(plan.LastTold, store.LastTold{UID: in.UID, Sequence: goneSeq, Until: until})
+		}
 	}
 	for _, g := range guests {
 		if !pl.self(g.email) {
