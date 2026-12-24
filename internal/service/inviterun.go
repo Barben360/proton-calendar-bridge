@@ -89,8 +89,10 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 			return nil, planFault()
 		}
 	}
+	run.Tokens = map[string]string{}
 	for _, g := range p.Groups {
 		for _, ev := range g.Events {
+			maps.Copy(run.Tokens, guestTokens(ev))
 			if seq, _ := sequence(ev); p.Delete {
 				run.Sequence = max(run.Sequence, seq)
 			}

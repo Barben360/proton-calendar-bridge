@@ -121,6 +121,9 @@ type InviteRun struct {
 	// given since is to the time they were told, and a write that moves the
 	// meeting keeps it. nil for a new meeting.
 	Statuses map[string]int
+	// Tokens are the X-PM-TOKENs of the guests its emails name, by lower-case
+	// address: one for all the spellings of an address.
+	Tokens map[string]string
 	// Deleted is the IDs of the exception rows the save deletes, and no other:
 	// a row it does not name was made in Proton meanwhile, and stays.
 	Deleted []string

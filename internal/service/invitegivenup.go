@@ -7,7 +7,6 @@ package service
 import (
 	"cmp"
 	"context"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -82,22 +81,6 @@ func guestTokens(ev ical.Component) map[string]string {
 	return out
 }
 
-// writtenTokens is guestTokens for the guests run writes.
-func writtenTokens(run *store.InviteRun) map[string]string {
-	out := map[string]string{}
-	body, err := ical.ParseJournalled(run.Body)
-	if run.Body == nil || err != nil {
-		return out // a delete; pcb wrote any other: it can be read
-	}
-	if body.Master != nil {
-		maps.Copy(out, guestTokens(body.Master.Comp))
-	}
-	for _, we := range body.Exceptions {
-		maps.Copy(out, guestTokens(we.Comp))
-	}
-	return out
-}
-
 // sameGuest reports whether email, as tokens knows it, is g under this spelling or
 // another.
 func sameGuest(g store.Reached, email string, tokens map[string]string) bool {
@@ -113,7 +96,6 @@ func (e eventSeen) has(g store.Reached) bool {
 // an email of run: one that left, or may have. Of a run Proton holds, only those
 // who may not have been told.
 func reachedBy(run *store.InviteRun, ev eventSeen) (out []store.Reached) {
-	tokens := writtenTokens(run)
 	for _, e := range run.Emails {
 		may := unsettled(e)
 		if !may && (e.Outcome != store.InviteOutcomeSent || run.Step == store.InviteStepWritten) {
@@ -121,7 +103,7 @@ func reachedBy(run *store.InviteRun, ev eventSeen) (out []store.Reached) {
 		}
 		for _, email := range e.To {
 			key := strings.ToLower(email)
-			g := store.Reached{Email: email, Token: cmp.Or(tokens[key], ev.tokens[key]), RecurrenceID: e.RecurrenceID, Maybe: may, Off: e.Kind == store.InviteEmailInvitation, Seen: ev.digest(e.RecurrenceID)}
+			g := store.Reached{Email: email, Token: cmp.Or(run.Tokens[key], ev.tokens[key]), RecurrenceID: e.RecurrenceID, Maybe: may, Off: e.Kind == store.InviteEmailInvitation, Seen: ev.digest(e.RecurrenceID)}
 			if ev.known {
 				g.Off = !ev.has(g)
 			}
@@ -137,11 +119,10 @@ func reachedBy(run *store.InviteRun, ev eventSeen) (out []store.Reached) {
 // leftToReach are those of reached whom no email of run, one that surely left,
 // told of the meeting, or of their occurrence.
 func leftToReach(reached []store.Reached, run *store.InviteRun) []store.Reached {
-	tokens := writtenTokens(run)
 	return slices.DeleteFunc(slices.Clone(reached), func(g store.Reached) bool {
 		return slices.ContainsFunc(run.Emails, func(e store.InviteEmail) bool {
 			return e.Outcome == store.InviteOutcomeSent && (e.RecurrenceID == nil || sameDate(e.RecurrenceID, g.RecurrenceID)) &&
-				slices.ContainsFunc(e.To, func(email string) bool { return sameGuest(g, email, tokens) })
+				slices.ContainsFunc(e.To, func(email string) bool { return sameGuest(g, email, run.Tokens) })
 		})
 	})
 }

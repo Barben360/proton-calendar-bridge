@@ -540,3 +540,46 @@ func TestInviteAfterAnUnknownOutcome(t *testing.T) {
 		})
 	}
 }
+
+// The next email of the guest a save given up invited goes to them under the
+// spelling Proton holds: a CANCEL to it is theirs, and nothing says that nobody told
+// them.
+func TestInviteGivenUpGuestRespeltIsCancelled(t *testing.T) {
+	t.Parallel()
+	const eve, respelt = "eve.d@gmail.com", "eved@gmail.com"
+	for name, tc := range map[string]struct {
+		tell func(*testing.T, *inviteRig)
+		sent []string
+	}{
+		"the meeting deleted": {
+			func(t *testing.T, a *inviteRig) { wantAnswer(t, a.remove(t), http.StatusNoContent, "") },
+			[]string{"cancel:" + bob + "," + cat + "," + respelt + "#1"},
+		},
+		"taken off": { // as the calendar app, which never saw them, saves it
+			func(t *testing.T, a *inviteRig) {
+				wantAnswer(t, a.save(t, a.body(t)), http.StatusNoContent, "")
+			},
+			[]string{"cancel:" + respelt + "#1"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := looping(t, inviteOptions{guests: []string{bob, cat}, seed: withDora, start: base + 30*24*3600})
+			a.givenUp(t, func(_ *testing.T, body string) string { return adding(body, sent(eve)) })
+			a.webGuests(t, adding(a.body(t), sent(respelt)))
+			n, before := len(a.emails()), len(a.answerLog(t).Activity)
+			tc.tell(t, a)
+			if got := a.numbered(t, n); !slices.Equal(got, tc.sent) {
+				t.Errorf("sent %v, want %v", got, tc.sent)
+			}
+			for _, e := range a.answerLog(t).Activity[before:] {
+				if e.Kind != store.ActivityCancellationSent {
+					t.Errorf("the activity says %s of %v: %q, want the cancellation alone", e.Kind, e.Guests, e.Detail)
+				}
+			}
+			if got := a.invitesShown(t); len(got) != 0 {
+				t.Errorf("Health still says %+v", got)
+			}
+		})
+	}
+}
