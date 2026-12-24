@@ -293,6 +293,10 @@ type Defaults struct {
 	// missed its last email: any save that sends one tells them too. Read with
 	// Invites only.
 	NotTold []string
+	// LeastSequence is the lowest SEQUENCE of a new meeting: its guests may
+	// know a cancellation of the same UID, which it must be newer than. Read
+	// with Invites only.
+	LeastSequence int
 	// Statuses are the guests' answers when they were told, by X-PM-TOKEN
 	// (InviteWrite.Statuses): one that changed since is to the new time, and
 	// PlanTold keeps it. nil: none was given since.

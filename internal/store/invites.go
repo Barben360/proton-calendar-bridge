@@ -99,6 +99,8 @@ type InviteRun struct {
 	Body []byte
 	// New: the save makes the meeting. Its rows are deleted if nothing leaves.
 	New bool
+	// Sequence is a delete's: the SEQUENCE of its cancellation (Cancelled).
+	Sequence int
 	// Statuses are the guests' answers when the save was planned, by
 	// X-PM-TOKEN: one given since is to the time they were told, and a write
 	// that moves the meeting keeps it. nil for a new meeting.
@@ -135,6 +137,16 @@ type NotTold struct {
 	Since, Ends time.Time // Ends zero: no end
 }
 
+// Cancelled is a meeting deleted with a cancellation that may have left: made
+// again under its UID, in whatever calendar, it is newer than that, or the
+// guests' calendars would keep it cancelled. It names nobody and nothing.
+type Cancelled struct {
+	Run      string // the InviteRun.ID of the delete
+	UID      string
+	Sequence int       // the cancellation's
+	Until    time.Time // once the meeting is over
+}
+
 // SentCount is the recipients of one email sent, kept for the rate.
 type SentCount struct {
 	At         time.Time
@@ -144,9 +156,10 @@ type SentCount struct {
 // InviteLog is the content of invites.sealed. It holds titles and addresses:
 // never log its fields.
 type InviteLog struct {
-	Runs    []InviteRun
-	NotTold []NotTold
-	Sent    []SentCount // the rate, so that a restart keeps it
+	Runs      []InviteRun
+	NotTold   []NotTold
+	Cancelled []Cancelled
+	Sent      []SentCount // the rate, so that a restart keeps it
 }
 
 // Invites is the sealed journal of an account's invitations. Like Answers it
@@ -229,9 +242,12 @@ func (i *Invites) NotTold() ([]NotTold, error) {
 // over reports whether n's meeting is over at now.
 func (n NotTold) over(now time.Time) bool { return !n.Ends.IsZero() && !now.Before(n.Ends) }
 
+// Over reports whether c's meeting is over at now.
+func (c Cancelled) Over(now time.Time) bool { return !now.Before(c.Until) }
+
 // Update runs fn on the log under invites.lock and saves the result, without
-// the counts older than sentCountAge nor the guests not told of a meeting that
-// is over; an empty log removes the file. If the file cannot be opened, or fn
+// the counts older than sentCountAge nor what is kept of a meeting that is over
+// (NotTold, Cancelled); an empty log removes the file. If the file cannot be opened, or fn
 // fails, nothing is written.
 func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 	return i.file().update(ctx, func(l *InviteLog) error {
@@ -241,8 +257,11 @@ func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 		now := i.Now()
 		l.Sent = slices.DeleteFunc(l.Sent, func(c SentCount) bool { return now.Sub(c.At) > sentCountAge })
 		l.NotTold = slices.DeleteFunc(l.NotTold, func(n NotTold) bool { return n.over(now) })
+		l.Cancelled = slices.DeleteFunc(l.Cancelled, func(c Cancelled) bool { return c.Over(now) })
 		return nil
-	}, func(l InviteLog) bool { return len(l.Runs) == 0 && len(l.NotTold) == 0 && len(l.Sent) == 0 })
+	}, func(l InviteLog) bool {
+		return len(l.Runs) == 0 && len(l.NotTold) == 0 && len(l.Cancelled) == 0 && len(l.Sent) == 0
+	})
 }
 
 // Wipe removes the file under the lock (a logout); a missing file is not an

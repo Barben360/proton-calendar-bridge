@@ -237,6 +237,14 @@ func (pl *planner) organised(rows []*row, in ical.Incoming) (WritePlan, error) {
 	if claimsInvitation(in, pl.d.Own) {
 		return WritePlan{}, refused(RefuseInvitation, reasonOtherOrganizer)
 	}
+	if in.Master != nil && len(rows) == 0 {
+		if seq, _ := sequence(in.Master.Comp); seq < pl.d.LeastSequence {
+			we := *in.Master
+			we.Comp = we.Comp.Clone()
+			setSequence(&we.Comp, pl.d.LeastSequence)
+			in.Master = &we
+		}
+	}
 	master, exceptions := splitRows(rows)
 	guests := in.Master != nil && pl.hasGuest(in.Master.Comp)
 	for _, we := range in.Exceptions {
@@ -262,7 +270,8 @@ func (pl *planner) organised(rows []*row, in ical.Incoming) (WritePlan, error) {
 // the rest.
 //
 // SEQUENCE is pcb's, whatever the client sent: the stored one, one more when
-// the time, the all-day or the rule changes; a new meeting's is the client's.
+// the time, the all-day or the rule changes; a new meeting's is the client's,
+// or Defaults.LeastSequence.
 // A stored guest keeps their line; the organizer is the calendar's address.
 func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 	c, err := pl.prepared(*in.Master)

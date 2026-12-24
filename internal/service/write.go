@@ -780,9 +780,13 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 			notTold = append(notTold, n.Email)
 		}
 	}
+	least := 0
+	if invites && len(g.Rows) == 0 {
+		least = l.newerThan(uid)
+	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold
+		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold, d.LeastSequence = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold, least
 		if l.defaultsHook != nil {
 			l.defaultsHook(d)
 		}

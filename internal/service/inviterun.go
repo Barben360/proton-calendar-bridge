@@ -81,6 +81,11 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 		}
 	}
 	for _, g := range p.Groups {
+		for _, ev := range g.Events {
+			if seq, _ := sequence(ev); p.Delete {
+				run.Sequence = max(run.Sequence, seq)
+			}
+		}
 		e := store.InviteEmail{Kind: emailKinds[g.Kind], To: g.To, RecurrenceID: g.RecurrenceID, Events: calendarOf(g.Events)}
 		for _, f := range g.Changed {
 			e.Changed = append(e.Changed, string(f))
@@ -276,7 +281,8 @@ var errRunGone = errors.New("the save is no longer in progress")
 // advanceRun applies fn to run, here and in the journal; fn may change the rest
 // of the log too. On an error the journal is left as it was, and run is changed
 // all the same: it is what happened. What became of its guests is counted by
-// the write of the journal that succeeds, this one or a later (countOutcomes).
+// the write of the journal that succeeds, this one or a later (countOutcomes,
+// keepCancelled).
 func (l *Local) advanceRun(ctx context.Context, run *store.InviteRun, fn func(*store.InviteRun, *store.InviteLog)) error {
 	var next store.InviteRun
 	err := l.updateInvites(ctx, func(log *store.InviteLog) error {
@@ -288,6 +294,7 @@ func (l *Local) advanceRun(ctx context.Context, run *store.InviteRun, fn func(*s
 		next.Emails = slices.Clone(run.Emails)
 		fn(&next, log)
 		l.countOutcomes(&next, log)
+		keepCancelled(&next, log)
 		log.Runs[i] = next
 		return nil
 	})
@@ -306,9 +313,44 @@ func (l *Local) removeRun(ctx context.Context, run *store.InviteRun) error {
 		last := *run
 		last.Emails = slices.Clone(run.Emails)
 		l.countOutcomes(&last, log)
+		keepCancelled(&last, log)
 		log.Runs = slices.DeleteFunc(log.Runs, func(x store.InviteRun) bool { return x.ID == run.ID })
 		return nil
 	})
+}
+
+// keepCancelled records in log the cancellation of run, a delete, from the
+// moment it may have left until its meeting is over (a series without end: for a
+// year), and takes it back when it did not leave after all.
+func keepCancelled(run *store.InviteRun, log *store.InviteLog) {
+	if run.Body != nil {
+		return
+	}
+	log.Cancelled = slices.DeleteFunc(log.Cancelled, func(c store.Cancelled) bool { return c.Run == run.ID })
+	if !anyLeft(run) && !slices.ContainsFunc(run.Emails, unsettled) {
+		return
+	}
+	until := run.Ends
+	if until.IsZero() {
+		until = run.Started.AddDate(1, 0, 0)
+	}
+	log.Cancelled = append(log.Cancelled, store.Cancelled{Run: run.ID, UID: run.UID, Sequence: run.Sequence, Until: until})
+}
+
+// newerThan is the SEQUENCE a new meeting uid starts at, one more than that of
+// its last cancellation; 0 when none is kept. A journal that cannot be opened
+// says of none: a meeting with guests is refused then (inviteUnsettled).
+func (l *Local) newerThan(uid string) (seq int) {
+	log, err := l.invites.Load()
+	if err != nil {
+		return 0
+	}
+	for _, c := range log.Cancelled {
+		if c.UID == uid && !c.Over(l.o.Now()) {
+			seq = max(seq, c.Sequence+1)
+		}
+	}
+	return seq
 }
 
 // postponeRun keeps run at step, to be taken up after the backoff.

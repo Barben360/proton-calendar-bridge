@@ -73,7 +73,7 @@ func TestInvitesRoundTrip(t *testing.T) {
 				Subject: "Updated invitation", Body: "it moved", ICS: []byte("BEGIN:VCALENDAR"), DraftID: "d1",
 				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true,
 			}},
-			Body: []byte("the object"), New: true, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
+			Body: []byte("the object"), New: true, Sequence: 4, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
 			Known: []string{"row-0"}, Stub: []byte(`{"SharedKeyPacket":"cGFja2V0"}`), Created: []store.InviteRow{{ID: "row-1", ETag: "v1"}},
 			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Unanswered: 1,
 		}},
@@ -81,7 +81,8 @@ func TestInvitesRoundTrip(t *testing.T) {
 			CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test",
 			RecurrenceID: &rid, Added: true, Since: at(5), Ends: at(6),
 		}},
-		Sent: []store.SentCount{{At: at(-7), Recipients: 3}},
+		Cancelled: []store.Cancelled{{Run: "r0", UID: "uid-3", Sequence: 5, Until: at(8)}},
+		Sent:      []store.SentCount{{At: at(-7), Recipients: 3}},
 	}
 	noZeroField(t, "InviteLog", reflect.ValueOf(want))
 	setInvites(t, s, want)
@@ -190,9 +191,10 @@ func TestInvitesEmptyRemovesFile(t *testing.T) {
 		t.Fatalf("an empty log made a file: %v", err)
 	}
 	for name, log := range map[string]store.InviteLog{
-		"a run":    {Runs: []store.InviteRun{{ID: "r1"}}},
-		"not told": {NotTold: []store.NotTold{{Email: "untold@example.test"}}},
-		"a count":  {Sent: []store.SentCount{{At: invitesNow, Recipients: 1}}},
+		"a run":       {Runs: []store.InviteRun{{ID: "r1"}}},
+		"not told":    {NotTold: []store.NotTold{{Email: "untold@example.test"}}},
+		"a cancelled": {Cancelled: []store.Cancelled{{UID: "uid-1", Until: invitesNow.Add(time.Hour)}}},
+		"a count":     {Sent: []store.SentCount{{At: invitesNow, Recipients: 1}}},
 	} {
 		setInvites(t, s, log)
 		if got, err := s.Load(); err != nil || !reflect.DeepEqual(got, log) {
