@@ -10,6 +10,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	gpa "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
@@ -64,7 +66,8 @@ const (
 	RefuseUntrustedKey = "pcb:untrusted-key"
 	// RefuseAttendeeChange: the body adds or removes an attendee, a new
 	// event carries attendees, or a new exception has another attendee set
-	// than its master (invitations are out of scope; ruling M4-R28).
+	// than its master (invitations are out of scope; ruling M4-R28). With
+	// Defaults.Invites guests may change, but not on one occurrence alone.
 	RefuseAttendeeChange = "pcb:attendee-change"
 	// RefuseUnsupportedChange: a change v1 cannot write: one needing a
 	// session key the row lacks (cards.ErrNeedsNewSessionKey, rulings
@@ -104,16 +107,48 @@ const (
 	// RefuseAliasNoReply: there is no address to reply to that hides the
 	// account's from the organizer.
 	RefuseAliasNoReply = "pcb:alias-no-reply"
+	// The failures of a save that emails a meeting's guests (design
+	// 2026-12-20-invites §6 to §8, invites.go). Those of status 403, 429 and
+	// 503 come before anything is sent or written.
+	//
+	// RefuseGuestUnreachable (403): Proton cannot send to a guest who was
+	// added; the reason names them.
+	RefuseGuestUnreachable = "pcb:guest-unreachable"
+	// RefuseTooManyGuests (403): more guests than the account's mail setting
+	// RecipientLimit, or than pcb emails in a day.
+	RefuseTooManyGuests = "pcb:too-many-guests"
+	// RefuseInvitesMove (403): a new meeting whose UID another calendar of the
+	// account holds: moving it would cancel it and invite everyone again.
+	RefuseInvitesMove = "pcb:invites-move"
+	// RefuseInvitesAddress (403): the calendar's address is not active, so
+	// Proton sends nothing from it.
+	RefuseInvitesAddress = "pcb:invites-address"
+	// RefuseInvitationNotSent (502): the first email did not leave; nothing
+	// was written.
+	RefuseInvitationNotSent = "pcb:invitation-not-sent"
+	// RefuseInvitationOutcomeUnknown (504): the first email may have left;
+	// nothing more is sent or written until pcb knows.
+	RefuseInvitationOutcomeUnknown = "pcb:invitation-outcome-unknown"
+	// RefuseInvitationInFlight (503): the meeting's last save is not finished,
+	// or the account's sending turn did not come within the pre-send budget.
+	// RetryAfter is until that save's next try.
+	RefuseInvitationInFlight = "pcb:invitation-in-flight"
+	// RefuseTooManyInvitations (429): beyond maxInviteEmails an hour or
+	// maxInviteRecipients a day. RetryAfter is until this save fits.
+	RefuseTooManyInvitations = "pcb:too-many-invitations"
 )
 
 // WriteRefusal is a write the bridge refuses (CalDAV 403), or an answer to
 // an invitation that failed (its own Status). Code is a pcb precondition
 // name (the Refuse* constants, or "pcb:" + an ical refusal code). Reason is
 // short and fixed: it names rules and properties, never event content,
-// Proton's text or key material.
+// Proton's text or key material. RefuseGuestUnreachable's alone names an
+// address, for the client only: LogReason then says the same without it, and
+// is what Error gives and what a log must hold (Loggable).
 type WriteRefusal struct {
-	Code   string
-	Reason string
+	Code      string
+	Reason    string
+	LogReason string
 	// Status is the HTTP status CalDAV answers; 0 is 403.
 	Status int
 	// RetryAfter is how long to wait before trying again; 0 says nothing.
@@ -123,7 +158,10 @@ type WriteRefusal struct {
 	Final bool
 }
 
-func (r *WriteRefusal) Error() string { return "write refused (" + r.Code + "): " + r.Reason }
+func (r *WriteRefusal) Error() string { return "write refused (" + r.Code + "): " + r.Loggable() }
+
+// Loggable is the reason as a log may hold it: LogReason, else Reason.
+func (r *WriteRefusal) Loggable() string { return cmp.Or(r.LogReason, r.Reason) }
 
 func refused(code, reason string) *WriteRefusal { return &WriteRefusal{Code: code, Reason: reason} }
 
@@ -236,6 +274,37 @@ type Defaults struct {
 	// Set as Answers is, when the invites switch is on too and pcb can
 	// invite from the calendar (canInvite).
 	Invites bool
+	// Canonical is Proton's canonical form of an address given in lower case
+	// (mail.CanonicalEmails), "" when it was not asked. It tells two
+	// spellings of one guest apart from two guests, and an added guest's
+	// X-PM-TOKEN stands on it. nil: the first of a save's two plans, where
+	// the lower-case address stands in (WritePlan.Unresolved). Read with
+	// Invites only, as Organizer.
+	Canonical func(email string) string
+	// Addresses are the account's addresses, those Own and Keyless accept
+	// (Local.accountAddresses): their canonical forms tell the person among
+	// the guests under another spelling. Read with Invites only, and required
+	// then to add a guest.
+	Addresses []string
+	// Organizer is the calendar's address (Access.AddressID): who a meeting's
+	// guests are invited by.
+	Organizer gpa.Address
+	// NotTold are the addresses of the guests who stay on the meeting and
+	// missed its last email: any save that sends one tells them too. Read with
+	// Invites only.
+	NotTold []string
+	// LeastSequence is the lowest SEQUENCE of a new meeting: its guests may
+	// know a cancellation of the same UID, which it must be newer than. Read
+	// with Invites only.
+	LeastSequence int
+	// Statuses are the guests' answers when they were told, by X-PM-TOKEN
+	// (InviteWrite.Statuses): one that changed since is to the new time, and
+	// PlanTold keeps it. nil: none was given since.
+	Statuses map[string]int
+	// GuestKey is the key of a guest who has a Proton address, nil for any
+	// other guest: the write that adds them gives them the event's key
+	// (Body.AddedProtonAttendees). nil: none has.
+	GuestKey func(email string) *crypto.KeyRing
 	// Keyless reports whether an email is an address of the account pcb
 	// cannot send from: its key is not unlocked, though clients may be told
 	// it is the account's (Local.keylessAddresses). An answer from one is
@@ -267,13 +336,42 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // sent. Answer is the account's answer to an invitation (design §6.3),
 // beside its alarm changes, if any, which are written as the client sent
 // them; Ops is empty then too.
+//
+// Invite is whom the write must tell, with Defaults.Invites, and what it
+// writes once they are told; nil: nobody. When it is set, Ops and Personal
+// are empty, so that no caller writes guests nobody told.
+//
+// Unresolved is set when the plan, Ops or Invite, adds a guest without
+// Defaults.Canonical: every guest's address and the account's own
+// (Defaults.Addresses), in lower case. Their canonical forms must be asked
+// and the plan made again with them before anything is sent: the tokens it
+// holds may be wrong.
+//
+// Untold is set when a delete tells nobody of a meeting that seems to have
+// guests: pcb cannot prove who they are.
+//
+// Guests is how many guests the meeting has once written, with
+// Defaults.Invites and whatever is told, the account aside; Added are the
+// addresses, as the client wrote them, of those the write adds, and Removed
+// how many stored ones it leaves out.
 type WritePlan struct {
 	Ops      []events.Op
 	Created  bool
 	Notes    []string
 	Personal []PersonalWrite
 	Answer   *AnswerWrite
+
+	Invite     *InviteWrite
+	Untold     *UntoldMeeting
+	Unresolved []string
+	Guests     int
+	Added      []string
+	Removed    int
 }
+
+// UntoldMeeting is a meeting deleted without telling its guests: its title,
+// "" when it cannot be read.
+type UntoldMeeting struct{ Title string }
 
 // PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
 // in the calendar the write is for. Color is the row's, re-sent unchanged
@@ -557,28 +655,50 @@ func PlanDelete(current Group) (WritePlan, error) {
 // when SessionKeys trusts both, and carries no key packet; a create mints
 // its keys and sends Color null (an exception the master's Color). A row
 // whose parts and notifications do not change gets no operation.
+//
+// With Defaults.Invites the guests of a meeting the account organises may
+// change, and are told (planner.organised).
 func Plan(current Group, in ical.Incoming, d Defaults) (WritePlan, error) {
-	if in.UID == "" || in.UID != current.UID {
-		return WritePlan{}, errors.New("planning a write: the body's UID is not the event's")
-	}
-	if d.Now.IsZero() {
-		return WritePlan{}, errors.New("planning a write: no write time")
-	}
-	if d.Own == nil {
-		return WritePlan{}, errors.New("planning a write: the account's addresses are unknown")
-	}
-	rows, inv, err := checkGroup(current, d.Own)
+	pl, rows, inv, err := newPlanner(current, in, d)
 	if err != nil {
 		return WritePlan{}, err
 	}
-	pl := planner{d: d, notes: slices.Clone(in.Notes)}
-	master, exceptions := splitRows(rows)
 	if inv {
+		master, exceptions := splitRows(rows)
 		return pl.invitation(master, exceptions, in)
 	}
 	if in.Unwritable != nil { // ParseLenient's: this plan writes the body
 		return WritePlan{}, asRefusal(in.Unwritable)
 	}
+	if d.Invites {
+		return pl.organised(rows, in)
+	}
+	return pl.mirror(rows, in)
+}
+
+// newPlanner checks what every plan of in over current needs, and the group
+// (checkGroup, whose rows and verdict it returns).
+func newPlanner(current Group, in ical.Incoming, d Defaults) (*planner, []*row, bool, error) {
+	if in.UID == "" || in.UID != current.UID {
+		return nil, nil, false, errors.New("planning a write: the body's UID is not the event's")
+	}
+	if d.Now.IsZero() {
+		return nil, nil, false, errors.New("planning a write: no write time")
+	}
+	if d.Own == nil {
+		return nil, nil, false, errors.New("planning a write: the account's addresses are unknown")
+	}
+	rows, inv, err := checkGroup(current, d.Own)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return &planner{d: d, notes: slices.Clone(in.Notes)}, rows, inv, nil
+}
+
+// mirror plans in, a body to write, over the event's rows (Plan).
+func (pl *planner) mirror(rows []*row, in ical.Incoming) (WritePlan, error) {
+	master, exceptions := splitRows(rows)
+	var err error
 	var out WritePlan
 	minSeq := 0
 	switch {
@@ -633,7 +753,7 @@ func Plan(current Group, in ical.Incoming, d Defaults) (WritePlan, error) {
 		out.Ops = appendOp(out.Ops, op)
 	}
 	for _, rid := range sortedKeys(exceptions) {
-		if _, kept := in.Exceptions[rid]; !kept {
+		if _, kept := in.Exceptions[rid]; !kept && !pl.keep {
 			out.Ops = append(out.Ops, events.Op{Delete: &events.Delete{ID: exceptions[rid].ID}})
 		}
 	}
@@ -849,6 +969,13 @@ func rowColor(r *row) events.Optional[string] {
 type planner struct {
 	d     Defaults
 	notes []string
+	// meeting: the body is a meeting the account organises as
+	// planner.organised made it, its guests and SEQUENCE written as they are.
+	meeting bool
+	// asked: its guests are asked again when it moves, so their answers go.
+	asked bool
+	// keep: an exception row the body leaves out stays (PlanTold).
+	keep bool
 }
 
 func (pl *planner) note(s string) {
@@ -939,11 +1066,11 @@ func setProperty(c *ical.Component, p ical.Property) {
 // exception of master. SEQUENCE is at least minSeq; Notifications are null
 // when they equal the defaults, else the alarms ([] for none); Color is null
 // for a new event, the master's for an exception. A new event with attendees
-// is refused (invitations are out of scope); a new exception must carry its
-// master's attendee set, by address as AttendeeChanges compares them (ruling
-// M4-R28), and then takes the master's attendee lines (their X-PM-TOKEN
-// included) and statuses, so the RSVPs stay as stored. It returns the row's
-// SEQUENCE.
+// is refused, but for a meeting's (planner.meeting); a new exception must
+// carry its master's attendee set, by address as AttendeeChanges compares
+// them (ruling M4-R28), and then takes the master's attendee lines (their
+// X-PM-TOKEN included) and statuses, so the RSVPs stay as stored. It returns
+// the row's SEQUENCE.
 func (pl *planner) create(we ical.WriteEvent, minSeq int, master *row) (int, events.Op, error) {
 	c, err := pl.prepared(we)
 	if err != nil {
@@ -956,8 +1083,11 @@ func (pl *planner) create(we ical.WriteEvent, minSeq int, master *row) (int, eve
 		if err != nil {
 			return 0, events.Op{}, asRefusal(err)
 		}
-		if len(added) > 0 {
+		if len(added) > 0 && !pl.meeting {
 			return 0, events.Op{}, refused(RefuseAttendeeChange, "a new event with attendees is not supported")
+		}
+		if pl.meeting {
+			attendees, isOrganizer = newStatuses(c), new(1)
 		}
 	} else {
 		if attendees, err = pl.masterAttendees(master, &c); err != nil {
@@ -1057,7 +1187,8 @@ func sameAddress(a, b string) bool {
 // its SEQUENCE, at least minSeq. A master gets SEQUENCE:0 when neither we
 // nor r has one; when that is its only change, it is written only with
 // needSequence (another row of its series is written), else nothing is
-// planned.
+// planned. A changed attendee set is refused, but for a meeting's
+// (planner.meeting), whose SEQUENCE we already holds.
 func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence bool) (int, *events.Op, error) {
 	c, err := pl.prepared(we)
 	if err != nil {
@@ -1067,12 +1198,12 @@ func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence b
 	if err != nil {
 		return 0, nil, asRefusal(err)
 	}
-	if len(added) > 0 || len(removed) > 0 {
+	if (len(added) > 0 || len(removed) > 0) && !pl.meeting {
 		return 0, nil, refused(RefuseAttendeeChange, "adding or removing attendees is not supported")
 	}
 	stored, storedHas := sequence(r.stored)
 	seq, has := sequence(c)
-	bump := ical.IsSharedSignedChange(r.stored, c) && seq <= stored
+	bump := !pl.meeting && ical.IsSharedSignedChange(r.stored, c) && seq <= stored
 	seq = max(seq, stored)
 	if bump {
 		seq = stored + 1
@@ -1114,6 +1245,14 @@ func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence b
 	body := events.Body{
 		WireEvent: sealed, Attendees: attendees, Notifications: notifications, Color: rowColor(r),
 		IsOrganizer: isOrganizer,
+	}
+	if pl.meeting {
+		body.IsOrganizer = new(1)
+		var added []string
+		body.Attendees, body.RemovedAttendeeAddresses, added = pl.guestFields(r, c, attendees)
+		if body.AddedProtonAttendees, err = pl.protonGuests(r, added); err != nil {
+			return 0, nil, err
+		}
 	}
 	return seq, &events.Op{Update: &events.Update{ID: r.ID, Body: body}}, nil
 }

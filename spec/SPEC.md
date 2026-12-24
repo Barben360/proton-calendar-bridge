@@ -239,7 +239,7 @@ a second account is a second `service.Local` in the same process, held by
   `TestSignOutNamesTheAnswersItDropped`]. `aliases.sealed` (what pcb keeps of the invitations sent to an alias) is wiped
   after `answers.sealed`, by the same rules, and the aliases switch is reset to off; their events stay in the calendar
   [verified: `TestLogoutWipesAliases`, `TestLogoutAliasesWipeFailureIsReturnedAndRetried`]. `invites.sealed` (the journal
-  of the invitations pcb will send, not used yet) is wiped after `aliases.sealed`, by the same rules, and the invites
+  of the emails to a meeting's guests, begun only with the invites switch on) is wiped after `aliases.sealed`, by the same rules, and the invites
   switch is reset to off [verified: `TestLogoutWipesInvites`,
   `TestLogoutInvitesWipeFailureIsReturnedAndRetried`]. `pcb account remove` signs
   out, then deletes the directory, confirmed as `logout --yes` is (`--non-interactive` without `--yes`:
@@ -1210,10 +1210,14 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   write's refresh and its plan; a write waiting behind it gives up at its
   pre-send budget. A write thus runs up to 110 s (20 + 60 + 30), and an answer to
   an invitation up to 160 s (twice 20, 60, twice 30; §9), and the DELETE of an
-  invitation it declines first up to 270 s (both), longer than
-  the listener's 60 s write timeout: PUT and DELETE extend their response's
-  write deadline to 310 s, so a write that landed delivers its answer
-  (M4-R42) [verified: `TestSlowWriteStillDeliversItsAnswer`].
+  invitation it declines first up to 270 s (both). A new meeting with guests, with
+  invites on (§9), runs up to 570 s: 120 s before its first write (its two
+  preparations and its turn, 20 s each, and its guests' lookups, 60 s), 120 s for its
+  create (60 + twice 30), 120 s for its emails (90, and 30 to read back the one cut
+  short), 120 s to delete it again when none left (30 + 60 + 30), and 9 records of its
+  journal, 10 s each. All are longer than the listener's 60 s write timeout: PUT and
+  DELETE extend their response's write deadline to 610 s, so a write that landed
+  delivers its answer (M4-R42) [verified: `TestSlowWriteStillDeliversItsAnswer`].
 - Read-your-writes: the written rows are in the cache before the answer, and a
   later feed read of the same row finds the same ETag and changes nothing
   [verified offline: `TestFeedRereadOfAWrittenRowIsANoop`; live:
@@ -1372,7 +1376,7 @@ writes (PUT, DELETE) since M4.
   | 409 + `<C:no-uid-conflict><D:href>…</D:href>` | the UID lives at another name, or the name holds a genuinely different UID (compared unescaped; the same event at its own name is a 503, never this) |
   | 403 `<D:need-privileges>` | the write gate is closed, decided from good data (write-content on the object for a PUT, unbind on the calendar for a DELETE) |
   | 403 `<pcb:CODE xmlns:pcb="urn:pcb"/><pcb:reason xmlns:pcb="urn:pcb">…</pcb:reason>` | the bridge refuses the change (among others `pcb:personal-part`: the row holds a personal part pcb cannot rewrite yet), or Proton refused it (`pcb:proton-refused`, its code only); the reason is a fixed text of ours, never event content or Proton's text (Thunderbird never shows it, E08 §4.2; it is for curl and logs) |
-  | 502, 504, 429 or 503 + `<pcb:CODE …/>`, with `Retry-After` on the last two | an answer to an invitation that failed (below) |
+  | 502, 504, 429 or 503 + `<pcb:CODE …/>`, with `Retry-After` on the last two | an answer to an invitation, or a meeting's save that emails its guests, that failed (below) |
   | 404 | a DELETE of a name that serves nothing (Thunderbird: success) |
   | 503 + `Retry-After` | anything else: not serving, a pending calendar, an undecided write gate (M4-R39), Proton unavailable or rate limiting (its own `Retry-After` on a 429), a write not confirmed by the read-back, an event whose UID Proton stores in another form than its text, a `clients.json` that cannot be read; never a 4xx for a state that may pass (M3-R22) |
 
@@ -1433,6 +1437,29 @@ writes (PUT, DELETE) since M4.
   `TestAnswerAgainAfterAChangeElsewhereIsGiven`, `TestDifferentAnswerFinishesTheWaitingOne`,
   `TestAnswerEqualPartstatIsNotEnough`, `TestSameAnswerToTheMovedMeetingIsGiven`,
   `TestEmailOfTheEarlierAnswerOutlivesThePUT`].
+- Meetings with guests (design `spec/designs/2026-12-20-invites-design.md`;
+  `internal/service/invites.go`, `inviterun.go`). With the account's invites switch on, which no command or window turns
+  on yet, a PUT or a DELETE on its own URLs that its guests must be told of emails them, then writes. It adds these
+  answers, each with nothing sent and nothing written unless said otherwise:
+
+  | Answer | When |
+  |---|---|
+  | 403 `pcb:guest-unreachable` | Proton cannot send to a guest the save adds; the reason names them, for the client alone: the log does not |
+  | 403 `pcb:too-many-guests` | the save adds a guest to a meeting that then has more than the account's mail setting allows, or one of its emails goes to more, or its emails go to more than 300 guests, a day's limit |
+  | 403 `pcb:invites-move` | a new meeting whose UID another calendar of the account holds |
+  | 403 `pcb:invites-address` | the calendar's address is not active: Proton sends nothing from it |
+  | 502 `pcb:invitation-not-sent` | the first email did not leave: a meeting made for it is deleted again, unless somebody changed it meanwhile (it then stays, without its guests) |
+  | 504 `pcb:invitation-outcome-unknown` | the first email may have left, or pcb could not record that it did not: nothing more is sent or written until pcb knows, and the save stays in the journal |
+  | 429 `pcb:too-many-invitations` | 30 emails to guests within the hour, or 300 recipients within the day, would be passed (kept in the journal); `Retry-After` until the save fits |
+  | 503 `pcb:invitation-in-flight` | the meeting's last save is not finished, or the account's turn to send did not come within 20 s; `Retry-After` until that save's next try, at least 30 s |
+
+  Once an email left, the save is a success whatever becomes of the others and of the write. A save under an old ETag whose
+  content Proton holds already is a 204: its client had given up waiting. `pcb:invitation-in-flight` is the one answer that
+  does not depend on the switch nor on the URL: while a save of the meeting is in the journal, any other of it, an agent's
+  too, is refused, since the late write would undo it. If `invites.sealed` cannot be read, a save is a 503 only with invites
+  on and guests on the event, stored or in the body [verified offline: `TestInviteRefusals`, `TestInviteOutcomes`,
+  `TestInviteRepeatedPutSendsOnce`, `TestInviteInFlightWhoeverSaves`, `TestInviteJournalUnreadable`,
+  `TestInviteUnreachableNeverLogged`].
 - Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
   `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
   next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.

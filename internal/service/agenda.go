@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -729,6 +730,33 @@ func keylessAddresses(addrs []gpa.Address, own map[string]*crypto.KeyRing, login
 		}
 	}
 	return func(email string) bool { return out[strings.ToLower(email)] }
+}
+
+// accountAddresses is every address ownFor, for an event invited at alias
+// ("": none), and keylessAddresses take for the account's.
+func (l *Local) accountAddresses(alias string) []string {
+	var login string
+	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
+		login = st.Address
+	}
+	l.r.kmu.RLock()
+	defer l.r.kmu.RUnlock()
+	if l.r.ks == nil {
+		return accountAddresses(nil, nil, login, alias)
+	}
+	return accountAddresses(l.r.ks.u.Addresses, l.r.ks.own, login, alias)
+}
+
+// accountAddresses is Local.accountAddresses for the addresses addrs, the
+// unlocked keyrings own (by lower-case email) and the login address: in lower
+// case, sorted, each once.
+func accountAddresses(addrs []gpa.Address, own map[string]*crypto.KeyRing, login, alias string) []string {
+	out := slices.AppendSeq(append(enabledAddresses(addrs), login, alias), maps.Keys(own))
+	for i := range out {
+		out[i] = strings.ToLower(out[i])
+	}
+	slices.Sort(out)
+	return slices.DeleteFunc(slices.Compact(out), func(email string) bool { return email == "" })
 }
 
 // sourced is an occurrence with the component it comes from.

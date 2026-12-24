@@ -505,7 +505,7 @@ func (h *Hub) runLoop(ctx context.Context, sv *hubServe, a *hubAccount, run *acc
 func serveGuarded(log *slog.Logger, what string, serve func() error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			stack := debug.Stack()
+			r, stack := report.Origin(r, debug.Stack())
 			typ, msg := report.PanicSummary(r)
 			log.Error(what+" panicked", "panic_type", typ, "panic", msg, "stack", string(stack))
 			// Recovered, it never reaches the crash file; a panic of the

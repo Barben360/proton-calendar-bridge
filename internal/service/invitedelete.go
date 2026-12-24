@@ -272,6 +272,9 @@ func (l *Local) declineAndDelete(ctx context.Context, calID, uid, name string, a
 	if err != nil {
 		return told, failed(l.unsent(ctx, pre, calID, err))
 	}
+	if p.needsLookup() { // it became a meeting of the account's own
+		return told, failed(preconditionFailed())
+	}
 	changed, err := l.changedSince(w, uid, st.group, a)
 	if err == nil && !changed && out.Dropped != "" {
 		var again *AnswerWrite // an answer given elsewhere meanwhile

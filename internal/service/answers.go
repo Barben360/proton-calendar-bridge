@@ -734,7 +734,7 @@ func (l *Local) mailCall(ctx context.Context, account string, res mail.Result, o
 func (l *Local) noteVerification(err error) {
 	if humanVerificationAsked(err) {
 		l.noteHuman(hvWrite)
-		l.serveLog().Warn("Proton asks for a human verification: a person must complete it in the Proton web app before pcb can answer an invitation")
+		l.serveLog().Warn("Proton asks for a human verification: a person must complete it in the Proton web app before pcb can go on with an invitation")
 	}
 }
 
@@ -854,29 +854,40 @@ func (l *Local) sendReply(ctx context.Context, account string, in *store.AnswerI
 // resolveReply reads back the draft of in, whose send was called, within
 // readBackTimeout (mail.Resolve).
 func (l *Local) resolveReply(ctx context.Context, account string, in store.AnswerIntent) mail.Result {
+	return l.resolveDraft(ctx, account, in.DraftID, in.SendAt)
+}
+
+// resolveDraft is resolveReply for the draft draftID of any email, whose send
+// was called at sendAt.
+func (l *Local) resolveDraft(ctx context.Context, account, draftID string, sendAt time.Time) mail.Result {
 	ctx, cancel := context.WithTimeout(ctx, readBackTimeout)
 	defer cancel()
-	return l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeUnknown, DraftID: in.DraftID}, func(ctx context.Context, c *api.Client) mail.Result {
-		return mail.Resolve(ctx, c, in.DraftID, in.SendAt, l.o.Now())
+	return l.mailCall(ctx, account, mail.Result{Outcome: mail.OutcomeUnknown, DraftID: draftID}, func(ctx context.Context, c *api.Client) mail.Result {
+		return mail.Resolve(ctx, c, draftID, sendAt, l.o.Now())
 	})
 }
 
 // discardDraft deletes the draft of in, which was never sent (StepDrafted),
 // and says what it found: mail.Resolve with no grace to wait for.
 func (l *Local) discardDraft(ctx context.Context, account string, in store.AnswerIntent) mail.Result {
-	in.SendAt = time.Time{}
-	return l.resolveReply(ctx, account, in)
+	return l.resolveDraft(ctx, account, in.DraftID, time.Time{})
 }
 
 // neverSent is the result of a reply pcb gives up before any send of it
 // (in is not at StepSending), for cause: its draft, if there is one, is
 // deleted.
 func (l *Local) neverSent(ctx context.Context, account string, in store.AnswerIntent, cause error) mail.Result {
-	res := mail.Result{Outcome: mail.OutcomeNotSent, DraftID: in.DraftID, Cause: cause}
-	if in.DraftID == "" {
+	return l.giveUpDraft(ctx, account, in.DraftID, cause)
+}
+
+// giveUpDraft is neverSent for the draft draftID ("": none) of any email. It
+// runs even when ctx has ended.
+func (l *Local) giveUpDraft(ctx context.Context, account, draftID string, cause error) mail.Result {
+	res := mail.Result{Outcome: mail.OutcomeNotSent, DraftID: draftID, Cause: cause}
+	if draftID == "" {
 		return res
 	}
-	draft := l.discardDraft(ctx, account, in)
+	draft := l.resolveDraft(context.WithoutCancel(ctx), account, draftID, time.Time{})
 	if draft.Outcome == mail.OutcomeSent {
 		return draft
 	}
@@ -1228,7 +1239,7 @@ func (l *Local) endNotSent(ctx context.Context, in store.AnswerIntent, res mail.
 	if res.DraftLeft {
 		detail += "; its draft is still in Proton Mail"
 	}
-	l.serveLog().Warn("an answer's reply was not sent: nothing was recorded", "calendar", in.CalendarID, "step", in.Step, "cause", detail, "error", unclassified(res.Cause), "draft_left", res.DraftLeft, "delete_cause", deleteCause(res.DeleteErr))
+	l.serveLog().Warn("an answer's reply was not sent: nothing was recorded", "calendar", in.CalendarID, "step", in.Step, "cause", detail, "error", unclassified(res.Cause), "draft_left", res.DraftLeft, "delete_cause", deleteCause(res.DeleteErr, answerCause))
 	return l.removeIntent(ctx, in, l.activity(in, store.ActivityReplyNotSent, detail))
 }
 
@@ -1260,30 +1271,38 @@ func (l *Local) postponeAnswer(ctx context.Context, in *store.AnswerIntent, entr
 // Proton's status and code, never its text, which may quote an address. A
 // cause it cannot tell is said so, never given a reason it may not have.
 func answerCause(err error) string {
-	text, _ := describeCause(err)
+	text, _ := describeCause(err, "the reply")
 	return text
 }
 
-// deleteCause is answerCause of a failed delete of a draft, "" when it did not fail.
-func deleteCause(err error) string {
+// inviteCause is answerCause for an email to guests.
+func inviteCause(err error) string {
+	text, _ := describeCause(err, "the email")
+	return text
+}
+
+// deleteCause is cause (answerCause, inviteCause) of a failed delete of a
+// draft, "" when it did not fail.
+func deleteCause(err error, cause func(error) string) string {
 	if err == nil {
 		return ""
 	}
-	return answerCause(err)
+	return cause(err)
 }
 
 // unclassified is err's own text when answerCause has no words for it (an
 // error of pcb's own, which names no address), else "": for the log, which
 // says more than the activity does.
 func unclassified(err error) string {
-	if _, ok := describeCause(err); ok || err == nil {
+	if _, ok := describeCause(err, ""); ok || err == nil {
 		return ""
 	}
 	return err.Error()
 }
 
-// describeCause is answerCause; named says whether a cause was recognised.
-func describeCause(err error) (text string, named bool) {
+// describeCause is answerCause, email being what the draft is of; named says
+// whether a cause was recognised.
+func describeCause(err error, email string) (text string, named bool) {
 	var (
 		ae    *api.Error
 		entry *events.EntryError
@@ -1298,13 +1317,13 @@ func describeCause(err error) (text string, named bool) {
 	// What the read back of a draft found decides before the send's own
 	// failure, which it joins.
 	case errors.Is(err, mail.ErrDraftGone):
-		return "the reply's draft is gone from Proton Mail", true
+		return email + "'s draft is gone from Proton Mail", true
 	case errors.Is(err, mail.ErrUnsentAfterGrace):
-		return fmt.Sprintf("the reply's draft still read unsent %d minutes after the send", int(mail.SendGrace.Minutes())), true
+		return fmt.Sprintf("%s's draft still read unsent %d minutes after the send", email, int(mail.SendGrace.Minutes())), true
 	case errors.Is(err, mail.ErrUnsentYet):
-		return "the reply's draft still reads unsent: the send may yet complete", true
+		return email + "'s draft still reads unsent: the send may yet complete", true
 	case errors.Is(err, mail.ErrDraftUnread):
-		return "the reply's draft could not be read", true
+		return email + "'s draft could not be read", true
 	case errors.Is(err, errNotReadBack):
 		return "Proton could not be read back to check it", true
 	case errors.As(err, &entry):

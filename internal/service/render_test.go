@@ -714,6 +714,58 @@ func TestInvitesViewNotInASharedCalendar(t *testing.T) {
 	s.stop(t)
 }
 
+// With the invites switch on, a save or a delete that guests must be told of
+// emails them; the rest is saved without an email, and with the switch off all
+// is as before.
+func TestInvitesSwitchEmailsTheGuests(t *testing.T) {
+	t.Parallel()
+	meeting := card("org@x", "Planning", base, "ORGANIZER;CN=Me:mailto:"+answerMe,
+		"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=tokann:mailto:ann@example.org")
+	a := newAnswerRig(t, func(f *protontest.Fake, cal string) {
+		f.AddEvent(cal, protontest.Event{UID: "org@x", Start: base, End: base + 3600, Color: green, Card: meeting})
+	})
+	url := func(uid string) string { return caldavURL("", answerID, a.cal, service.ObjectName(uid)) }
+	served := a.do(t.Context(), http.MethodGet, url("org@x"), nil).Body.Bytes()
+	newMeeting := edit(t, newEvent("new@x", "Kick-off"), "SUMMARY:", "ORGANIZER:mailto:"+answerMe+"\r\nATTENDEE:mailto:bob@example.org\r\nSUMMARY:")
+	requests := []struct {
+		name, method, uid string
+		body              []byte
+		off, on           int    // the answer with the switch off, and on
+		guest             string // emailed with the switch on
+	}{
+		{"a new meeting", http.MethodPut, "new@x", newMeeting, http.StatusForbidden, http.StatusCreated, "bob@example.org"},
+		{"a title", http.MethodPut, "org@x", edit(t, served, "SUMMARY:Planning", "SUMMARY:Planning v2"), http.StatusNoContent, http.StatusNoContent, "ann@example.org"},
+		{"a delete", http.MethodDelete, "org@x", nil, http.StatusNoContent, http.StatusNoContent, "ann@example.org"},
+	}
+	for _, r := range requests {
+		if rec := a.do(t.Context(), r.method, url(r.uid), r.body); rec.Code != r.off {
+			t.Errorf("the switch off: %s = %d %s, want %d", r.name, rec.Code, rec.Body, r.off)
+		}
+	}
+	if sent := a.f.SentMail(); len(sent) != 0 {
+		t.Errorf("the switch off: %d emails sent, want none", len(sent))
+	}
+	a.f.AddEvent(a.cal, protontest.Event{UID: "org@x", Start: base, End: base + 3600, Color: green, Card: meeting})
+	setInvites(t, a.env, true, true)
+	for i, r := range requests {
+		if rec := a.do(t.Context(), r.method, url(r.uid), r.body); rec.Code != r.on {
+			t.Errorf("%s = %d %s, want %d", r.name, rec.Code, rec.Body, r.on)
+		}
+		if sent := a.f.SentMail(); len(sent) != i+1 || !slices.Equal(sent[i].To, []string{r.guest}) {
+			t.Fatalf("%s: %d emails sent in all, want one more, to %s", r.name, len(sent), r.guest)
+		}
+	}
+	if rec := a.do(t.Context(), http.MethodPut, url("own@x"), newEvent("own@x", "Alone")); rec.Code != http.StatusCreated {
+		t.Errorf("an event without guests = %d %s, want 201", rec.Code, rec.Body)
+	}
+	if rec := a.do(t.Context(), http.MethodDelete, url("own@x"), nil); rec.Code != http.StatusNoContent {
+		t.Errorf("its delete = %d %s, want 204", rec.Code, rec.Body)
+	}
+	if sent := a.f.SentMail(); len(sent) != len(requests) {
+		t.Errorf("%d emails sent, want none for an event without guests", len(sent)-len(requests))
+	}
+}
+
 // A calendar app that still holds a meeting served with SCHEDULE-AGENT=CLIENT
 // when the switch goes on cannot save it (412): pcb would keep guests nobody
 // emails. It reads it again, and saves and deletes under the ETag of the URLs

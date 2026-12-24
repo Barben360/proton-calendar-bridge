@@ -131,8 +131,10 @@ type Recipient struct {
 	Internal bool
 }
 
-// ErrUnreachable is what LookupRecipient wraps when Proton refuses the
-// address itself: a 4xx answer to the keys lookup. Five answers are not it,
+// ErrUnreachable is what LookupRecipient wraps when no email can go to the
+// address, however often it is tried: a Proton address without an active key,
+// any address whose key does not parse, or one Proton refuses, a 4xx answer to
+// the keys lookup. Five answers are not it,
 // as they say something about the session or the moment, not the address:
 // 401, 408, 429, 403 with code 9101 (no mail scope) and 9001 (human
 // verification). A 5xx or a transport failure is never it either.
@@ -167,7 +169,7 @@ func LookupRecipient(ctx context.Context, c *api.Client, email string) (Recipien
 	}
 	switch {
 	case out.RecipientType == gpa.RecipientTypeInternal && kr == nil:
-		return Recipient{}, errors.New("looking up a recipient's keys: a Proton address without an active key")
+		return Recipient{}, fmt.Errorf("looking up a recipient's keys: %w: a Proton address without an active key", ErrUnreachable)
 	case out.RecipientType == gpa.RecipientTypeInternal:
 		return Recipient{Scheme: gpa.InternalScheme, Key: kr, Internal: true}, nil
 	case kr != nil:
@@ -179,11 +181,13 @@ func LookupRecipient(ctx context.Context, c *api.Client, email string) (Recipien
 // CanonicalEmails is Proton's canonical form of each address, by the
 // address as given: the form a guest's token is computed from
 // (AttendeeToken). For some providers it is more than the lowercased
-// address: Gmail's has no dots. An address without an answer is an error,
-// since a token from another form would lose the guest's answers.
-func CanonicalEmails(ctx context.Context, c *api.Client, emails []string) (map[string]string, error) {
+// address: Gmail's has no dots. refused are the addresses Proton answers, one
+// by one, that it has no form for: a retry would not give one. An address
+// without any answer is an error, since a token from another form would lose
+// the guest's answers.
+func CanonicalEmails(ctx context.Context, c *api.Client, emails []string) (canonical map[string]string, refused []string, err error) {
 	if len(emails) == 0 {
-		return map[string]string{}, nil
+		return map[string]string{}, nil, nil
 	}
 	var out struct {
 		Responses []struct {
@@ -195,20 +199,22 @@ func CanonicalEmails(ctx context.Context, c *api.Client, emails []string) (map[s
 		}
 	}
 	if err := c.Get(ctx, "/core/v4/addresses/canonical", url.Values{"Emails[]": emails}, &out); err != nil {
-		return nil, fmt.Errorf("reading canonical addresses: %w", err)
+		return nil, nil, fmt.Errorf("reading canonical addresses: %w", err)
 	}
 	got := map[string]string{}
 	for _, r := range out.Responses {
 		if r.Response.Code == api.CodeOK && r.Response.CanonicalEmail != "" {
 			got[r.Email] = r.Response.CanonicalEmail
+		} else if r.Response.Code != 0 && r.Response.Code != api.CodeOK {
+			refused = append(refused, r.Email)
 		}
 	}
 	for _, e := range emails {
-		if got[e] == "" {
-			return nil, errors.New("reading canonical addresses: an address has none in the answer")
+		if got[e] == "" && !slices.Contains(refused, e) {
+			return nil, nil, errors.New("reading canonical addresses: an address has none in the answer")
 		}
 	}
-	return got, nil
+	return got, refused, nil
 }
 
 // encryptionKey is the first key that is active (Flags has
@@ -220,11 +226,11 @@ func encryptionKey(keys gpa.PublicKeys) (*crypto.KeyRing, error) {
 		}
 		key, err := crypto.NewKeyFromArmored(k.PublicKey)
 		if err != nil {
-			return nil, errors.New("looking up a recipient's keys: a key does not parse")
+			return nil, fmt.Errorf("looking up a recipient's keys: %w: a key does not parse", ErrUnreachable)
 		}
 		kr, err := crypto.NewKeyRing(key)
 		if err != nil {
-			return nil, fmt.Errorf("looking up a recipient's keys: %w", err)
+			return nil, fmt.Errorf("looking up a recipient's keys: %w: %w", ErrUnreachable, err)
 		}
 		return kr, nil
 	}

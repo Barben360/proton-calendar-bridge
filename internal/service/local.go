@@ -152,10 +152,14 @@ type Local struct {
 	// Tests only: a write's pre-send budget when set (preSendBudget
 	// otherwise), and a failure injected at a write's cache steps (fault).
 	preSend       time.Duration
-	answerSend    time.Duration // an answer's send budget when set (sendBudget otherwise)
+	answerSend    time.Duration // the send budget of an answer, or of a save's emails, when set (sendBudget, inviteSend otherwise)
 	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
 	writeFault    func(stage string) error
+	inviteFault   func(store.InviteLog) error            // fails a write of the invitations' journal, given what it would hold
 	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one
+	defaultsHook  func(Defaults)                         // sees what each write is planned with
+	tellHook      func(telling)                          // sees what a save is about to tell a meeting's guests
+	budgetHook    func(stage string, spend func())       // may end the budget of a step of a meeting's save
 	answerTick    func(d time.Duration) <-chan time.Time // replaces answerLoop's timer
 	humanHook     func()                                 // runs once a needs-login mark is decided, before its write
 	keyPassHook   func([]byte)                           // sees a login's key passphrase before it is sealed

@@ -44,9 +44,9 @@ import (
 )
 
 // writeBudget is how long a PUT or DELETE keeps its connection usable: the
-// service's bound on a write (lock wait, refresh and plan, Sync call,
-// read-back; an answer to an invitation is the longest) and a margin for sending the answer (ruling M4-R42: at least
-// 150 s).
+// service's bound on a write (service.MaxWriteDuration: a new meeting whose
+// guests are emailed, then not told in the end, is the longest) and a margin
+// for sending the answer (ruling M4-R42: at least 150 s).
 const writeBudget = service.MaxWriteDuration + 40*time.Second
 
 // extendDeadline gives a write's answer writeBudget from now, past the
@@ -259,8 +259,8 @@ const pcbNamespace = "urn:pcb"
 
 // pcbRefusal answers a change the bridge refuses: 403, or the refusal's own
 // status and wait, with its pcb precondition (the code without its "pcb:"
-// prefix, in the urn:pcb namespace) and its reason, which is ours, short and
-// fixed (service.WriteRefusal).
+// prefix, in the urn:pcb namespace) and its reason, which is ours and short
+// (service.WriteRefusal). The log gets Loggable: the reason may name a guest.
 func pcbRefusal(e *service.WriteRefusal) writeRefusal {
 	local, ok := strings.CutPrefix(e.Code, "pcb:")
 	if !ok || !ncName(local) {
@@ -273,5 +273,5 @@ func pcbRefusal(e *service.WriteRefusal) writeRefusal {
 	return writeRefusal{status: status, retryAfter: e.RetryAfter,
 		body: `<D:error xmlns:D="DAV:"><pcb:` + local + ` xmlns:pcb="` + pcbNamespace + `"/><pcb:reason xmlns:pcb="` + pcbNamespace + `">` +
 			text(e.Reason) + "</pcb:reason></D:error>",
-		code: "pcb:" + local, reason: e.Reason}
+		code: "pcb:" + local, reason: e.Loggable()}
 }

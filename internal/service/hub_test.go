@@ -1868,6 +1868,66 @@ func TestAnswersOffTurnsInvitesOff(t *testing.T) {
 	}
 }
 
+// The guests an email did not reach are forgotten with the invites switch,
+// whichever switch turns it off: on again, nobody is shown as not told of a
+// change of long ago. On says nothing about them.
+func TestInvitesOffForgetsThoseNotTold(t *testing.T) {
+	t.Parallel()
+	for name, off := range map[string]func(*service.Hub) func(context.Context, string, bool) (service.AccountInfo, error){
+		"invites": func(h *service.Hub) func(context.Context, string, bool) (service.AccountInfo, error) {
+			return h.SetInvites
+		},
+		"answers": func(h *service.Hub) func(context.Context, string, bool) (service.AccountInfo, error) {
+			return h.SetAnswers
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newHubEnv(t)
+			h := e.open(t)
+			e.skip(t, h)
+			ra := e.mustLogin(t, h, userA)
+			// The sealer of the state: DPAPI on Windows, where the Hub chose it.
+			sealer, err := service.NewSealer(e.dirs.State, layoutSealer(t, e), e.cfg.Secrets.KeyFile, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal := store.NewInvites(store.AccountDir(e.dirs.State, ra.Account), sealer)
+			journal.Now = e.clk.Now
+			held := func() store.InviteLog {
+				t.Helper()
+				log, err := journal.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return log
+			}
+			if _, err := h.SetAnswers(t.Context(), userA, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.Update(t.Context(), func(l *store.InviteLog) error {
+				l.NotTold = []store.NotTold{{CalendarID: "c", UID: "u", Email: "bob@example.org", Since: e.clk.Now()}}
+				l.Sent = []store.SentCount{{At: e.clk.Now(), Recipients: 1}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.SetInvites(t.Context(), userA, true); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(held().NotTold); n != 1 {
+				t.Fatalf("%d guests not told once the switch is on, want 1", n)
+			}
+			if _, err := off(h)(t.Context(), userA, false); err != nil {
+				t.Fatal(err)
+			}
+			if log := held(); len(log.NotTold) != 0 || len(log.Sent) != 1 {
+				t.Errorf("the journal holds %+v, want nobody not told, and the rate kept", log)
+			}
+		})
+	}
+}
+
 // Answers turned off while Proton is asked about mail: invites is refused, and
 // not left in state.json to come back with answers.
 func TestSetInvitesAnswersTurnedOffMeanwhile(t *testing.T) {

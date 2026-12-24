@@ -200,9 +200,12 @@ func OrganizerInvite(ctx context.Context, s *session.Session, rec *record.Record
 		to = append(to, mail.Addressee{Email: gu.Email, Recipient: rcp})
 		emails = append(emails, gu.Email)
 	}
-	canon, err := mail.CanonicalEmails(ctx, g.c, emails)
+	canon, refused, err := mail.CanonicalEmails(ctx, g.c, emails)
 	if err != nil {
 		return res, err
+	}
+	if len(refused) > 0 {
+		return res, errors.New("reading canonical addresses: Proton refuses a guest's address")
 	}
 	res.CanonicalDiffers = map[string]bool{}
 	for _, gu := range o.Guests {
@@ -290,12 +293,11 @@ func OrganizerInvite(ctx context.Context, s *session.Session, rec *record.Record
 		if !t.Recipient.Internal || t.Recipient.Key == nil {
 			continue
 		}
-		kp, err := t.Recipient.Key.EncryptSessionKey(shared)
+		packet, err := cards.SessionKeyPacket(shared, t.Recipient.Key)
 		if err != nil {
-			return res, errors.New("wrapping the event's key to a guest failed")
+			return res, err
 		}
-		up.AddedProtonAttendees = append(up.AddedProtonAttendees,
-			events.AddedAttendee{Email: t.Email, AddressKeyPacket: base64.StdEncoding.EncodeToString(kp)})
+		up.AddedProtonAttendees = append(up.AddedProtonAttendees, events.AddedAttendee{Email: t.Email, AddressKeyPacket: packet})
 	}
 	_, res.AddGuests = g.write(ctx, events.Op{Update: &events.Update{ID: row.ID, Body: up}})
 	return res, g.save("add-guests", http.MethodPut, "/calendar/v1/{calendar}/events/sync", res.AddGuests,

@@ -557,6 +557,67 @@ func TestIsSharedSignedChange(t *testing.T) {
 	}
 }
 
+// Design 2026-12-20-invites §7.1: what guests see, by meaning, and whether
+// they must answer again.
+func TestVisibleChanges(t *testing.T) {
+	old := comp(t, uidLine, stampLine, "DTSTART;TZID=Europe/Paris:20261105T100000", "DTEND;TZID=Europe/Paris:20261105T110000",
+		"RRULE:FREQ=WEEKLY;COUNT=5", "SEQUENCE:2", "SUMMARY:Lunch\\, late", "LOCATION:Room", "DESCRIPTION:d", "X-PM-CONFERENCE-ID:1", "X-PM-CONFERENCE-URL:https://x.test/1")
+	edit := func(name, line string) func(Component) Component {
+		return func(c Component) Component { return set(t, c, name, line) }
+	}
+	gone := func(name string) func(Component) Component {
+		return func(c Component) Component { return without(c, named(name)) }
+	}
+	for name, c := range map[string]struct {
+		edit        func(Component) Component
+		fields      []string
+		reschedules bool
+	}{
+		"nothing":            {func(c Component) Component { return c }, nil, false},
+		"title":              {edit("SUMMARY", "SUMMARY:Dinner"), []string{"SUMMARY"}, false},
+		"title escaped less": {edit("SUMMARY", "SUMMARY;LANGUAGE=en:Lunch, late"), nil, false},
+		"place gone":         {gone("LOCATION"), []string{"LOCATION"}, false},
+		"description":        {edit("DESCRIPTION", "DESCRIPTION:e"), []string{"DESCRIPTION"}, false},
+		"conference":         {edit("X-PM-CONFERENCE-ID", "X-PM-CONFERENCE-ID:2"), []string{"X-PM-CONFERENCE-ID"}, false},
+		"conference link":    {gone("X-PM-CONFERENCE-URL"), []string{"X-PM-CONFERENCE-URL"}, false},
+		"start":              {edit("DTSTART", "DTSTART;TZID=Europe/Paris:20261105T093000"), []string{"DTSTART"}, true},
+		"end":                {edit("DTEND", "DTEND;TZID=Europe/Paris:20261105T113000"), []string{"DTEND"}, true},
+		"end as a duration":  {edit("DTEND", "DURATION:PT1H"), nil, false},
+		"all day": {func(c Component) Component {
+			return set(t, set(t, c, "DTSTART", "DTSTART;VALUE=DATE:20261105"), "DTEND", "DTEND;VALUE=DATE:20261106")
+		}, []string{"DTSTART", "DTEND"}, true},
+		"rule":          {edit("RRULE", "RRULE:FREQ=WEEKLY;COUNT=6"), []string{"RRULE"}, true},
+		"rule gone":     {gone("RRULE"), []string{"RRULE"}, true},
+		"rule reworded": {edit("RRULE", "RRULE:COUNT=5;INTERVAL=1;FREQ=WEEKLY"), nil, false},
+		"an EXDATE":     {edit("X-NONE", "EXDATE;TZID=Europe/Paris:20261112T100000"), nil, false},
+		"the rest": {func(c Component) Component {
+			c = set(t, set(t, c, "SEQUENCE", "SEQUENCE:7"), "DTSTAMP", "DTSTAMP:20261111T000000Z")
+			return set(t, set(t, c, "X-NONE", "TRANSP:TRANSPARENT"), "X-NONE", "STATUS:CONFIRMED")
+		}, nil, false},
+	} {
+		fields, reschedules := VisibleChanges(old, c.edit(old))
+		if !slices.Equal(fields, c.fields) || reschedules != c.reschedules {
+			t.Errorf("%s: %q, %v; want %q, %v", name, fields, reschedules, c.fields, c.reschedules)
+		}
+	}
+	// An event stored without its end, and an app that writes it.
+	for _, c := range [][3]string{
+		{"DTSTART;VALUE=DATE:20261105", "DTEND;VALUE=DATE:20261106", "DTEND;VALUE=DATE:20261107"},
+		{"DTSTART:20261105T100000Z", "DTEND:20261105T100000Z", "DTEND:20261105T110000Z"},
+	} {
+		bare := comp(t, uidLine, stampLine, c[0])
+		if fields, _ := VisibleChanges(bare, comp(t, uidLine, stampLine, c[0], c[1])); len(fields) != 0 {
+			t.Errorf("%s with the end it means: %q changed", c[0], fields)
+		}
+		if fields, _ := VisibleChanges(bare, comp(t, uidLine, stampLine, c[0], c[2])); !slices.Equal(fields, []string{"DTEND"}) {
+			t.Errorf("%s made longer: %q changed, want DTEND", c[0], fields)
+		}
+	}
+	if fields, _ := VisibleChanges(comp(t, uidLine, stampLine, "DTSTART:20261105T100000Z"), comp(t, uidLine, stampLine, "DTSTART:20261105T100000Z", "LOCATION:")); len(fields) != 0 {
+		t.Errorf("an empty LOCATION: %q changed", fields)
+	}
+}
+
 // The digest changes exactly when the comparison it stands for does.
 func TestSharedSignedDigest(t *testing.T) {
 	ev := func(lines ...string) Component {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -9,6 +10,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/auth"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
@@ -77,6 +79,15 @@ func (l *Local) SetPreSendBudget(d time.Duration) { l.preSend = d }
 // emails, once done) and "aliases-read" (its read for the calendar's reads,
 // once done); a nil return lets the step run. Set it before Serve.
 func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
+
+// SetInviteFault makes fn fail the writes of the invitations' journal that a
+// save or its run makes, given what each would hold; a nil return lets it
+// write. Set it while no save runs.
+func (l *Local) SetInviteFault(fn func(store.InviteLog) error) { l.inviteFault = fn }
+
+// ForgetNotTold is what turning the invites switch off does, once state.json
+// says so.
+func (l *Local) ForgetNotTold(ctx context.Context) error { return l.dropNotTold(ctx) }
 
 // HasAlias reports whether the event uid has an alias record.
 func (l *Local) HasAlias(uid string) bool {
@@ -298,6 +309,31 @@ func (l *Local) Answer(ctx context.Context, calID, uid string, a AnswerWrite) (A
 // unfinished one to settle. Set it while no answer runs.
 func (l *Local) OnAnswerWait(fn func()) { l.answerWaiting = fn }
 
+// OnPlan makes fn see the account's addresses each write is planned with
+// (Defaults.Addresses). Set it while no write runs.
+func (l *Local) OnPlan(fn func(addresses []string)) {
+	l.defaultsHook = func(d Defaults) { fn(d.Addresses) }
+}
+
+// OnTell makes fn see what a save is about to tell a meeting's guests, every
+// check passed: an "kind:to,to" per email, in order, the guests it skips and
+// how each guest's email is sealed. Set it while no write runs.
+func (l *Local) OnTell(fn func(emails, skipped []string, recipients map[string]mail.Recipient)) {
+	l.tellHook = func(t telling) {
+		var emails []string
+		for _, g := range t.plan.Invite.Groups {
+			kind := map[mail.InviteKind]string{mail.KindInvitation: "request", mail.KindUpdate: "update", mail.KindCancel: "cancel"}[g.Kind]
+			emails = append(emails, kind+":"+strings.Join(g.To, ","))
+		}
+		fn(emails, t.skipped, t.book.recipients)
+	}
+}
+
+// OnInviteBudget gives fn, as a meeting's save starts to wait for its turn
+// ("turn") or its guests' lookups ("lookups"), what ends that step's budget at
+// once. Set it while no write runs.
+func (l *Local) OnInviteBudget(fn func(stage string, spend func())) { l.budgetHook = fn }
+
 // SettleAnswer ends the unfinished answer id, as its background steps do.
 func (l *Local) SettleAnswer(ctx context.Context, id string) error {
 	release, err := l.lockAnswers(ctx)
@@ -340,3 +376,32 @@ func (l *Local) HoldAlarms(calID, uid string, eventIDs ...string) (left func() [
 		return out
 	}, func() { l.releaseAlarms(h) }
 }
+
+// ResumeInvite takes up the run the journal holds for the meeting uid of
+// calendar calID, from its step, with nothing but the journal: as what finishes
+// the runs left there does.
+func (l *Local) ResumeInvite(ctx context.Context, calID, uid string) error {
+	release, err := l.lockAnswers(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	w, err := l.beginWrite(ctx, calID)
+	if err != nil {
+		return err
+	}
+	defer w.unlock()
+	log, err := l.invites.Load()
+	if err != nil {
+		return err
+	}
+	for _, run := range log.Runs {
+		if run.CalendarID == calID && run.UID == uid {
+			return l.runInvite(ctx, w, &run, InviteWrite{}, guestBook{})
+		}
+	}
+	return errRunGone
+}
+
+// InviteFault is what SetInviteFault set.
+func (l *Local) InviteFault() func(store.InviteLog) error { return l.inviteFault }

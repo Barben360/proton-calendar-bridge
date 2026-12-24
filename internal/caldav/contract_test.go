@@ -1562,6 +1562,13 @@ func testAnswerFailuresCarryTheirStatusAndRetryAfter(t *testing.T, b urlBase) {
 		{service.WriteRefusal{Code: service.RefuseTooManyAnswers, Status: 429, RetryAfter: 40*time.Minute + time.Millisecond}, http.StatusTooManyRequests, "2401"},
 		{service.WriteRefusal{Code: service.RefuseAnswerInFlight, Status: 503, RetryAfter: 30 * time.Second}, http.StatusServiceUnavailable, "30"},
 		{service.WriteRefusal{Code: service.RefuseInvitation}, http.StatusForbidden, ""},
+		{service.WriteRefusal{Code: service.RefuseInvitationNotSent, Status: 502}, http.StatusBadGateway, ""},
+		{service.WriteRefusal{Code: service.RefuseInvitationOutcomeUnknown, Status: 504}, http.StatusGatewayTimeout, ""},
+		{service.WriteRefusal{Code: service.RefuseTooManyInvitations, Status: 429, RetryAfter: time.Hour}, http.StatusTooManyRequests, "3600"},
+		{service.WriteRefusal{Code: service.RefuseInvitationInFlight, Status: 503, RetryAfter: time.Minute}, http.StatusServiceUnavailable, "60"},
+		{service.WriteRefusal{Code: service.RefuseTooManyGuests, Status: 403}, http.StatusForbidden, ""},
+		{service.WriteRefusal{Code: service.RefuseInvitesMove, Status: 403}, http.StatusForbidden, ""},
+		{service.WriteRefusal{Code: service.RefuseInvitesAddress, Status: 403}, http.StatusForbidden, ""},
 	} {
 		var logs bytes.Buffer
 		s := newStub()
@@ -1576,6 +1583,25 @@ func testAnswerFailuresCarryTheirStatusAndRetryAfter(t *testing.T, b urlBase) {
 		if want := "status=" + strconv.Itoa(tc.status) + " code=" + tc.refusal.Code; !strings.Contains(logs.String(), want) {
 			t.Errorf("the log lacks %q:\n%s", want, logs.String())
 		}
+	}
+}
+
+// A reason that names a guest is the client's alone: the log says what the
+// service gives it in its place.
+func TestARefusalThatNamesAGuestIsNotLogged(t *testing.T) {
+	forBases(t, testARefusalThatNamesAGuestIsNotLogged)
+}
+
+func testARefusalThatNamesAGuestIsNotLogged(t *testing.T, b urlBase) {
+	t.Parallel()
+	var logs bytes.Buffer
+	s := newStub()
+	s.writeErr = svcErr(exitcode.Usage, &service.WriteRefusal{Code: service.RefuseGuestUnreachable, Status: 403, Reason: "cannot send to dan@example.org", LogReason: "cannot send to a guest"})
+	rec := do(handler(s, caldav.Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))}), http.MethodPut, b.objPath(workID, plainUID), "x", "Content-Type", "text/calendar")
+	wantStatus(t, rec, http.StatusForbidden)
+	wantBody(t, rec, `<D:error xmlns:D="DAV:"><pcb:guest-unreachable xmlns:pcb="urn:pcb"/><pcb:reason xmlns:pcb="urn:pcb">cannot send to dan@example.org</pcb:reason></D:error>`)
+	if got := logs.String(); !strings.Contains(got, `reason="cannot send to a guest"`) || strings.Contains(got, "dan@") {
+		t.Errorf("the log is %s, want the reason without the guest", got)
 	}
 }
 

@@ -71,16 +71,18 @@ func TestInvitesRoundTrip(t *testing.T) {
 			Emails: []store.InviteEmail{{
 				Kind: store.InviteEmailUpdate, To: []string{"guest@example.test"}, RecurrenceID: &rid,
 				Subject: "Updated invitation", Body: "it moved", ICS: []byte("BEGIN:VCALENDAR"), DraftID: "d1",
-				SendAt: at(1), Outcome: store.InviteOutcomeSending,
+				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true,
 			}},
-			Body: []byte("the object"), Known: []string{"row-0"}, Created: []string{"row-1"}, Dropped: []string{"dropped@example.test"},
-			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2,
+			Body: []byte("the object"), New: true, Sequence: 4, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
+			Known: []string{"row-0"}, Stub: []byte(`{"SharedKeyPacket":"cGFja2V0"}`), Created: []store.InviteRow{{ID: "row-1", ETag: "v1"}},
+			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Unanswered: 1,
 		}},
 		NotTold: []store.NotTold{{
 			CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test",
 			RecurrenceID: &rid, Added: true, Since: at(5), Ends: at(6),
 		}},
-		Sent: []store.SentCount{{At: at(-7), Recipients: 3}},
+		Cancelled: []store.Cancelled{{Run: "r0", UID: "uid-3", Sequence: 5, Until: at(8)}},
+		Sent:      []store.SentCount{{At: at(-7), Recipients: 3}},
 	}
 	noZeroField(t, "InviteLog", reflect.ValueOf(want))
 	setInvites(t, s, want)
@@ -189,9 +191,10 @@ func TestInvitesEmptyRemovesFile(t *testing.T) {
 		t.Fatalf("an empty log made a file: %v", err)
 	}
 	for name, log := range map[string]store.InviteLog{
-		"a run":    {Runs: []store.InviteRun{{ID: "r1"}}},
-		"not told": {NotTold: []store.NotTold{{Email: "untold@example.test"}}},
-		"a count":  {Sent: []store.SentCount{{At: invitesNow, Recipients: 1}}},
+		"a run":       {Runs: []store.InviteRun{{ID: "r1"}}},
+		"not told":    {NotTold: []store.NotTold{{Email: "untold@example.test"}}},
+		"a cancelled": {Cancelled: []store.Cancelled{{UID: "uid-1", Until: invitesNow.Add(time.Hour)}}},
+		"a count":     {Sent: []store.SentCount{{At: invitesNow, Recipients: 1}}},
 	} {
 		setInvites(t, s, log)
 		if got, err := s.Load(); err != nil || !reflect.DeepEqual(got, log) {
@@ -201,5 +204,87 @@ func TestInvitesEmptyRemovesFile(t *testing.T) {
 		if _, err := os.Stat(s.Path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("after %s, an empty log left the file: %v", name, err)
 		}
+	}
+}
+
+// The guests not told are forgotten once their meeting is over, and only then.
+func TestInvitesUpdateDropsEndedNotTold(t *testing.T) {
+	s, now := invitesFixture(t)
+	endless := store.NotTold{Email: "a@example.test"}
+	ends := store.NotTold{Email: "b@example.test", Ends: invitesNow.Add(time.Hour)}
+	setInvites(t, s, store.InviteLog{NotTold: []store.NotTold{endless, ends}})
+	for _, c := range []struct {
+		after time.Duration
+		want  []store.NotTold
+	}{{time.Hour - time.Second, []store.NotTold{endless, ends}}, {time.Hour, []store.NotTold{endless}}} {
+		*now = invitesNow.Add(c.after)
+		if got, err := s.NotTold(); err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("after %s: NotTold = %+v, %v; want %+v", c.after, got, err, c.want)
+		}
+		if err := s.Update(ctx(t), func(*store.InviteLog) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := s.Load(); err != nil || !reflect.DeepEqual(l.NotTold, c.want) {
+			t.Errorf("after %s: the file holds %+v, %v; want %+v", c.after, l.NotTold, err, c.want)
+		}
+	}
+}
+
+// countingSealer counts what it opens.
+type countingSealer struct {
+	seal.Sealer
+	opened int
+}
+
+func (c *countingSealer) Open(sealed, aad []byte) ([]byte, error) {
+	c.opened++
+	return c.Sealer.Open(sealed, aad)
+}
+
+// NotTold opens the file once, and again when another process or a logout
+// changed it. A file that cannot be opened is said once a minute.
+func TestInvitesNotToldReadsAgainOnlyAChangedFile(t *testing.T) {
+	s, now := invitesFixture(t)
+	sealer := &countingSealer{Sealer: s.Sealer}
+	reader := store.NewInvites(filepath.Dir(s.Path), sealer)
+	reader.Now = s.Now
+	want := func(what string, opened int, emails ...string) {
+		t.Helper()
+		var got []string
+		for range 3 {
+			list, err := reader.NotTold()
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			got = nil
+			for _, n := range list {
+				got = append(got, n.Email)
+			}
+		}
+		if !reflect.DeepEqual(got, emails) || sealer.opened != opened {
+			t.Errorf("%s: %q after %d opens, want %q after %d", what, got, sealer.opened, emails, opened)
+		}
+	}
+	want("no file", 0)
+	setInvites(t, s, store.InviteLog{NotTold: []store.NotTold{{Email: "a@example.test"}}})
+	want("one guest", 1, "a@example.test")
+	setInvites(t, s, store.InviteLog{NotTold: []store.NotTold{{Email: "b@example.test"}}})
+	want("another", 2, "b@example.test")
+	if err := s.Wipe(ctx(t)); err != nil {
+		t.Fatal(err)
+	}
+	want("wiped", 2)
+
+	if err := os.WriteFile(s.Path, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, fails := range []bool{true, false, false} {
+		if list, err := reader.NotTold(); (err != nil) != fails || len(list) != 0 {
+			t.Errorf("garbage, read %d: %+v, %v; want an error: %v", i, list, err, fails)
+		}
+	}
+	*now = now.Add(time.Minute)
+	if _, err := reader.NotTold(); err == nil {
+		t.Error("garbage a minute later: no error")
 	}
 }

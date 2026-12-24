@@ -12,6 +12,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	netmail "net/mail"
 	"slices"
 	"strconv"
@@ -73,6 +74,7 @@ type mailState struct {
 	deny       bool
 	recipients map[string]*crypto.Key // lowercased email → its key (SetRecipientKey)
 	gone       map[string]bool        // lowercased emails /core/v4/keys refuses (SetUnreachable)
+	canonCodes map[string]int         // lowercased email → its canonical answer's code (SetCanonicalCode)
 	sent       []SentMail
 	forwarded  map[string][]*forwardedRec // username → forwarded emails (AddForwarded)
 	total      *int                       // the forwarded list's Total when set (SetForwardedTotal)
@@ -130,6 +132,18 @@ func (f *Fake) SetUnreachable(email string) {
 		f.mail.gone = map[string]bool{}
 	}
 	f.mail.gone[strings.ToLower(email)] = true
+}
+
+// SetCanonicalCode makes /core/v4/addresses/canonical answer code for email
+// alone, the call's other addresses as usual; 0 leaves email out of the answer.
+// Which code Proton gives an address it refuses is not measured live.
+func (f *Fake) SetCanonicalCode(email string, code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mail.canonCodes == nil {
+		f.mail.canonCodes = map[string]int{}
+	}
+	f.mail.canonCodes[strings.ToLower(email)] = code
 }
 
 // serveMail answers the /mail/ routes and GET /core/v4/keys.
@@ -211,26 +225,6 @@ func fixMailResponse(resp *http.Response) (bool, error) {
 	return true, setBody(resp, http.StatusUnprocessableEntity, errBody(codeGone, "Message does not exist"))
 }
 
-// statusWriter keeps the status of the answer it writes through.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (s *statusWriter) WriteHeader(code int) {
-	if s.status == 0 {
-		s.status = code
-	}
-	s.ResponseWriter.WriteHeader(code)
-}
-
-func (s *statusWriter) Write(b []byte) (int, error) {
-	if s.status == 0 {
-		s.status = http.StatusOK
-	}
-	return s.ResponseWriter.Write(b)
-}
-
 // draftMessage is what the fake reads of a draft through the backend.
 type draftMessage struct {
 	ID          string
@@ -242,10 +236,11 @@ type draftMessage struct {
 }
 
 // serveSendDraft taps POST /mail/v4/messages/{id}: it opens the packages
-// as their recipients would and records the email, then hands the request
-// to the backend, which marks the draft sent (and delivers to its own
-// users). A draft that does not exist answers 422/2501, one already sent
-// 422/2001, packages that do not open 422/2001; none is recorded.
+// as their recipients would, hands the request to the backend, which marks
+// the draft sent (and delivers to its own users), then records the email,
+// all before it answers. A draft that does not exist answers 422/2501, one
+// already sent 422/2001, packages that do not open 422/2001; none is
+// recorded.
 func (f *Fake) serveSendDraft(w http.ResponseWriter, r *http.Request, id string) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -297,13 +292,16 @@ func (f *Fake) serveSendDraft(w http.ResponseWriter, r *http.Request, id string)
 		m.To = append(m.To, a.Address)
 	}
 	m.firstRecipient()
-	sw := &statusWriter{ResponseWriter: w}
-	f.proxy.ServeHTTP(sw, r)
-	if sw.status == http.StatusOK {
+	res := httptest.NewRecorder()
+	f.proxy.ServeHTTP(res, r)
+	if res.Code == http.StatusOK {
 		f.mu.Lock()
 		f.mail.sent = append(f.mail.sent, m)
 		f.mu.Unlock()
 	}
+	maps.Copy(w.Header(), res.Header())
+	w.WriteHeader(res.Code)
+	_, _ = w.Write(res.Body.Bytes())
 }
 
 // directBody is POST /mail/v4/messages/send/direct's body as the fake reads it.
@@ -610,6 +608,16 @@ func (f *Fake) serveCanonical(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []any{}
 	for _, e := range r.URL.Query()["Emails[]"] {
+		f.mu.Lock()
+		code, set := f.mail.canonCodes[strings.ToLower(e)]
+		f.mu.Unlock()
+		switch {
+		case set && code == 0:
+			continue
+		case set:
+			out = append(out, map[string]any{"Email": e, "Response": map[string]any{"Code": code, "Error": "Invalid email address"}})
+			continue
+		}
 		out = append(out, map[string]any{"Email": e, "Response": map[string]any{"Code": codeOK, "CanonicalEmail": canonicalEmail(e)}})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"Code": 1001, "Responses": out})

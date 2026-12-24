@@ -524,6 +524,28 @@ func TestAnswerFailsBeforeTheEmail(t *testing.T) {
 	}
 }
 
+// An organizer whose Proton address has no key gets no reply: 502, nothing is
+// recorded, and the activity sends to the log. Such a guest is skipped or
+// refused by a meeting's save; an answer has nobody else to tell.
+func TestAnswerToAnOrganizerWithoutAKey(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	body := partstat(t, a.get(t), "NEEDS-ACTION", "ACCEPTED")
+	a.hook(nil, keyless(answerBoss))
+	wantAnswer(t, a.putDAV(t, body), http.StatusBadGateway, "reply-not-sent")
+	a.wantNothingRecorded(t)
+	if o, n := a.order(), len(a.f.SentMail()); len(o) != 0 || n != 0 {
+		t.Errorf("writes %v, %d emails; want none", o, n)
+	}
+	a.wantLog(t, "", store.ActivityReplyNotSent)
+	if got := a.answerLog(t).Activity[0].Detail; got != "pcb could not complete it: see its log" {
+		t.Errorf("the activity says %q", got)
+	}
+	contains(t, "the log", []byte(a.logs.String()), "a Proton address without an active key")
+	a.hook(nil, nil)
+	wantAnswer(t, a.putDAV(t, body), http.StatusNoContent, "")
+}
+
 // An upgrade whose answer was lost although Proton applied it: 502, and the
 // next PUT plans from the upgraded row, without upgrading it again.
 func TestAnswerAfterAnUpgradeThatApplied(t *testing.T) {

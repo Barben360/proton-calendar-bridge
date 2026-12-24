@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -346,6 +347,32 @@ func TestLookupRecipientUnreachable(t *testing.T) {
 	}
 }
 
+// A Proton address pcb has no key to encrypt to is one it cannot send to, and
+// so is any whose key does not parse: no retry gives a key.
+func TestLookupRecipientWithoutAUsableKeyIsUnreachable(t *testing.T) {
+	t.Parallel()
+	broken := `{"Flags":3,"PublicKey":"not a key"}`
+	for name, answer := range map[string]string{
+		"internal, no key":               `{"Code":1000,"RecipientType":1,"Keys":[]}`,
+		"internal, no active key":        `{"Code":1000,"RecipientType":1,"Keys":[{"Flags":1,"PublicKey":"not a key"}]}`,
+		"internal, a key does not parse": `{"Code":1000,"RecipientType":1,"Keys":[` + broken + `]}`,
+		"external, a key does not parse": `{"Code":1000,"RecipientType":2,"Keys":[` + broken + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.tap.answerWith(http.MethodGet, "/core/v4/keys", answer)
+			_, err := mail.LookupRecipient(t.Context(), r.c, r.internal)
+			if !errors.Is(err, mail.ErrUnreachable) {
+				t.Fatalf("lookup: %v, want ErrUnreachable", err)
+			}
+			if strings.Contains(err.Error(), "@") {
+				t.Errorf("the error names the address: %v", err)
+			}
+		})
+	}
+}
+
 func TestLookupRecipientTransientIsNotUnreachable(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -666,7 +693,7 @@ func TestSendDraftErrors(t *testing.T) {
 func TestCanonicalEmails(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	got, err := mail.CanonicalEmails(t.Context(), r.c, []string{"Bob.B+x@gmail.com", "Dan.D@Example.org"})
+	got, _, err := mail.CanonicalEmails(t.Context(), r.c, []string{"Bob.B+x@gmail.com", "Dan.D@Example.org"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +701,27 @@ func TestCanonicalEmails(t *testing.T) {
 		t.Errorf("canonical = %v", got)
 	}
 	r.f.FailNext(http.MethodGet, "/core/v4/addresses/canonical", http.StatusUnprocessableEntity, 2001, 0)
-	if got, err := mail.CanonicalEmails(t.Context(), r.c, []string{"bob@gmail.com"}); err == nil {
+	if got, _, err := mail.CanonicalEmails(t.Context(), r.c, []string{"bob@gmail.com"}); err == nil {
 		t.Errorf("a refused lookup gave %v, want an error", got)
+	}
+}
+
+// An address Proton refuses in an answer that gives the others' is told
+// apart; one the answer leaves out is a failure of the call.
+func TestCanonicalEmailsRefusedOneByOne(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.f.SetCanonicalCode("bad@example.org", 2001)
+	emails := []string{"Bob.B@gmail.com", "Bad@example.org"}
+	got, refused, err := mail.CanonicalEmails(t.Context(), r.c, emails)
+	if err != nil {
+		t.Fatalf("one address refused: %v, want the others' forms", err)
+	}
+	if len(got) != 1 || got["Bob.B@gmail.com"] != "bobb@gmail.com" || !slices.Equal(refused, []string{"Bad@example.org"}) {
+		t.Errorf("canonical = %v, refused %v", got, refused)
+	}
+	r.f.SetCanonicalCode("bad@example.org", 0)
+	if got, refused, err := mail.CanonicalEmails(t.Context(), r.c, emails); err == nil {
+		t.Errorf("an address without an answer: %v, refused %v; want an error", got, refused)
 	}
 }
