@@ -207,6 +207,40 @@ func (pl *planner) untold(g Group) *UntoldMeeting {
 	return out
 }
 
+// invites reports whether g, or in over it (nil: a delete), has guests the
+// account may have emailed, or would. A row whose guests cannot be read is
+// told by its columns in clear; someone else's invitation has none.
+func (pl *planner) invites(g Group, in *ical.Incoming) bool {
+	guests := false
+	for i := range g.Rows {
+		r := &g.Rows[i]
+		var meta struct {
+			AddressKeyPacket json.RawMessage
+			IsOrganizer      int
+			Attendees        []struct{ Token string }
+		}
+		columns := json.Unmarshal(r.Raw, &meta) == nil && meta.IsOrganizer == 1 && len(meta.Attendees) > 0
+		if invitationRow(r, meta.AddressKeyPacket, pl.d.Own) {
+			return false
+		}
+		if ev, err := ical.MergeEvent(texts(r.Event.Parts)); err == nil && !r.Placeholder && r.Event.SkippedParts == 0 {
+			guests = guests || pl.hasGuest(ev)
+		} else {
+			guests = guests || columns
+		}
+	}
+	if in == nil {
+		return guests
+	}
+	if in.Master != nil {
+		guests = guests || pl.hasGuest(in.Master.Comp)
+	}
+	for _, we := range in.Exceptions {
+		guests = guests || pl.hasGuest(we.Comp)
+	}
+	return guests
+}
+
 // titleOf is c's SUMMARY as text.
 func titleOf(c ical.Component) string {
 	p, _ := c.Get("SUMMARY")

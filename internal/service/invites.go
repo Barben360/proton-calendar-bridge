@@ -234,7 +234,10 @@ func (l *Local) inviteTurn(ctx context.Context, calID, uid, account string) (fun
 		err = l.invitesStillOn()
 	}
 	if err == nil {
-		err = l.inviteUnsettled(calID, uid)
+		var unread error
+		if unread, err = l.inviteUnsettled(calID, uid); err == nil && unread != nil {
+			err = storeError(unread, l.keyFile())
+		}
 	}
 	if err != nil {
 		unlock()
@@ -273,18 +276,42 @@ func (l *Local) invitesStillOn() error {
 
 // inviteUnsettled is RefuseInvitationInFlight while an earlier save of the
 // meeting uid is in the journal: an email whose outcome is not known, or a
-// write still owed, which would undo any other save.
-func (l *Local) inviteUnsettled(calID, uid string) error {
+// write still owed, which would undo any other save, whoever makes it and
+// whatever the switches say by then. unread is why the journal cannot tell.
+func (l *Local) inviteUnsettled(calID, uid string) (unread, err error) {
 	log, err := l.invites.Load()
 	if err != nil {
-		return storeError(err, l.keyFile())
+		return err, nil
 	}
 	for _, r := range log.Runs {
 		if r.CalendarID == calID && r.UID == uid {
-			return invitationInFlight(r.NextTry.Sub(l.o.Now()))
+			return nil, invitationInFlight(r.NextTry.Sub(l.o.Now()))
 		}
 	}
-	return nil
+	return nil, nil
+}
+
+// withoutJournal is fn, the plan of a write of g by in (nil: a delete), when
+// inviteUnsettled could not read the journal: unread is why, nil when it did.
+// An event with guests of its own is not planned while invites is on: guests
+// says so.
+func withoutJournal(unread error, in *ical.Incoming, guests *bool, fn func(Group, Defaults) (WritePlan, error)) func(Group, Defaults) (WritePlan, error) {
+	if unread == nil {
+		return fn
+	}
+	return func(g Group, d Defaults) (WritePlan, error) {
+		if *guests = d.Invites && (&planner{d: d}).invites(g, in); *guests {
+			return WritePlan{}, unread
+		}
+		return fn(g, d)
+	}
+}
+
+// journalUnread logs that a write goes on without the journal.
+func (w *write) journalUnread(unread error) {
+	if unread != nil {
+		w.log.Warn("whether an earlier save of the event is unfinished cannot be told: the journal of invitations cannot be opened", "calendar", w.calID, "reason", keyCause(unread))
+	}
 }
 
 // lookUpGuests asks Proton what the save needs to know of its guests, within

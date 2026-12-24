@@ -308,7 +308,7 @@ func TestInviteNotToldSurvivesTheJournal(t *testing.T) {
 // and a new one as pcb made it: nobody is told of a meeting that is gone.
 func TestInviteTakenUpWithoutItsMeeting(t *testing.T) {
 	t.Parallel()
-	retitle := func(t *testing.T, a *inviteRig) { a.compatTitle(t, "Mine now") }
+	retitle := func(t *testing.T, a *inviteRig) { a.webTitle(t, "Mine now") }
 	gone := func(t *testing.T, a *inviteRig) { a.f.DeleteEvent(a.cal, a.proton(t, meetUID)[0].ID) }
 	for _, tc := range []struct {
 		name   string
@@ -366,15 +366,6 @@ func (a *inviteRig) dies(t *testing.T, body string, nth int, is func(*http.Reque
 	a.save(t, body)
 }
 
-// compatTitle renames the meeting through the compatibility URL.
-func (a *inviteRig) compatTitle(t *testing.T, title string) {
-	t.Helper()
-	url := strings.Replace(a.url(), "/dav/"+answerID+"/", "/dav/", 1)
-	body := unfold(a.do(t.Context(), http.MethodGet, url, nil).Body.String())
-	rec := a.do(t.Context(), http.MethodPut, url, []byte(strings.Replace(body, "SUMMARY:Planning", "SUMMARY:"+title, 1)))
-	wantAnswer(t, rec, http.StatusNoContent, "")
-}
-
 // The meeting made to invite its guests was edited before the email turned out
 // not to have left: it is no longer pcb's to delete, and the activity says that
 // it stays without its guests.
@@ -400,11 +391,7 @@ func TestInviteUndoKeepsAnEditedMeeting(t *testing.T) {
 			}
 			a.hook(nil, nil)
 			if tc.edit {
-				if tc.lost { // the cache does not have it yet
-					a.webTitle(t, "Mine now")
-				} else {
-					a.compatTitle(t, "Mine now")
-				}
+				a.webTitle(t, "Mine now")
 			}
 			a.clk.advance(mail.SendGrace + time.Second)
 			wantRefusalCode(t, a.takeUp(t), service.RefuseInvitationNotSent)

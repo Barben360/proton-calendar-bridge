@@ -1116,10 +1116,9 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	// Read once: the plan is made under the switches the client's ETag was
 	// checked with, even if one is flipped in between.
 	answers, invites := l.switches(pre)
-	if invites {
-		if err := l.inviteUnsettled(w.calID, in.UID); err != nil {
-			return objectState{}, planned{}, err
-		}
+	unread, err := l.inviteUnsettled(w.calID, in.UID)
+	if err != nil {
+		return objectState{}, planned{}, err
 	}
 	etag, err := l.etagNow(w, st.group, answers, invites)
 	if err != nil {
@@ -1129,15 +1128,20 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	if condition != nil && !invites {
 		return objectState{}, planned{}, condition
 	}
-	p, err := l.planWith(pre, w, in.UID, st.group, answers, invites, canonical, func(g Group, d Defaults) (WritePlan, error) {
+	guests := false
+	p, err := l.planWith(pre, w, in.UID, st.group, answers, invites, canonical, withoutJournal(unread, &in, &guests, func(g Group, d Defaults) (WritePlan, error) {
 		return Plan(g, in, d)
-	})
+	}))
+	if guests {
+		return objectState{}, planned{}, storeError(unread, l.keyFile())
+	}
 	if condition != nil && (err != nil || !p.repeats()) {
 		return objectState{}, planned{}, condition
 	}
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
+	w.journalUnread(unread)
 	return st, p, nil
 }
 
@@ -1254,10 +1258,9 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 		return "", objectState{}, planned{}, noSuchObject()
 	}
 	answers, invites := l.switches(pre)
-	if invites {
-		if err := l.inviteUnsettled(w.calID, uid); err != nil {
-			return "", objectState{}, planned{}, err
-		}
+	unread, err := l.inviteUnsettled(w.calID, uid)
+	if err != nil {
+		return "", objectState{}, planned{}, err
 	}
 	etag, err := l.etagNow(w, st.group, answers, invites)
 	if err != nil {
@@ -1266,10 +1269,15 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 	if err := checkPrecondition(cond, true, etag); err != nil {
 		return "", objectState{}, planned{}, err
 	}
-	p, err := l.planWith(pre, w, uid, st.group, answers, invites, nil, PlanDeleteTelling)
+	guests := false
+	p, err := l.planWith(pre, w, uid, st.group, answers, invites, nil, withoutJournal(unread, nil, &guests, PlanDeleteTelling))
+	if guests {
+		return "", objectState{}, planned{}, storeError(unread, l.keyFile())
+	}
 	if err != nil {
 		return "", objectState{}, planned{}, err
 	}
+	w.journalUnread(unread)
 	if err := l.sendable(pre); err != nil {
 		return "", objectState{}, planned{}, err
 	}

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -786,7 +787,7 @@ func TestInviteQuietGuestIsStored(t *testing.T) {
 
 // With the switch off, or on the compatibility URLs, nothing changes: no new
 // call to Proton, no turn waited for, no new refusal, whatever the journal
-// holds.
+// holds of other meetings.
 func TestInviteOffMakesNoNewCall(t *testing.T) {
 	t.Parallel()
 	for name, compat := range map[string]bool{"the switch off": false, "a compatibility URL": true} {
@@ -799,7 +800,7 @@ func TestInviteOffMakesNoNewCall(t *testing.T) {
 				url = strings.Replace(url, "/dav/"+answerID+"/", "/dav/", 1)
 			}
 			a.record(t, func(l *store.InviteLog) {
-				l.Runs = append(l.Runs, store.InviteRun{ID: "run", CalendarID: a.cal, UID: meetUID, NextTry: a.clk.Now().Add(time.Hour)})
+				l.Runs = append(l.Runs, store.InviteRun{ID: "run", CalendarID: a.cal, UID: "another", NextTry: a.clk.Now().Add(time.Hour)})
 			})
 			release, err := a.svc.HoldAnswers(t.Context())
 			if err != nil {
@@ -830,6 +831,169 @@ func TestInviteOffMakesNoNewCall(t *testing.T) {
 				t.Errorf("writes %v, want the title's and the delete's", o)
 			}
 			a.wantNobodyTold(t)
+		})
+	}
+}
+
+// While a save of the meeting is unsettled its late write would undo any other,
+// so nothing of pcb's writes it, a calendar app on whatever URL and with
+// whatever switches, or an agent. Once it is settled they do.
+func TestInviteInFlightWhoeverSaves(t *testing.T) {
+	t.Parallel()
+	compat := func(a *inviteRig) string { return strings.Replace(a.url(), "/dav/"+answerID+"/", "/dav/", 1) }
+	own := func(a *inviteRig) string { return a.url() }
+	app := func(url func(*inviteRig) string, method string) func(*testing.T, *inviteRig) error {
+		return func(t *testing.T, a *inviteRig) error {
+			body := ""
+			if method == http.MethodPut {
+				body = titled(unfold(a.do(t.Context(), http.MethodGet, url(a), nil).Body.String()))
+			}
+			rec := a.do(t.Context(), method, url(a), []byte(body))
+			if rec.Code == http.StatusNoContent {
+				return nil
+			}
+			wantAnswer(t, rec, http.StatusServiceUnavailable, "invitation-in-flight")
+			if got := rec.Header().Get("Retry-After"); got != "600" {
+				t.Errorf("Retry-After %q, want 600", got)
+			}
+			return &service.WriteRefusal{Code: service.RefuseInvitationInFlight}
+		}
+	}
+	ref := func(a *inviteRig) service.EventRef { return service.EventRef{CalendarID: a.cal, UID: meetUID} }
+	agentEdits := func(t *testing.T, a *inviteRig) error {
+		_, err := a.svc.UpdateEvent(t.Context(), ref(a), a.object(t, meetUID).ETag, service.ScopeSeries, service.EventFields{Summary: ptr("Planning v2")}, false)
+		return err
+	}
+	agentDeletes := func(t *testing.T, a *inviteRig) error {
+		_, err := a.svc.DeleteEvent(t.Context(), ref(a), a.object(t, meetUID).ETag, service.ScopeSeries, false)
+		return err
+	}
+	for _, tc := range []struct {
+		name             string
+		answers, invites bool
+		save             func(*testing.T, *inviteRig) error
+	}{
+		{"a save on a compatibility URL", true, true, app(compat, http.MethodPut)},
+		{"a delete on a compatibility URL", true, true, app(compat, http.MethodDelete)},
+		{"a save, invites off", true, false, app(own, http.MethodPut)},
+		{"a delete, invites off", true, false, app(own, http.MethodDelete)},
+		{"a save, answers off", false, true, app(own, http.MethodPut)},
+		{"a delete, answers off", false, true, app(own, http.MethodDelete)},
+		{"an agent's edit", true, true, agentEdits},
+		{"an agent's delete", true, true, agentDeletes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, inviteOptions{guests: []string{bob}})
+			setInvites(t, a.env, tc.answers, tc.invites)
+			a.record(t, func(l *store.InviteLog) {
+				l.Runs = append(l.Runs, store.InviteRun{ID: "run", CalendarID: a.cal, UID: meetUID, Step: store.InviteStepTold, NextTry: a.clk.Now().Add(10 * time.Minute)})
+			})
+			wantRefusalCode(t, tc.save(t, a), service.RefuseInvitationInFlight)
+			a.wantNothing(t)
+			a.record(t, func(l *store.InviteLog) { l.Runs = nil })
+			if err := tc.save(t, a); err != nil {
+				t.Fatalf("once settled: %v", err)
+			}
+			if o := a.order(); !slices.Equal(o, []string{"sync"}) {
+				t.Errorf("once settled, writes %v, want the save's", o)
+			}
+		})
+	}
+}
+
+// A journal that cannot be opened may hold a run of the meeting, or what its
+// guests were told: a save of an event with guests waits, with invites on. Any
+// other goes on as without a journal, and the log says so once.
+func TestInviteJournalUnreadable(t *testing.T) {
+	t.Parallel()
+	const said = "whether an earlier save of the event is unfinished cannot be told"
+	compat := func(a *inviteRig) string { return strings.Replace(a.url(), "/dav/"+answerID+"/", "/dav/", 1) }
+	put := func(change func(*testing.T, string) string) func(*testing.T, *inviteRig, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, a *inviteRig, url string) *httptest.ResponseRecorder {
+			body := unfold(a.do(t.Context(), http.MethodGet, url, nil).Body.String())
+			return a.do(t.Context(), http.MethodPut, url, []byte(change(t, body)))
+		}
+	}
+	title := put(func(_ *testing.T, body string) string { return titled(body) })
+	del := func(t *testing.T, a *inviteRig, url string) *httptest.ResponseRecorder {
+		return a.do(t.Context(), http.MethodDelete, url, nil)
+	}
+	create := func(body string) func(*testing.T, *inviteRig, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, a *inviteRig, url string) *httptest.ResponseRecorder {
+			return a.do(t.Context(), http.MethodPut, url, []byte(body))
+		}
+	}
+	guest := inviteOptions{guests: []string{bob}}
+	hidden := inviteOptions{seed: func(f *protontest.Fake, cal string) {
+		ev := meeting(base, bob)
+		ev.BrokenPart = protontest.AttendeesPart
+		f.AddEvent(cal, ev)
+	}}
+	none := inviteOptions{seed: func(f *protontest.Fake, cal string) { f.AddEvent(cal, meeting(base)) }}
+	invited := inviteOptions{seed: func(f *protontest.Fake, cal string) {
+		ev := meeting(base, bob)
+		ev.AddressKeyPacket = true
+		ev.Card = strings.Replace(ev.Card, "ORGANIZER;CN=Me:mailto:"+answerMe, "ORGANIZER:mailto:boss@example.org", 1)
+		f.AddEvent(cal, ev)
+	}}
+	for _, tc := range []struct {
+		name   string
+		o      inviteOptions
+		off    bool
+		compat bool
+		save   func(*testing.T, *inviteRig, string) *httptest.ResponseRecorder
+		status int
+	}{
+		{"a title, its guest stored", guest, false, false, title, 503},
+		{"its last guest taken off", guest, false, false, put(func(t *testing.T, body string) string { return dropping(t, body, bob) }), 503},
+		{"a delete, its guest stored", guest, false, false, del, 503},
+		{"a delete, its guests unreadable", hidden, false, false, del, 503},
+		{"a first guest", none, false, false, put(func(_ *testing.T, body string) string { return adding(body, sent(bob)) }), 503},
+		{"a new meeting", inviteOptions{}, false, false, create(newMeeting(bob)), 503},
+		{"a new event", inviteOptions{}, false, false, create(newMeeting()), 201},
+		{"a new event, the person alone on it", inviteOptions{}, false, false, create(newMeeting(answerMe)), 201},
+		{"a title, without guests", none, false, false, title, 204},
+		{"a delete, without guests", none, false, false, del, 204},
+		{"a delete of someone else's invitation", invited, false, false, del, 204},
+		{"a title, invites off", guest, true, false, title, 204},
+		{"a delete, invites off", guest, true, false, del, 204},
+		{"a title on a compatibility URL", guest, false, true, title, 204},
+		{"a delete on a compatibility URL", guest, false, true, del, 204},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, tc.o)
+			setInvites(t, a.env, true, !tc.off)
+			garbage := []byte("garbage")
+			if err := os.WriteFile(a.journal().Path, garbage, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			url := a.url()
+			if tc.compat {
+				url = compat(a)
+			}
+			rec := tc.save(t, a, url)
+			if rec.Code != tc.status {
+				t.Fatalf("answered %d %q, want %d", rec.Code, rec.Body, tc.status)
+			}
+			writes, lines := []string{"sync"}, 1
+			if tc.status == http.StatusServiceUnavailable {
+				writes, lines = nil, 0
+			}
+			if o := a.order(); !slices.Equal(o, writes) {
+				t.Errorf("writes %v, want %v", o, writes)
+			}
+			if got := strings.Count(a.logs.String(), said); got != lines {
+				t.Errorf("the log says %d times that the journal was not read, want %d:\n%s", got, lines, a.logs.String())
+			}
+			a.wantQuietLog(t)
+			if n := len(a.f.SentMail()); n != 0 {
+				t.Errorf("%d emails left, want none", n)
+			}
+			if got, err := os.ReadFile(a.journal().Path); err != nil || !bytes.Equal(got, garbage) {
+				t.Errorf("the journal is now %q, %v; want it left as it was", got, err)
+			}
 		})
 	}
 }
