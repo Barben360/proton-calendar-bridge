@@ -212,7 +212,7 @@ func TestPlanInviteSequenceNeverGoesDown(t *testing.T) {
 			{[][]string{with(t, seriesSent(), retitled)}, "update:bob,cat:title [series#4 " + m + "]"},
 		}},
 	} {
-		t.Run(c.name, func(t *testing.T) { runChain(t, c.rows, c.steps) })
+		t.Run(c.name, func(t *testing.T) { runChain(t, c.rows, c.steps, true) })
 	}
 }
 

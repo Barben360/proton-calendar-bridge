@@ -472,3 +472,71 @@ func TestInviteGivenUpGuestRespelt(t *testing.T) {
 		})
 	}
 }
+
+// The email whose outcome is never known, in a save given up for it: the guests who
+// may hold it are named as such, and emailed by the next save that emails anybody,
+// or cancelled, above what they may have been told.
+func TestInviteAfterAnUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	both := []string{bob, cat}
+	titledWithDora := func(t *testing.T, body string) string { return titled(inviting(t, body)) }
+	type step struct {
+		change func(*testing.T, string) string // nil: the delete
+		emails []string
+		named  []string
+	}
+	for name, tc := range map[string]struct {
+		given  func(*testing.T, string) string
+		nth    int // the email whose outcome is not known, after those that left
+		status int
+		named  []string
+		steps  []step
+	}{
+		"moved, a title": {hour, 0, http.StatusGatewayTimeout, both, []step{{title3, []string{"update:" + bob + "," + cat + "#2"}, nil}}},
+		"moved, an alarm, a guest off": {hour, 0, http.StatusGatewayTimeout, both, []step{
+			{alarmed, nil, both}, {withoutCat, []string{"cancel:" + cat + "#2", "update:" + bob + "#2"}, nil}}},
+		"moved, deleted": {hour, 0, http.StatusGatewayTimeout, both, []step{{nil, []string{"cancel:" + bob + "," + cat + "#2"}, nil}}},
+		"a guest invited, a title": {inviting, 0, http.StatusGatewayTimeout, []string{dora}, []step{
+			{title3, []string{"cancel:" + dora + "#1", "update:" + bob + "," + cat + "#1"}, nil}}},
+		"a guest invited, deleted": {inviting, 0, http.StatusGatewayTimeout, []string{dora}, []step{
+			{nil, []string{"cancel:" + bob + "," + cat + "," + dora + "#1"}, nil}}},
+		"a guest off, the same again": {withoutCat, 0, http.StatusGatewayTimeout, []string{cat}, []step{{withoutCat, []string{"cancel:" + cat + "#1"}, nil}}},
+		// Proton holds the save: only the guest of the last email is in doubt.
+		"written, the invitation in doubt, a guest off": {titledWithDora, 1, http.StatusNoContent, []string{dora}, []step{
+			{alarmed, nil, []string{dora}}, {withoutCat, []string{"cancel:" + cat + "#0", "update:" + dora + "#0"}, nil}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := looping(t, inviteOptions{guests: both, seed: withDora, start: base + 30*24*3600})
+			body := tc.given(t, a.body(t))
+			a.hook(answersTo(map[int]sendFunc{tc.nth: lost}), func(req *http.Request) (*http.Response, error) {
+				if isDraftRead(req) {
+					return protonSays(req, http.StatusInternalServerError, 0), nil
+				}
+				return nil, nil
+			})
+			if rec := a.save(t, body); rec.Code != tc.status {
+				t.Fatalf("answered %d, want %d", rec.Code, tc.status)
+			}
+			a.waited(t, 0)
+			a.hook(nil, nil)
+			a.wantShown(t, service.StageOutcomeUnknown, tc.named...)
+			for i, s := range tc.steps {
+				n := len(a.emails())
+				if s.change == nil {
+					wantAnswer(t, a.remove(t), http.StatusNoContent, "")
+				} else {
+					wantAnswer(t, a.save(t, s.change(t, a.body(t))), http.StatusNoContent, "")
+				}
+				if got := a.numbered(t, n); !slices.Equal(got, s.emails) {
+					t.Errorf("step %d: sent %v, want %v", i+1, got, s.emails)
+				}
+				if s.named == nil {
+					a.wantNamed(t) // each holds what Proton does, or a CANCEL
+				} else {
+					a.wantShown(t, service.StageOutcomeUnknown, s.named...)
+				}
+			}
+		})
+	}
+}

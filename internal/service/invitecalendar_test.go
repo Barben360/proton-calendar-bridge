@@ -216,17 +216,24 @@ func (g *guestCalendar) differs(s *stand, email string) string {
 type chainStep struct {
 	body [][]string // nil: the delete
 	// want is toldOf, then vevents of each email, then those a save given up left to
-	// reach, if any. After unwritten, the write of this save is given up.
+	// reach, if any. After unwritten, the write of this save is given up; after
+	// inDoubt, so is the save at its first email, whose outcome is not known; after
+	// lastInDoubt it is written, and given up for its last email alone.
 	want string
 }
 
-const unwritten = "given up: "
+const (
+	unwritten   = "given up: "
+	inDoubt     = "in doubt: "
+	lastInDoubt = "the last in doubt: "
+)
 
 // runChain plays saves in a row on the series rows (nil: seriesSeed), whose guests
 // are bob and cat: each guest's calendar takes every email, and after each save
 // holds what Proton does, or a save given up names its guest. The journal between
-// two is as a run leaves it.
-func runChain(t *testing.T, rows []seed, steps []chainStep) {
+// two is as a run leaves it. arrives: whether the emails in doubt reached their
+// guests.
+func runChain(t *testing.T, rows []seed, steps []chainStep, arrives bool) {
 	t.Helper()
 	if rows == nil {
 		rows = []seed{seriesSeed()}
@@ -259,6 +266,8 @@ func runChain(t *testing.T, rows []seed, steps []chainStep) {
 		d.Now = d.Now.Add(time.Minute)
 		d.setTold(log, calID, planUID, d.Now)
 		want, fails := strings.CutPrefix(step.want, unwritten)
+		want, doubt := strings.CutPrefix(want, inDoubt)
+		want, late := strings.CutPrefix(want, lastInDoubt)
 		var p WritePlan
 		var err error
 		g := Group{UID: planUID}
@@ -284,16 +293,26 @@ func runChain(t *testing.T, rows []seed, steps []chainStep) {
 			if run.Ends = p.Invite.Ends; !p.Invite.Delete {
 				run.Body = p.Invite.Body.Bytes()
 			}
-			for _, g := range p.Invite.Groups {
+			for i, g := range p.Invite.Groups {
 				ics := email(t, g, d)
 				got += " " + fmt.Sprint(vevents(t, ics))
-				run.Emails = append(run.Emails, store.InviteEmail{Kind: emailKinds[g.Kind], To: g.To, RecurrenceID: g.RecurrenceID, ICS: []byte(ics), Outcome: store.InviteOutcomeSent})
+				outcome := store.InviteOutcomeSent
+				switch last := i == len(p.Invite.Groups)-1; {
+				case doubt && i > 0:
+					outcome = "" // never called
+				case doubt, late && last:
+					outcome = store.InviteOutcomeUnknown
+				}
+				run.Emails = append(run.Emails, store.InviteEmail{Kind: emailKinds[g.Kind], To: g.To, RecurrenceID: g.RecurrenceID, ICS: []byte(ics), Outcome: outcome})
 				for _, ev := range g.Events {
 					if seq, _ := sequence(ev); p.Invite.Delete {
 						run.Sequence = max(run.Sequence, seq)
 					}
 				}
 				for _, to := range g.To {
+					if outcome == "" || outcome == store.InviteOutcomeUnknown && !arrives {
+						continue
+					}
 					if guests[to] == nil {
 						guests[to] = newGuestCalendar()
 					}
@@ -317,10 +336,15 @@ func runChain(t *testing.T, rows []seed, steps []chainStep) {
 			}
 			return seenOf(s.group())
 		}
-		if fails {
+		switch {
+		case fails, doubt:
 			s.apply(p.Invite.Before)
 			recordGivenUp(&log, run.ID, seen(), d.Now)
-		} else {
+		case late:
+			s.write(p, d)
+			log.Runs[len(log.Runs)-1].Step = store.InviteStepWritten
+			recordGivenUp(&log, run.ID, seen(), d.Now)
+		default:
 			s.write(p, d)
 			if run != nil {
 				endRuns(&log, func(r store.InviteRun) bool { return r.ID == run.ID })
@@ -499,7 +523,102 @@ func TestPlanInviteAfterAGiveUp(t *testing.T) {
 			{plain, "update:bob request:cat [series#6 15T10 COUNT=10] [series#6 15T10 COUNT=10]"},
 		}},
 	} {
-		t.Run(c.name, func(t *testing.T) { runChain(t, c.rows, c.steps) })
+		t.Run(c.name, func(t *testing.T) { runChain(t, c.rows, c.steps, true) })
+	}
+}
+
+// The same with emails whose outcome is never known: whether they reached their
+// guests or not, each ends with what Proton holds, or a CANCEL, or named, and no
+// calendar drops an email.
+func TestPlanInviteAfterADoubt(t *testing.T) {
+	cut := map[string]string{"RRULE:FREQ=WEEKLY;COUNT=10": "RRULE:FREQ=WEEKLY;UNTIL=20261206T090000Z"}
+	noCat := map[string]string{catServed: ""}
+	plain := [][]string{seriesSent()}
+	titled := [][]string{with(t, seriesSent(), map[string]string{"SUMMARY:Standup": summaryEdit})}
+	alarmed := [][]string{with(t, seriesSent(), map[string]string{"TRIGGER:-PT15M": "TRIGGER:-PT5M"})}
+	shorter := [][]string{with(t, seriesSent(), cut)}
+	moved := [][]string{seriesSent(), dateSent(29)}
+	without := [][]string{with(t, seriesSent(), noCat)}
+	withDan := [][]string{seriesSent(danSent)}
+	titledWithDan := [][]string{with(t, seriesSent(danSent), map[string]string{"SUMMARY:Standup": summaryEdit})}
+	titledWithout := [][]string{with(t, seriesSent(), map[string]string{"SUMMARY:Standup": summaryEdit, catServed: ""})}
+	for _, c := range []struct {
+		name  string
+		steps []chainStep
+	}{
+		{"the series cut, then a title", []chainStep{
+			{shorter, inDoubt + "update:bob,cat:time [series#3 15T10 UNTIL=20261206T090000Z] left:bob,cat"},
+			{titled, "update:bob,cat:title [series#4 15T10 COUNT=10]"},
+		}},
+		{"the series cut, then an alarm, then a guest off", []chainStep{
+			{shorter, inDoubt + "update:bob,cat:time [series#3 15T10 UNTIL=20261206T090000Z] left:bob,cat"},
+			{alarmed, "nobody left:bob,cat"},
+			{without, "cancel:cat update:bob [series#4 15T10 COUNT=10] [series#4 15T10 COUNT=10]"},
+		}},
+		{"the series cut, then deleted", []chainStep{
+			{shorter, inDoubt + "update:bob,cat:time [series#3 15T10 UNTIL=20261206T090000Z] left:bob,cat"},
+			{nil, "cancel:bob,cat [series#4 15T10 COUNT=10]"},
+		}},
+		{"a date moved, then a title", []chainStep{
+			{moved, inDoubt + "update@29:bob,cat:title+time+description [29#3 29T12] left:bob,cat"},
+			{titled, "update:bob,cat:title [series#4 15T10 COUNT=10]"},
+		}},
+		{"a date moved, then an alarm, then a guest off", []chainStep{
+			{moved, inDoubt + "update@29:bob,cat:title+time+description [29#3 29T12] left:bob,cat"},
+			{alarmed, "nobody left:bob,cat"},
+			{without, "cancel:cat update:bob [series#4 15T10 COUNT=10] [series#4 15T10 COUNT=10]"},
+		}},
+		{"a date moved, then deleted", []chainStep{
+			{moved, inDoubt + "update@29:bob,cat:title+time+description [29#3 29T12] left:bob,cat"},
+			{nil, "cancel:bob,cat [series#4 15T10 COUNT=10]"},
+		}},
+		{"a guest on, then a title", []chainStep{
+			{withDan, inDoubt + "request:dan [series#2 15T10 COUNT=10] left:dan"},
+			{titled, "cancel:dan update:bob,cat:title [series#3 15T10 COUNT=10] [series#3 15T10 COUNT=10]"},
+		}},
+		{"a guest on, then an alarm, then another off", []chainStep{
+			{withDan, inDoubt + "request:dan [series#2 15T10 COUNT=10] left:dan"},
+			{alarmed, "nobody left:dan"},
+			{without, "cancel:cat,dan [series#3 15T10 COUNT=10]"},
+		}},
+		{"a guest on, then deleted", []chainStep{
+			{withDan, inDoubt + "request:dan [series#2 15T10 COUNT=10] left:dan"},
+			{nil, "cancel:bob,cat,dan [series#3 15T10 COUNT=10]"},
+		}},
+		{"a guest off, then a title", []chainStep{
+			{without, inDoubt + "cancel:cat [series#2 15T10 COUNT=10] left:cat"},
+			{titled, "update:bob,cat:title [series#3 15T10 COUNT=10]"},
+		}},
+		{"a guest off, then an alarm, then off again", []chainStep{
+			{without, inDoubt + "cancel:cat [series#2 15T10 COUNT=10] left:cat"},
+			{alarmed, "nobody left:cat"},
+			{without, "cancel:cat [series#3 15T10 COUNT=10]"},
+		}},
+		{"a guest off, then deleted", []chainStep{
+			{without, inDoubt + "cancel:cat [series#2 15T10 COUNT=10] left:cat"},
+			{nil, "cancel:bob,cat [series#3 15T10 COUNT=10]"},
+		}},
+		{"a guest off before the others are told, then the same, then as it was", []chainStep{
+			{titledWithout, inDoubt + "cancel:cat update:bob:title [series#2 15T10 COUNT=10] [series#2 15T10 COUNT=10] left:cat"},
+			{titledWithout, "cancel:cat update:bob:title [series#3 15T10 COUNT=10] [series#3 15T10 COUNT=10]"},
+			{plain, "update:bob:title request:cat [series#3 15T10 COUNT=10] [series#3 15T10 COUNT=10]"},
+		}},
+		{"written, a guest on in doubt, then a guest off", []chainStep{
+			{titledWithDan, lastInDoubt + "update:bob,cat:title request:dan [series#2 15T10 COUNT=10] [series#2 15T10 COUNT=10] left:dan"},
+			{titledWithout, "cancel:cat,dan [series#2 15T10 COUNT=10]"},
+		}},
+		{"written, a guest on in doubt, then deleted", []chainStep{
+			{titledWithDan, lastInDoubt + "update:bob,cat:title request:dan [series#2 15T10 COUNT=10] [series#2 15T10 COUNT=10] left:dan"},
+			{nil, "cancel:bob,cat,dan [series#3 15T10 COUNT=10]"},
+		}},
+		{"written, the others in doubt, then a guest back", []chainStep{
+			{titledWithout, lastInDoubt + "cancel:cat update:bob:title [series#2 15T10 COUNT=10] [series#2 15T10 COUNT=10] left:bob"},
+			{plain, "update:bob:title request:cat [series#2 15T10 COUNT=10] [series#2 15T10 COUNT=10]"},
+		}},
+	} {
+		for how, arrives := range map[string]bool{"arrived": true, "never left": false} {
+			t.Run(c.name+"/"+how, func(t *testing.T) { runChain(t, nil, c.steps, arrives) })
+		}
 	}
 }
 
