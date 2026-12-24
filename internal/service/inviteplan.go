@@ -440,7 +440,7 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 		if master == nil {
 			return 0
 		}
-		return max(pl.toldOfDates(c, master.stored, dates, own, false), pl.keptAbove(own), pl.aboveGivenUp(c, master.stored, dates, false))
+		return max(pl.toldOfDates(c, master.stored, dates, own, false), pl.keptAbove(own), pl.aboveGivenUp(dates, false))
 	}
 	var strangers []guest // told that they are out with whatever is told
 	if master != nil && !over {
@@ -477,7 +477,7 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 			}
 			// The row's SEQUENCE rises: for all, or for none.
 			rises := master != nil && (len(updated) > 0 && forAll() > own || len(updated)+len(invited) > 0 && pl.datesAbove(dates) ||
-				len(invited) > 0 && max(pl.d.ToldSeries, pl.d.LeastSequence, pl.aboveGivenUp(c, master.stored, dates, false)) > own)
+				len(invited) > 0 && max(pl.d.ToldSeries, pl.d.LeastSequence, pl.aboveGivenUp(dates, false)) > own)
 			if rises || emails > maxSaveEmails {
 				updated, updatedFields, about = known, allFields(changed, about), nil
 			}
@@ -501,13 +501,13 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 		if len(gone) > 0 {
 			// The number kept for another guest taken off does not count: nobody on the
 			// meeting was told it, and it would rise with every guest replaced.
-			goneSeq = max(pl.toldOfDates(c, master.stored, dates, own, true), pl.d.LeastSequence, pl.aboveGivenUp(c, master.stored, dates, true))
+			goneSeq = max(pl.toldOfDates(c, master.stored, dates, own, true), pl.d.LeastSequence, pl.aboveGivenUp(dates, true))
 		}
 		switch {
 		case len(invited) > 0:
 			// At the number kept, not above: they may be the one told it, and a later
 			// email of the same SEQUENCE replaces it.
-			if seq = max(seq, pl.d.ToldSeries, pl.d.LeastSequence, pl.aboveGivenUp(c, master.stored, dates, false)); len(updated) > 0 {
+			if seq = max(seq, pl.d.ToldSeries, pl.d.LeastSequence, pl.aboveGivenUp(dates, false)); len(updated) > 0 {
 				seq = max(seq, pl.toldOfDates(c, master.stored, dates, own, false))
 			}
 		case len(updated) > 0:

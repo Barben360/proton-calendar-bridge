@@ -389,6 +389,7 @@ func TestPlanInviteAfterAGiveUp(t *testing.T) {
 	retitled := map[string]string{"SUMMARY:Standup": summaryEdit}
 	cut := map[string]string{"RRULE:FREQ=WEEKLY;COUNT=10": "RRULE:FREQ=WEEKLY;UNTIL=20261206T090000Z"}
 	hour := map[string]string{"DTSTART;TZID=Europe/Paris:20261129T120000": "DTSTART;TZID=Europe/Paris:20261129T140000", "DTEND;TZID=Europe/Paris:20261129T130000": "DTEND;TZID=Europe/Paris:20261129T150000"}
+	later := map[string]string{"DTSTART;TZID=Europe/Paris:20261115T100000": "DTSTART;TZID=Europe/Paris:20261115T110000", "DTEND;TZID=Europe/Paris:20261115T110000": "DTEND;TZID=Europe/Paris:20261115T120000"}
 	noCat := map[string]string{catServed: ""}
 	alarm := map[string]string{"TRIGGER:-PT15M": "TRIGGER:-PT5M"}
 	plain := [][]string{seriesSent()}
@@ -521,6 +522,23 @@ func TestPlanInviteAfterAGiveUp(t *testing.T) {
 			{again, unwritten + "update@29:bob,cat:time [29#4 29T14] left:bob,cat"},
 			{without, "cancel:cat update@29:bob:title+time+description [series#5 15T10 COUNT=10] [29#5 29T10]"},
 			{plain, "update:bob request:cat [series#6 15T10 COUNT=10] [series#6 15T10 COUNT=10]"},
+		}},
+		// The date the save given up told of is on neither the series stored nor the new one.
+		{"a date deleted, back in a save given up, then a title", nil, []chainStep{
+			{deleted, "cancel@29:bob,cat [29#3 29T10]"},
+			{plain, unwritten + "update@29:bob,cat:time [29#4 29T10] left:bob,cat"},
+			{[][]string{with(t, seriesSent(exdate(29)), retitled)}, "update:bob,cat:title [series#5 15T10 COUNT=10 -29]"},
+		}},
+		{"a date deleted, back in a save given up, then the series moved", nil, []chainStep{
+			{deleted, "cancel@29:bob,cat [29#3 29T10]"},
+			{plain, unwritten + "update@29:bob,cat:time [29#4 29T10] left:bob,cat"},
+			{[][]string{with(t, seriesSent("EXDATE;TZID=Europe/Paris:20261129T110000"), later)}, "update:bob,cat:time [series#5 15T11 COUNT=10 -29]"},
+		}},
+		{"a date deleted, back in a save given up, then a guest off and on", nil, []chainStep{
+			{deleted, "cancel@29:bob,cat [29#3 29T10]"},
+			{plain, unwritten + "update@29:bob,cat:time [29#4 29T10] left:bob,cat"},
+			{[][]string{with(t, seriesSent(exdate(29)), noCat)}, "cancel:cat update:bob [series#5 15T10 COUNT=10] [series#5 15T10 COUNT=10 -29]"},
+			{deleted, "request:cat [series#5 15T10 COUNT=10 -29]"},
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) { runChain(t, c.rows, c.steps, true) })

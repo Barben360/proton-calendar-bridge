@@ -278,21 +278,16 @@ func (pl *planner) behind(g guest, told []*seriesDate) bool {
 	})
 }
 
-// aboveGivenUp is the lowest SEQUENCE of an email about the whole series, c now and
-// series as stored, that is above what the saves given up told
-// (Defaults.AboveSeries): of the series, and of each date of it the email says
-// something of without an event of its own, as toldOfDates. cancel: of them all.
-func (pl *planner) aboveGivenUp(c, series ical.Component, list []*seriesDate, cancel bool) int {
+// aboveGivenUp is the lowest SEQUENCE of an email about the whole series that is
+// above what the saves given up told (Defaults.AboveSeries): of the series, and of
+// each date of it without an event of its own in the save (list), on the rule or
+// not. Those guests hold the date as Proton does not, so an email without it says
+// something of it too. cancel: of every date.
+func (pl *planner) aboveGivenUp(list []*seriesDate, cancel bool) int {
 	out := pl.d.AboveSeries
-	c, series = ical.TimedExdates(c), ical.TimedExdates(series)
 	for rid, above := range pl.d.AboveDates {
-		if above <= out || !cancel && slices.ContainsFunc(list, func(o *seriesDate) bool { return o.rid == rid && o.we != nil }) {
-			continue
-		}
-		_, on := ical.OccurrenceAt(c, rid)
-		_, was := ical.OccurrenceAt(series, rid)
-		if on || was || cancel {
-			out = above
+		if cancel || !slices.ContainsFunc(list, func(o *seriesDate) bool { return o.rid == rid && o.we != nil }) {
+			out = max(out, above)
 		}
 	}
 	return out
