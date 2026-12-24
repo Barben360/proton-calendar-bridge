@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"hash"
 	"slices"
 	"strconv"
@@ -114,6 +115,7 @@ type calKeys struct {
 	// notTold are the guests served as not told of their meeting's last
 	// change, by UID (telling).
 	notTold map[string][]store.NotTold
+	calID   string
 }
 
 // answersMark and invitesMark are what each switch adds to the settings.
@@ -140,6 +142,7 @@ func canInvite(a *calendar.Access) bool { return a.Writable() && a.Owned() }
 
 // withViews sets ck's views.
 func withViews(calID string, ck *calKeys) *calKeys {
+	ck.calID = calID
 	ck.answersView = ck.marked(calID, answersMark)
 	ck.answersView.markOrganised = true
 	if canInvite(ck.access) {
@@ -161,16 +164,37 @@ func (ck *calKeys) view(answers, invites bool) *calKeys {
 	return ck
 }
 
-// telling is ck with the guests not told of their meetings (Local.notTold),
-// which the objects show (notToldStatus) and their ETags stand on; ck itself
-// when there are none.
-func (ck *calKeys) telling(notTold map[string][]store.NotTold) *calKeys {
-	if len(notTold) == 0 {
+// telling is ck with the guests an email did not reach (Local.notTold), ck
+// itself when there are none. Those who stay are shown by the objects
+// (notToldStatus), whose ETags stand on them. All of them, those who could not
+// be invited too, give another CTag and token generation, as a switch does
+// (marked): no row need change when one comes or goes, by its date even, and
+// the clients must read the meeting again.
+func (ck *calKeys) telling(all []store.NotTold) *calKeys {
+	if len(all) == 0 {
 		return ck
 	}
 	v := *ck
-	v.notTold = notTold
+	v.notTold = map[string][]store.NotTold{}
+	marks := make([]string, 0, len(all))
+	for _, n := range all {
+		if !n.Added {
+			v.notTold[n.UID] = append(v.notTold[n.UID], n)
+		}
+		marks = append(marks, fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%d", n.UID, occurrence(n), strings.ToLower(n.Email), n.Added, n.Since.UnixNano()))
+	}
+	slices.Sort(marks)
+	inputs := append(slices.Clone(ck.settings), "\x00not-told\x00"+strings.Join(marks, "\x01")...)
+	v.hash, v.gen = settingsHash(inputs), tokenGen(ck.calID, inputs)
 	return &v
+}
+
+// occurrence is n's RecurrenceID in digits, "" for none.
+func occurrence(n store.NotTold) string {
+	if n.RecurrenceID == nil {
+		return ""
+	}
+	return strconv.FormatInt(*n.RecurrenceID, 10)
 }
 
 // notToldStatus is the SCHEDULE-STATUS of a guest an email did not reach: it
@@ -560,11 +584,7 @@ func objectETag(g cache.Listed, ck *calKeys) string {
 	field(h, ck.settings)
 	var untold []string
 	for _, n := range ck.notTold[g.UID] {
-		at := ""
-		if n.RecurrenceID != nil {
-			at = strconv.FormatInt(*n.RecurrenceID, 10)
-		}
-		untold = append(untold, at+" "+strings.ToLower(n.Email))
+		untold = append(untold, occurrence(n)+" "+strings.ToLower(n.Email))
 	}
 	slices.Sort(untold)
 	for _, u := range untold {

@@ -78,7 +78,14 @@ type InviteEmail struct {
 	DraftID       string
 	SendAt        time.Time // when the send call was made
 	Outcome       InviteOutcome
+	// Counted: NotTold holds what became of its guests. Set by the write of the
+	// journal that makes it so.
+	Counted bool
 }
+
+// InviteRow is a row as the run made it: under another ETag it was changed
+// since.
+type InviteRow struct{ ID, ETag string }
 
 // InviteRun is one save's sending, recorded before any call so a restart
 // resumes from Step and never re-sends an email that may have left.
@@ -99,14 +106,17 @@ type InviteRun struct {
 	// Skipped are guests who stay or are removed and whom Proton cannot send
 	// to: no email is for them, and the activity names them.
 	Skipped []string
-	// Known is the IDs of the UID's rows before the run, recorded at prepared.
-	// After a create whose answer was lost, any other row of the UID without
-	// guests is the run's own.
-	Known                  []string
-	Created                []string  // rows made for the occasion, deleted if nothing leaves
-	Dropped                []string  // guests added whose invitation did not leave
+	// Known is the IDs of the UID's rows before the run, recorded at prepared
+	// with Stub, what a new meeting is made of (an events.Body): after a create
+	// whose answer was lost, another row that holds just that is the run's own.
+	Known []string
+	Stub  []byte
+	// Created is the rows made for the occasion, deleted if nothing leaves and
+	// nobody changed them.
+	Created                []InviteRow
 	Started, NextTry, Ends time.Time // Ends zero: no end
-	Attempts               int
+	// Attempts is how many tries of the step failed: the next one waits longer.
+	Attempts int
 }
 
 // NotTold is a guest an email did not reach: one who stays on a meeting and

@@ -156,14 +156,19 @@ const (
 //
 // A new meeting whose guests are not told in the end takes the longest: its
 // preparation, its turn, its guests' lookups (lookupBudgets) and its second
-// preparation, each in pre-send budgets; its create, sent and read back; its
-// emails (inviteSend) and the read back of one cut short, or the delete of its
-// draft; then its row read again and deleted. Writing the guests, once told,
-// takes less than that last step: its preparation, then a write's two budgets.
-// So does deleting an invitation that is declined first: two preparations, the
-// email and its read back, the status write, then a delete's three budgets.
-const MaxWriteDuration = (3+lookupBudgets)*preSendBudget + (sendBudget + readBackTimeout) +
-	(inviteSend + readBackTimeout) + (readBackTimeout + sendBudget + readBackTimeout)
+// preparation, each in pre-send budgets; its create, sent and read back, and
+// read again when the cache could not store it; its emails (inviteSend) and the
+// read back of one cut short, or the delete of its draft; then its row read
+// again and deleted. Around them the records of the run, each of which may wait
+// for its file's lock (answersLogTimeout): prepared, created, composed, drafted,
+// sending, the outcome, not sent, the end, and the activity.
+//
+// The others take less: a change, whose three emails at most make fifteen records,
+// has no create, and its write is a preparation and a write's two budgets; deleting
+// an invitation that is declined first is two preparations, the email and its
+// read back, the status write, then a delete's three budgets.
+const MaxWriteDuration = (3+lookupBudgets)*preSendBudget + (sendBudget + 2*readBackTimeout) +
+	(inviteSend + readBackTimeout) + (readBackTimeout + sendBudget + readBackTimeout) + 9*answersLogTimeout
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}
@@ -770,8 +775,10 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 	rec, _ := l.aliasFor(uid)
 	keyless, addresses := l.keylessAddresses(), l.accountAddresses(rec.Alias)
 	var notTold []string
-	for _, n := range l.notTold(w.calID, invites)[uid] {
-		notTold = append(notTold, n.Email)
+	for _, n := range l.notTold(w.calID, invites) {
+		if n.UID == uid && !n.Added {
+			notTold = append(notTold, n.Email)
+		}
 	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)

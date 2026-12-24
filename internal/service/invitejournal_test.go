@@ -1,0 +1,670 @@
+package service_test
+
+// What becomes of a meeting's save when its journal cannot be written, when its
+// meeting changes in Proton before it is taken up, and when Proton is out of
+// reach by then.
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
+)
+
+var errDisk = errors.New("no space left on device")
+
+// journalStage names what a write of the journal records of the meeting's run:
+// its step or, while it sends, "<email> <outcome>" of the last email begun.
+func journalStage(log store.InviteLog) string {
+	for _, run := range log.Runs {
+		if run.UID != meetUID {
+			continue
+		}
+		if run.Step != store.InviteStepSending {
+			return string(run.Step)
+		}
+		for i, e := range slices.Backward(run.Emails) {
+			if e.Outcome != "" {
+				return string(rune('0'+i)) + " " + string(e.Outcome)
+			}
+		}
+		return "composed"
+	}
+	return "removal"
+}
+
+// journalFails makes the journal's writes fail at stages; from makes every
+// later one fail too. It reports whether one did.
+func (a *inviteRig) journalFails(from bool, stages ...string) (failed func() bool) {
+	hit := false
+	a.svc.SetInviteFault(func(log store.InviteLog) error {
+		if slices.Contains(stages, journalStage(log)) || from && hit {
+			hit = true
+			return errDisk
+		}
+		return nil
+	})
+	return func() bool { return hit }
+}
+
+// takeUp resumes the meeting's run, the journal and Proton back in order.
+func (a *inviteRig) takeUp(t *testing.T) error {
+	t.Helper()
+	a.svc.SetInviteFault(nil)
+	return a.svc.ResumeInvite(t.Context(), a.cal, meetUID)
+}
+
+// The journal cannot be written at one step of a save, or from that step on.
+// Whatever the client is answered, once the journal works again and the run
+// left in it is taken up, or the refused save made again, each guest was told
+// once, or is recorded as not told, and Proton holds what they were told.
+func TestInviteJournalFails(t *testing.T) {
+	t.Parallel()
+	type want struct {
+		status int
+		again  bool     // the save must be made again in the end: nothing was sent
+		untold []string // in the end, nil: everyone was told
+	}
+	good, left, bad := http.StatusNoContent, http.StatusGatewayTimeout, http.StatusBadGateway
+	for _, sc := range []struct {
+		name    string
+		guests  []string
+		body    func(*testing.T, *inviteRig) string // nil: a delete
+		success int
+		emails  []string
+		guest   []string // in the end
+		stages  []struct {
+			at       string
+			once, on want
+		}
+	}{
+		{"a new meeting", nil, func(*testing.T, *inviteRig) string { return newMeeting(bob) }, http.StatusCreated,
+			[]string{"request:" + bob}, []string{bob}, []struct {
+				at       string
+				once, on want
+			}{
+				{"prepared", want{500, true, nil}, want{500, true, nil}},
+				{"created", want{bad, true, nil}, want{left, true, nil}},
+				{"composed", want{bad, true, nil}, want{left, false, nil}},
+				{"0 drafted", want{bad, true, nil}, want{left, false, nil}},
+				{"0 sending", want{bad, true, nil}, want{left, true, nil}},
+				{"0 sent", want{201, false, nil}, want{201, false, nil}},
+				{"told", want{201, false, nil}, want{201, false, nil}},
+				{"removal", want{201, false, nil}, want{201, false, nil}},
+			}},
+		{"a change", []string{bob, cat}, func(t *testing.T, a *inviteRig) string {
+			return adding(titled(dropping(t, a.body(t), cat)), sent(dora))
+		}, good, []string{"cancel:" + cat, "update:" + bob, "request:" + dora}, []string{bob, dora}, []struct {
+			at       string
+			once, on want
+		}{
+			{"prepared", want{500, true, nil}, want{500, true, nil}},
+			{"composed", want{bad, true, nil}, want{left, false, nil}},
+			{"0 drafted", want{bad, true, nil}, want{left, false, nil}},
+			{"0 sending", want{bad, true, nil}, want{left, true, nil}},
+			{"0 sent", want{good, false, nil}, want{good, false, nil}},
+			{"1 drafted", want{good, false, []string{bob}}, want{good, false, nil}},
+			{"1 sending", want{good, false, []string{bob}}, want{good, false, []string{bob}}},
+			{"1 sent", want{good, false, nil}, want{good, false, nil}},
+			{"2 drafted", want{good, false, []string{"+" + dora}}, want{good, false, nil}},
+			{"2 sending", want{good, false, []string{"+" + dora}}, want{good, false, []string{"+" + dora}}},
+			{"2 sent", want{good, false, nil}, want{good, false, nil}},
+			{"told", want{good, false, nil}, want{good, false, nil}},
+			{"removal", want{good, false, nil}, want{good, false, nil}},
+		}},
+		{"a delete", []string{bob, cat}, nil, good, []string{"cancel:" + bob + "," + cat}, nil, []struct {
+			at       string
+			once, on want
+		}{
+			{"prepared", want{500, true, nil}, want{500, true, nil}},
+			{"composed", want{bad, true, nil}, want{left, false, nil}},
+			{"0 drafted", want{bad, true, nil}, want{left, false, nil}},
+			{"0 sending", want{bad, true, nil}, want{left, true, nil}},
+			{"0 sent", want{good, false, nil}, want{good, false, nil}},
+			{"told", want{good, false, nil}, want{good, false, nil}},
+			{"removal", want{good, false, nil}, want{good, false, nil}},
+		}},
+	} {
+		for _, st := range sc.stages {
+			for how, w := range map[string]want{"once": st.once, "from then on": st.on} {
+				t.Run(sc.name+"/"+st.at+"/"+how, func(t *testing.T) {
+					t.Parallel()
+					a := newInviteRig(t, inviteOptions{guests: sc.guests, seed: withDora})
+					body := ""
+					if sc.body != nil {
+						body = sc.body(t, a)
+					}
+					save := func() int {
+						if sc.body == nil {
+							return a.remove(t).Code
+						}
+						return a.save(t, body).Code
+					}
+					failed := a.journalFails(how != "once", st.at)
+					if how == "once" {
+						fault, done := a.svc.InviteFault(), false
+						a.svc.SetInviteFault(func(log store.InviteLog) error {
+							if done {
+								return nil
+							}
+							err := fault(log)
+							done = err != nil
+							return err
+						})
+					}
+					if got := save(); got != w.status && (w.status != 500 || got < 500) {
+						t.Errorf("answered %d, want %d", got, w.status)
+					}
+					if !failed() {
+						t.Fatalf("the journal was never written at %q", st.at)
+					}
+					a.svc.SetInviteFault(nil)
+					if len(a.runs(t).Runs) > 0 {
+						if err := a.takeUp(t); (err != nil) != w.again {
+							t.Errorf("taken up: %v; want an error: %v", err, w.again)
+						}
+					}
+					a.wantSettled(t)
+					if w.again {
+						if got := a.emails(); len(got) != 0 {
+							t.Fatalf("sent %v before the save is made again, want nothing", got)
+						}
+						if got := save(); got != sc.success {
+							t.Errorf("made again: %d, want %d", got, sc.success)
+						}
+					}
+					var emails, guest []string
+					for _, e := range sc.emails {
+						if _, to, _ := strings.Cut(e, ":"); !slices.Contains(w.untold, to) && !slices.Contains(w.untold, "+"+to) {
+							emails = append(emails, e)
+						}
+					}
+					for _, g := range sc.guest {
+						if !slices.Contains(w.untold, "+"+g) {
+							guest = append(guest, g)
+						}
+					}
+					if got := a.emails(); !slices.Equal(got, emails) {
+						t.Errorf("sent %v, want %v", got, emails)
+					}
+					if got := a.untold(t); !slices.Equal(got, w.untold) {
+						t.Errorf("not told %v, want %v", got, w.untold)
+					}
+					if sc.guest == nil {
+						if rows := a.proton(t, meetUID); len(rows) != 0 {
+							t.Errorf("Proton holds %d rows, want none", len(rows))
+						}
+					} else {
+						a.wantGuests(t, guest...)
+					}
+					a.wantSettled(t)
+					a.wantQuietLog(t)
+				})
+			}
+		}
+	}
+}
+
+// The record that the emails are over fails once: who was not told is recorded
+// by the next write of the journal, at the latest the one that ends the run,
+// which stays while it cannot be made.
+func TestInviteNotToldSurvivesTheJournal(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		stages []string
+		kept   bool
+	}{
+		"the step alone":             {[]string{"told"}, false},
+		"the outcome and the step":   {[]string{"1 not-sent", "2 drafted", "told"}, false},
+		"until the run cannot end":   {[]string{"1 not-sent", "2 drafted", "told", "removal"}, true},
+		"the run's end, and it only": {[]string{"removal"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, inviteOptions{guests: []string{bob, cat}, seed: withDora})
+			body := adding(titled(dropping(t, a.body(t), cat)), sent(dora))
+			a.hook(answersTo(map[int]sendFunc{1: refused, 2: refused}), nil)
+			a.journalFails(false, tc.stages...)
+			wantAnswer(t, a.save(t, body), http.StatusNoContent, "")
+			a.hook(nil, nil)
+			if tc.kept {
+				if len(a.runs(t).Runs) != 1 {
+					t.Fatalf("the journal holds %+v, want the run it could not end", a.runs(t))
+				}
+				// What is not recorded as sent may be sent now: the run is the
+				// journal's.
+				if err := a.takeUp(t); err != nil {
+					t.Error(err)
+				}
+			}
+			a.svc.SetInviteFault(nil)
+			a.wantSettled(t)
+			told := map[string]bool{}
+			for _, e := range a.emails() {
+				_, to, _ := strings.Cut(e, ":")
+				if told[to] {
+					t.Errorf("%s was emailed twice: %v", to, a.emails())
+				}
+				told[to] = true
+			}
+			untold := a.untold(t)
+			for email, entry := range map[string]string{bob: bob, dora: "+" + dora} {
+				if told[email] == slices.Contains(untold, entry) {
+					t.Errorf("%s: emailed %v, recorded as not told %v", email, told[email], untold)
+				}
+			}
+			if h := a.held(t); slices.Contains(h.guests(), dora) != told[dora] || !slices.Contains(h.guests(), bob) {
+				t.Errorf("Proton holds the guests %v; dora was invited: %v", h.guests(), told[dora])
+			}
+		})
+	}
+}
+
+// Before a run taken up sends its first email, its meeting must still be there,
+// and a new one as pcb made it: nobody is told of a meeting that is gone.
+func TestInviteTakenUpWithoutItsMeeting(t *testing.T) {
+	t.Parallel()
+	retitle := func(t *testing.T, a *inviteRig) { a.compatTitle(t, "Mine now") }
+	gone := func(t *testing.T, a *inviteRig) { a.f.DeleteEvent(a.cal, a.proton(t, meetUID)[0].ID) }
+	for _, tc := range []struct {
+		name   string
+		guests []string
+		body   func(*testing.T, *inviteRig) string
+		nth    int
+		change func(*testing.T, *inviteRig)
+		emails []string // in the end
+		title  string   // Proton's in the end, "" for no meeting
+	}{
+		{"a new meeting deleted", nil, func(*testing.T, *inviteRig) string { return newMeeting(bob) }, 0, gone, nil, ""},
+		{"a new meeting edited", nil, func(*testing.T, *inviteRig) string { return newMeeting(bob) }, 0, retitle, nil, "Mine now"},
+		{"a changed meeting deleted", []string{bob}, func(t *testing.T, a *inviteRig) string { return titled(a.body(t)) }, 0, gone, nil, ""},
+		{"deleted once one email left", []string{bob}, func(t *testing.T, a *inviteRig) string { return adding(titled(a.body(t)), sent(dan)) }, 1, gone,
+			[]string{"update:" + bob}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, inviteOptions{guests: tc.guests})
+			a.dies(t, tc.body(t, a), tc.nth, isDraft)
+			tc.change(t, a)
+			err := a.takeUp(t)
+			if (err == nil) != (tc.emails != nil) {
+				t.Errorf("taken up: %v", err)
+			}
+			if got := a.emails(); !slices.Equal(got, tc.emails) {
+				t.Errorf("sent %v, want %v", got, tc.emails)
+			}
+			a.wantSettled(t)
+			if got := a.untold(t); len(got) != 0 {
+				t.Errorf("not told %v, want nobody: there is no meeting to tell them of", got)
+			}
+			if tc.title == "" {
+				if rows := a.proton(t, meetUID); len(rows) != 0 {
+					t.Errorf("Proton holds %d rows, want none", len(rows))
+				}
+			} else if h := a.wantGuests(t); h.value("SUMMARY") != tc.title {
+				t.Errorf("Proton holds %q, want %q", h.value("SUMMARY"), tc.title)
+			}
+			a.wantQuietLog(t)
+		})
+	}
+}
+
+// dies saves body and has pcb die before the nth request that is names.
+func (a *inviteRig) dies(t *testing.T, body string, nth int, is func(*http.Request) bool) {
+	t.Helper()
+	a.crashing(nth, false, is)
+	defer a.hook(nil, nil)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("pcb did not die")
+		}
+	}()
+	a.save(t, body)
+}
+
+// compatTitle renames the meeting through the compatibility URL.
+func (a *inviteRig) compatTitle(t *testing.T, title string) {
+	t.Helper()
+	url := strings.Replace(a.url(), "/dav/"+answerID+"/", "/dav/", 1)
+	body := unfold(a.do(t.Context(), http.MethodGet, url, nil).Body.String())
+	rec := a.do(t.Context(), http.MethodPut, url, []byte(strings.Replace(body, "SUMMARY:Planning", "SUMMARY:"+title, 1)))
+	wantAnswer(t, rec, http.StatusNoContent, "")
+}
+
+// The meeting made to invite its guests was edited before the email turned out
+// not to have left: it is no longer pcb's to delete, and the activity says that
+// it stays without its guests.
+func TestInviteUndoKeepsAnEditedMeeting(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		lost bool // the create's answer, so that the journal names no row
+		edit bool
+	}{"edited": {edit: true}, "as made": {}, "its create's answer lost, edited": {lost: true, edit: true}, "its create's answer lost, as made": {lost: true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, inviteOptions{})
+			if tc.lost {
+				a.hook(nil, nil)
+				a.crashing(0, true, a.isSync)
+				func() {
+					defer func() { _ = recover() }()
+					a.save(t, newMeeting(bob))
+				}()
+			} else {
+				a.hook(answersTo(map[int]sendFunc{0: unsent}), nil)
+				wantAnswer(t, a.save(t, newMeeting(bob)), http.StatusGatewayTimeout, "invitation-outcome-unknown")
+			}
+			a.hook(nil, nil)
+			if tc.edit {
+				if tc.lost { // the cache does not have it yet
+					row := a.proton(t, meetUID)[0]
+					a.webTitle(t, row.ID, "Mine now")
+				} else {
+					a.compatTitle(t, "Mine now")
+				}
+			}
+			a.clk.advance(mail.SendGrace + time.Second)
+			wantRefusalCode(t, a.takeUp(t), service.RefuseInvitationNotSent)
+			a.wantSettled(t)
+			if got := a.emails(); len(got) != 0 {
+				t.Errorf("sent %v, want nothing", got)
+			}
+			rows := a.proton(t, meetUID)
+			if !tc.edit {
+				if len(rows) != 0 {
+					t.Errorf("Proton holds %d rows, want none", len(rows))
+				}
+				return
+			}
+			if len(rows) != 1 {
+				t.Fatalf("Proton holds %d rows, want the edited one kept", len(rows))
+			}
+			if h := a.wantGuests(t); h.value("SUMMARY") != "Mine now" {
+				t.Errorf("Proton holds %q, want the edit", h.value("SUMMARY"))
+			}
+			if got := a.lastDetail(t); !strings.Contains(got, "kept without its guests") || !strings.Contains(got, "not invited") {
+				t.Errorf("the activity says %q, want that the meeting was kept without its guests, who were not invited", got)
+			}
+		})
+	}
+}
+
+// webTitle renames the row id in Proton's web app.
+func (a *inviteRig) webTitle(t *testing.T, _ string, title string) {
+	t.Helper()
+	body := strings.Replace(string(newEvent(meetUID, title)), "SUMMARY:", "ORGANIZER:mailto:"+answerMe+"\r\nSUMMARY:", 1)
+	a.webPut(t, meetUID, []byte(body))
+}
+
+// A run taken up while Proton cannot be reached decides nothing: it is tried
+// again, later each time, and then does all it had to. Only the end of the
+// meeting makes it give up.
+func TestInviteTakenUpWithoutProton(t *testing.T) {
+	t.Parallel()
+	create := func(*testing.T, *inviteRig) string { return newMeeting(bob, dora) }
+	change := func(t *testing.T, a *inviteRig) string {
+		return adding(titled(dropping(t, a.body(t), bob)), sent(dora))
+	}
+	isDraftRead := func(req *http.Request) bool {
+		return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/mail/v4/messages/")
+	}
+	all, made := []string{"cancel:" + bob, "update:" + cat, "request:" + dora}, []string{"request:" + bob + "," + dora}
+	for _, tc := range []struct {
+		name   string
+		body   func(*testing.T, *inviteRig) string
+		nth    int
+		at     func(*http.Request) bool // where pcb dies
+		down   func(*inviteRig, *http.Request) bool
+		status int
+		before []string // sent when pcb dies
+		emails []string // in the end
+	}{
+		{"before the first draft, no lookups", change, 0, isDraft, onlyReq(isLookup), 500, nil, all},
+		{"before the second draft, no lookups", change, 1, isDraft, onlyReq(isLookup), 500, all[:1], all},
+		{"before the second draft, no drafts", change, 1, isDraft, onlyReq(isDraft), 429, all[:1], all},
+		{"before the second draft, no calendar", change, 1, isDraft, func(a *inviteRig, req *http.Request) bool { return a.isReadBack(req) }, 500, all[:1], all},
+		{"before the second attachment, its draft unread", change, 1, isAttachment, onlyReq(isDraftRead), 500, all[:1], all},
+		{"before the second draft, no attachments", change, 1, isDraft, onlyReq(isAttachment), 500, all[:1], all},
+		{"a new meeting, before the draft, no lookups", create, 0, isDraft, onlyReq(isLookup), 429, nil, made},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := inviteOptions{seed: withDora, guests: []string{bob, cat}}
+			if len(tc.emails) == 1 {
+				o.guests = nil
+			}
+			a := newInviteRig(t, o)
+			a.dies(t, tc.body(t, a), tc.nth, tc.at)
+			a.hook(nil, failing(tc.status, func(req *http.Request) bool { return tc.down(a, req) }))
+			for _, wait := range []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour, time.Hour} {
+				if err := a.takeUp(t); err == nil {
+					t.Error("taken up without Proton: no error, so what takes it up believes it over")
+				}
+				log := a.runs(t)
+				if len(log.Runs) != 1 || log.Runs[0].NextTry.Sub(a.clk.Now()) != wait {
+					t.Fatalf("the journal holds %+v, want the run, to be tried again in %s", log.Runs, wait)
+				}
+				if got := a.untold(t); len(got) != 0 {
+					t.Errorf("not told %v, want nothing decided", got)
+				}
+				a.clk.advance(wait)
+			}
+			if got := a.emails(); !slices.Equal(got, tc.before) {
+				t.Errorf("sent %v without Proton, want %v", got, tc.before)
+			}
+			a.hook(nil, nil)
+			if err := a.takeUp(t); err != nil {
+				t.Errorf("taken up: %v", err)
+			}
+			a.wantSettled(t)
+			if got := a.emails(); !slices.Equal(got, tc.emails) {
+				t.Errorf("sent %v, want %v", got, tc.emails)
+			}
+			if len(tc.emails) == 1 {
+				a.wantGuests(t, bob, dora)
+			} else {
+				a.wantGuests(t, cat, dora)
+			}
+			if got := a.untold(t); len(got) != 0 {
+				t.Errorf("not told %v, want nobody", got)
+			}
+		})
+	}
+	t.Run("until the meeting is over", func(t *testing.T) {
+		t.Parallel()
+		a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}})
+		a.dies(t, change(t, a), 1, isDraft)
+		a.clk.advance(time.Unix(base, 0).Add(48 * time.Hour).Sub(a.clk.Now()))
+		if err := a.takeUp(t); err != nil { // Proton answers: still nobody is told of a meeting that is over
+			t.Errorf("taken up: %v", err)
+		}
+		a.wantSettled(t)
+		if got := a.emails(); !slices.Equal(got, all[:1]) {
+			t.Errorf("sent %v, want %v", got, all[:1])
+		}
+		if h := a.wantGuests(t, cat); h.value("SUMMARY") != "Planning v2" {
+			t.Errorf("Proton holds %q, want what bob was told of written", h.value("SUMMARY"))
+		}
+	})
+}
+
+// Proton may have made a draft pcb does not know the ID of: a run taken up does
+// not make another at each try, and its guests are not told.
+func TestInviteTakenUpLeavesOneDraft(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}})
+	a.dies(t, adding(titled(dropping(t, a.body(t), bob)), sent(dora)), 1, isDraft)
+	drafts := 0
+	a.hook(nil, failing(http.StatusServiceUnavailable, func(req *http.Request) bool {
+		if isDraft(req) {
+			drafts++
+		}
+		return isDraft(req)
+	}))
+	if err := a.takeUp(t); err != nil {
+		t.Errorf("taken up: %v", err)
+	}
+	a.wantSettled(t)
+	if drafts != 2 {
+		t.Errorf("%d drafts asked for, want one for each of the two emails left", drafts)
+	}
+	if got := a.untold(t); !slices.Equal(got, []string{cat, "+" + dora}) {
+		t.Errorf("not told %v, want cat, and dora as not invited", got)
+	}
+	a.wantGuests(t, cat)
+}
+
+// An invitation turns out not to have left once the meeting is written with its
+// guest, and pcb dies before it takes the guest off: the next try does.
+func TestInviteLateRefusalSurvivesACrash(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob}})
+	a.hook(answersTo(map[int]sendFunc{1: unsent}), nil)
+	wantAnswer(t, a.save(t, adding(titled(a.body(t)), sent(dora))), http.StatusNoContent, "")
+	a.wantGuests(t, bob, dora)
+	a.clk.advance(mail.SendGrace + time.Second)
+	a.crashing(0, false, a.isSync)
+	a.journalFails(true, "told")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("pcb did not die")
+			}
+		}()
+		_ = a.svc.ResumeInvite(t.Context(), a.cal, meetUID)
+	}()
+	a.hook(nil, nil)
+	if err := a.takeUp(t); err != nil {
+		t.Errorf("taken up: %v", err)
+	}
+	a.wantSettled(t)
+	a.wantGuests(t, bob)
+	if got := a.untold(t); !slices.Equal(got, []string{"+" + dora}) {
+		t.Errorf("not told %v, want dora, as not invited", got)
+	}
+}
+
+func onlyReq(is func(*http.Request) bool) func(*inviteRig, *http.Request) bool {
+	return func(_ *inviteRig, req *http.Request) bool { return is(req) }
+}
+
+// Every change of what is served for a meeting reaches a client that syncs: the
+// token moves, and the change set names it with the ETag the server now asks
+// for. With invites off, tokens and ETags are those of before.
+func TestNotToldMovesTheSyncToken(t *testing.T) {
+	t.Parallel()
+	account := func(t *testing.T) context.Context { return service.WithAccountURL(t.Context()) }
+	token := func(t *testing.T, a *inviteRig) string {
+		t.Helper()
+		cs, err := a.svc.Changes(account(t), a.cal, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cs.Token
+	}
+	// reported: since is out of date, and what changed since is the meeting,
+	// under the ETag it is served with.
+	reported := func(t *testing.T, a *inviteRig, since string) {
+		t.Helper()
+		cs, err := a.svc.Changes(account(t), a.cal, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		etag := a.do(t.Context(), http.MethodGet, a.url(), nil).Header().Get("ETag")
+		if cs.Token == since || !slices.ContainsFunc(cs.Changed, func(o service.ObjectInfo) bool { return o.UID == meetUID && o.ETag == etag }) {
+			t.Errorf("synced from %s: token %s, %+v; want another token, and the meeting under %s", since, cs.Token, cs.Changed, etag)
+		}
+		if again, err := a.svc.Changes(account(t), a.cal, cs.Token); err != nil || again.Token != cs.Token || len(again.Changed) != 0 {
+			t.Errorf("synced again: %+v, %v; want nothing new", again, err)
+		}
+	}
+	ctag := func(t *testing.T, a *inviteRig) string { return a.served(t, account(t), a.cal).ctag }
+
+	t.Run("an update that turns out not to have left", func(t *testing.T) {
+		t.Parallel()
+		a := newInviteRig(t, inviteOptions{guests: []string{bob, cat}})
+		a.hook(answersTo(map[int]sendFunc{1: unsent}), nil)
+		wantAnswer(t, a.save(t, titled(dropping(t, a.body(t), cat))), http.StatusNoContent, "")
+		a.hook(nil, nil)
+		since, was := token(t, a), ctag(t, a)
+		a.clk.advance(mail.SendGrace + time.Second)
+		if err := a.takeUp(t); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.untold(t); !slices.Equal(got, []string{bob}) {
+			t.Fatalf("precondition: not told %v, want bob", got)
+		}
+		reported(t, a, since)
+		if ctag(t, a) == was {
+			t.Error("the CTag did not change")
+		}
+	})
+	t.Run("told, and over by its date", func(t *testing.T) {
+		t.Parallel()
+		for _, clear := range []func(*testing.T, *inviteRig){
+			func(t *testing.T, a *inviteRig) {
+				a.record(t, func(l *store.InviteLog) { l.NotTold = nil })
+			},
+			func(_ *testing.T, a *inviteRig) {
+				a.clk.advance(time.Unix(base, 0).Add(48 * time.Hour).Sub(a.clk.Now()))
+			},
+		} {
+			a := missed(t)
+			since := token(t, a)
+			clear(t, a)
+			reported(t, a, since)
+		}
+	})
+	t.Run("a guest dropped, no row written", func(t *testing.T) {
+		t.Parallel()
+		a := missed(t)
+		// The client may have synced before bob was found not told, and saves
+		// without a precondition: once he is told, the ETag is the one it knows.
+		untold := a.runs(t).NotTold
+		a.record(t, func(l *store.InviteLog) { l.NotTold = nil })
+		since := token(t, a)
+		a.record(t, func(l *store.InviteLog) { l.NotTold = untold })
+		seen, writes := token(t, a), len(a.order())
+		a.hook(answersTo(map[int]sendFunc{1: refused}), nil)
+		wantAnswer(t, a.save(t, adding(a.body(t), sent(dora))), http.StatusNoContent, "")
+		if o := a.order()[writes:]; !slices.Equal(o, []string{"send", "send"}) {
+			t.Fatalf("precondition: writes %v, want the emails alone", o)
+		}
+		for _, from := range []string{seen, since} {
+			reported(t, a, from)
+		}
+	})
+	t.Run("invites off", func(t *testing.T) {
+		t.Parallel()
+		a := newInviteRig(t, inviteOptions{guests: []string{bob}})
+		setInvites(t, a.env, true, false)
+		before := a.served(t, account(t), a.cal)
+		a.record(t, func(l *store.InviteLog) {
+			l.NotTold = []store.NotTold{{CalendarID: a.cal, UID: meetUID, Title: "Planning", Email: bob, Since: a.clk.Now()}}
+		})
+		if got := a.served(t, account(t), a.cal); !got.equal(before) {
+			t.Errorf("served %+v, want as before %+v", got, before)
+		}
+		setInvites(t, a.env, true, true)
+		if got := a.served(t, t.Context(), a.cal); got.token != a.compatToken(t) {
+			t.Errorf("the compatibility URLs' token %s changes with the journal", got.token)
+		}
+	})
+}
+
+// compatToken is the compatibility URLs' token with nobody in the journal.
+func (a *inviteRig) compatToken(t *testing.T) string {
+	t.Helper()
+	log := a.runs(t)
+	a.record(t, func(l *store.InviteLog) { l.NotTold = nil })
+	token := a.served(t, t.Context(), a.cal).token
+	a.record(t, func(l *store.InviteLog) { *l = log })
+	return token
+}

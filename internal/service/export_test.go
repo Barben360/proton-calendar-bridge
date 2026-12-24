@@ -80,6 +80,11 @@ func (l *Local) SetPreSendBudget(d time.Duration) { l.preSend = d }
 // once done); a nil return lets the step run. Set it before Serve.
 func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
 
+// SetInviteFault makes fn fail the writes of the invitations' journal that a
+// save or its run makes, given what each would hold; a nil return lets it
+// write. Set it while no save runs.
+func (l *Local) SetInviteFault(fn func(store.InviteLog) error) { l.inviteFault = fn }
+
 // HasAlias reports whether the event uid has an alias record.
 func (l *Local) HasAlias(uid string) bool {
 	_, ok := l.aliasFor(uid)
@@ -393,3 +398,6 @@ func (l *Local) ResumeInvite(ctx context.Context, calID, uid string) error {
 	}
 	return errRunGone
 }
+
+// InviteFault is what SetInviteFault set.
+func (l *Local) InviteFault() func(store.InviteLog) error { return l.inviteFault }

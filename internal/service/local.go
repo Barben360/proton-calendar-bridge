@@ -155,6 +155,7 @@ type Local struct {
 	answerSend    time.Duration // the send budget of an answer, or of a save's emails, when set (sendBudget, inviteSend otherwise)
 	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
 	writeFault    func(stage string) error
+	inviteFault   func(store.InviteLog) error            // fails a write of the invitations' journal, given what it would hold
 	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one
 	defaultsHook  func(Defaults)                         // sees what each write is planned with
 	tellHook      func(telling)                          // sees what a save is about to tell a meeting's guests
