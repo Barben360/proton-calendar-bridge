@@ -7,6 +7,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -484,6 +485,36 @@ func TestInviteUndoKeepsAnEditedMeeting(t *testing.T) {
 	}
 }
 
+// pcb dies as it drops the run of a meeting it kept: the activity says already
+// that the meeting stays without its guests, which nothing would say later.
+func TestInviteKeptMeetingIsSaidFirst(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{})
+	a.hook(answersTo(map[int]sendFunc{0: unsent}), nil)
+	wantAnswer(t, a.save(t, newMeeting(bob)), http.StatusGatewayTimeout, "invitation-outcome-unknown")
+	a.hook(nil, nil)
+	a.webTitle(t, "Mine now")
+	a.clk.advance(mail.SendGrace + time.Second)
+	died := false
+	a.svc.SetInviteFault(func(log store.InviteLog) error {
+		if journalStage(log) == "removal" {
+			died = true
+			panic("pcb dies")
+		}
+		return nil
+	})
+	func() {
+		defer func() { _ = recover() }()
+		_ = a.svc.ResumeInvite(t.Context(), a.cal, meetUID)
+	}()
+	if !died {
+		t.Fatal("pcb did not die")
+	}
+	if got := a.lastDetail(t); !strings.HasPrefix(got, "the email's draft still read unsent 15 minutes after the send; ") || !strings.Contains(got, "kept without its guests") {
+		t.Errorf("the activity says %q, want why the email did not leave, and that the meeting was kept without its guests", got)
+	}
+}
+
 // webTitle renames the meeting in Proton's web app.
 func (a *inviteRig) webTitle(t *testing.T, title string) {
 	t.Helper()
@@ -603,6 +634,11 @@ func TestInviteTakenUpWithDraftsUnanswered(t *testing.T) {
 			return protonSays(req, http.StatusServiceUnavailable, 0), nil
 		},
 		"a timeout": func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded },
+		"an unreadable success": func(req *http.Request) (*http.Response, error) {
+			res := protonSays(req, http.StatusOK, 1000)
+			res.Body = io.NopCloser(strings.NewReader(`{"Code":1000,"Message":"not a message"}`))
+			return res, nil
+		},
 	} {
 		for how, tc := range map[string]struct{ offline, tries int }{
 			"once": {0, 1}, "for good": {0, 4}, "once, after three tries without a session": {3, 1}, "for good, after three tries without a session": {3, 4},

@@ -559,20 +559,17 @@ func (l *Local) nothingSent(ctx context.Context, w *write, run *store.InviteRun,
 // says. detail is why, for the activity; "" when it has said it already.
 func (l *Local) undoRun(ctx context.Context, w *write, run *store.InviteRun, detail string) error {
 	kept, err := l.undoCreate(ctx, w, run)
-	switch {
-	case err != nil:
-		w.log.Warn("a meeting made to invite its guests could not be deleted yet", "calendar", w.calID, "cause", inviteCause(err))
-		l.postponeRun(ctx, run, store.InviteStepSending)
-	default:
-		if err := l.removeRun(ctx, run); err != nil {
-			w.log.Warn("a meeting's save that was not sent could not be dropped from the journal", "calendar", w.calID)
-		}
-	}
 	if kept {
 		detail = strings.TrimPrefix(detail+keptDetail, "; ")
 	}
-	if detail != "" {
+	if detail != "" { // before the run goes: nothing would say it after
 		l.noteInvites(ctx, w.calID, l.inviteEntry(run.Title, store.ActivityInvitationNotSent, run.Emails[0].To, detail))
+	}
+	if err != nil {
+		w.log.Warn("a meeting made to invite its guests could not be deleted yet", "calendar", w.calID, "cause", inviteCause(err))
+		l.postponeRun(ctx, run, store.InviteStepSending)
+	} else if err := l.removeRun(ctx, run); err != nil {
+		w.log.Warn("a meeting's save that was not sent could not be dropped from the journal", "calendar", w.calID)
 	}
 	return invitationNotSent(kept)
 }
@@ -855,7 +852,7 @@ func (l *Local) passes(ctx context.Context, run *store.InviteRun, i int, res mai
 	if res.Outcome != mail.OutcomeNotSent || !notCalled(run.Emails[i]) || lastDraft(run, res) {
 		return false
 	}
-	return errors.Is(res.Cause, errNotTried) || errors.Is(res.Cause, mail.ErrDraftUnread) || humanVerificationAsked(res.Cause) || api.SessionWide(ctx, res.Cause)
+	return draftUnanswered(res) || errors.Is(res.Cause, errNotTried) || errors.Is(res.Cause, mail.ErrDraftUnread) || humanVerificationAsked(res.Cause) || api.SessionWide(ctx, res.Cause)
 }
 
 // draftUnanswered reports whether res is of a draft Proton may have made
