@@ -528,6 +528,7 @@ func TestInviteLookupHumanVerification(t *testing.T) {
 	})
 	_, err := a.svc.PutObject(service.WithAccountURL(t.Context()), a.cal, service.ObjectName(meetUID), []byte(body), service.Precondition{})
 	wantIs(t, err, service.ErrHumanVerification)
+	contains(t, "the log", []byte(a.logs.String()), "before pcb can go on with an invitation")
 	if h := a.health(t).HumanVerification; len(h) != 1 || h[0].Source != "write" {
 		t.Errorf("human verification %+v, want the write's", h)
 	}

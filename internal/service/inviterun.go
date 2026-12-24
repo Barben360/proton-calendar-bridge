@@ -384,11 +384,6 @@ func (l *Local) noteInvites(ctx context.Context, calID string, entries ...store.
 	}
 }
 
-// inviteCause is answerCause for an email to guests.
-func inviteCause(err error) string {
-	return strings.ReplaceAll(answerCause(err), "the reply's", "the email's")
-}
-
 // createMeeting writes the new meeting of run without its guests (before,
 // InviteWrite.Before) and moves run to InviteStepCreated: the emails name its
 // row. Without before the run was interrupted here: its row, if there is one,
@@ -547,7 +542,7 @@ func (l *Local) nothingSent(ctx context.Context, w *write, run *store.InviteRun,
 		detail += "; its draft is still in Proton Mail"
 	}
 	w.log.Warn("the email to a meeting's guests was not sent: nothing was changed", "calendar", w.calID, "step", run.Step,
-		"cause", detail, "error", unclassified(why.Cause), "draft_left", why.DraftLeft, "delete_cause", deleteCause(why.DeleteErr))
+		"cause", detail, "error", unclassified(why.Cause), "draft_left", why.DraftLeft, "delete_cause", deleteCause(why.DeleteErr, inviteCause))
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
 		r.Step, r.Emails[0].Outcome = store.InviteStepSending, store.InviteOutcomeNotSent
 	})
