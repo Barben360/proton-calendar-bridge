@@ -708,7 +708,11 @@ func Plan(current Group, in ical.Incoming, d Defaults) (WritePlan, error) {
 		return WritePlan{}, asRefusal(in.Unwritable)
 	}
 	if d.Invites {
-		return pl.organised(rows, in)
+		p, err := pl.organised(rows, in)
+		if p.Invite != nil {
+			p.Invite.Planned = seenRows(current)
+		}
+		return p, err
 	}
 	return pl.mirror(rows, in)
 }

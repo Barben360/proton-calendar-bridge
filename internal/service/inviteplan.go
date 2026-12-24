@@ -46,6 +46,8 @@ type InviteWrite struct {
 	// Filled: the save gives its guests to a stored date that had none
 	// (seriesDate.bare).
 	Filled bool
+	// Planned is what the guests see of each row the save is planned on.
+	Planned []store.SeenRow
 	// Ends is when the meeting is over (planner.over), before or after the
 	// save, whichever is later: nobody needs the write after it. Zero for no
 	// end.
@@ -185,7 +187,11 @@ func PlanDeleteTelling(current Group, d Defaults) (WritePlan, error) {
 	}
 	master, exceptions := splitRows(rows)
 	if master == nil {
-		return pl.deleteDates(p, rows, exceptions)
+		p, err := pl.deleteDates(p, rows, exceptions)
+		if p.Invite != nil {
+			p.Invite.Planned = seenRows(withoutPersonal(current))
+		}
+		return p, err
 	}
 	ends, over := pl.seriesOver(master.stored, storedDates(exceptions))
 	if over || len(pl.d.Reached) == 0 && !slices.ContainsFunc(rows, func(r *row) bool { return pl.hasGuest(r.stored) }) {
@@ -218,7 +224,7 @@ func PlanDeleteTelling(current Group, d Defaults) (WritePlan, error) {
 	out := WritePlan{Invite: &InviteWrite{
 		Groups: []InviteGroup{{Kind: mail.KindCancel, To: addresses(to),
 			Events: []ical.Component{meetingOf(master.stored, organizer, guests, max(seq+1, pl.newest()))}}},
-		Delete: true, Ends: ends,
+		Delete: true, Ends: ends, Planned: seenRows(withoutPersonal(current)),
 	}}
 	if evs := eventsAt(rows, nil); pl.maybeSelf(evs) || pl.d.Canonical == nil && len(strangers) > 0 {
 		out.Unresolved = pl.unresolved(evs, strangers)

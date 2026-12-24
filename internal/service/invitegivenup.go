@@ -130,16 +130,22 @@ func leftToReach(reached []store.Reached, run *store.InviteRun) []store.Reached 
 // toldBy are the SEQUENCEs the emails of run say, those that left or may have:
 // its write is never made, so no row says them. A run Proton holds has none, and
 // a delete's is its Cancelled.
-func toldBy(run *store.InviteRun) (told []store.LastTold) {
+func toldBy(run *store.InviteRun) []store.LastTold {
 	if run.Body == nil || run.Step == store.InviteStepWritten {
 		return nil
 	}
+	return saidBy(run, func(store.InviteEmail) bool { return true })
+}
+
+// saidBy is toldBy for the emails of run that of picks, whatever its step: one
+// record of the series and of each date, the highest SEQUENCE said.
+func saidBy(run *store.InviteRun, of func(store.InviteEmail) bool) (told []store.LastTold) {
 	until := run.Ends
 	if until.IsZero() {
 		until = run.Started.AddDate(1, 0, 0)
 	}
 	for _, e := range run.Emails {
-		if e.Outcome != store.InviteOutcomeSent && !unsettled(e) {
+		if e.Outcome != store.InviteOutcomeSent && !unsettled(e) || !of(e) {
 			continue
 		}
 		evs, err := eventsOf(e.ICS)

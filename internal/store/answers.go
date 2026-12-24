@@ -110,6 +110,7 @@ const (
 	ActivityInvitationOutcomeUnknown ActivityKind = "invitation-outcome-unknown"
 	ActivityInvitationNotRecorded    ActivityKind = "invitation-not-recorded"
 	ActivityGuestsNotTold            ActivityKind = "guests-not-told"
+	ActivityProtonChangeReplaced     ActivityKind = "proton-change-replaced"
 )
 
 // ActivityEntry is one line of the activity log.

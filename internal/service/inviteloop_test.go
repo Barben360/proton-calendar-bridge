@@ -737,31 +737,6 @@ func TestInviteGivenUpEnds(t *testing.T) {
 	})
 }
 
-// The write that failed is made again over an edit made in Proton's web app in
-// between: Proton ends with what the guests were told.
-func TestInviteRetriedWriteOverWebEdit(t *testing.T) {
-	t.Parallel()
-	a := looping(t, inviteOptions{guests: []string{bob, cat}})
-	body := a.body(t)
-	a.hook(nil, a.failingSync(0, false))
-	wantAnswer(t, a.save(t, titled(hourLater(t, body))), http.StatusNoContent, "")
-	d := a.rests(t)
-	a.webGuests(t, strings.Replace(body, "SUMMARY:Planning", "SUMMARY:Mine now", 1))
-	if h := a.held(t); h.value("SUMMARY") != "Mine now" {
-		t.Fatalf("precondition: Proton holds %q", h.value("SUMMARY"))
-	}
-	if d = a.later(t, d); d != 0 {
-		t.Errorf("the worker waits %s, want the save finished", d)
-	}
-	if h := a.wantGuests(t, bob, cat); h.value("SUMMARY") != "Planning v2" || h.value("DTSTART") != stamp(base+3600) {
-		t.Errorf("Proton holds %q at %s, want what the guests were told", h.value("SUMMARY"), h.value("DTSTART"))
-	}
-	if got := a.emails(); len(got) != 1 {
-		t.Errorf("sent %v, want one email", got)
-	}
-	a.wantSettled(t)
-}
-
 // With the invites switch off, a save no email of which left ends as not sent,
 // and one whose first email left is finished, its later emails included. Nobody
 // is left as not told.

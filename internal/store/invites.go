@@ -102,6 +102,16 @@ type InviteEmail struct {
 // since.
 type InviteRow struct{ ID, ETag string }
 
+// SeenRow is what the guests see of a row, to tell whether somebody changed it since.
+type SeenRow struct {
+	ID           string
+	RecurrenceID *int64
+	Sequence     int
+	Sees         string   // a digest of what an update tells; "": the row could not be read
+	Exdates      []int64  // the dates it excludes
+	Guests       []string // the X-PM-TOKEN of each, or the address without one
+}
+
 // InviteRun is one save's sending, recorded before any call so a restart
 // resumes from Step and never re-sends an email that may have left.
 type InviteRun struct {
@@ -124,6 +134,12 @@ type InviteRun struct {
 	// Tokens are the X-PM-TOKENs of the guests its emails name, by lower-case
 	// address: one for all the spellings of an address.
 	Tokens map[string]string
+	// Planned is what the guests saw of each row the save was planned on.
+	Planned []SeenRow
+	// Replaced: the write replaces a change made in Proton since, and takes Strayed
+	// off the meeting, the guests added by it. The activity says so once it landed.
+	Replaced bool
+	Strayed  []string
 	// Deleted is the IDs of the exception rows the save deletes, and no other:
 	// a row it does not name was made in Proton meanwhile, and stays.
 	Deleted []string

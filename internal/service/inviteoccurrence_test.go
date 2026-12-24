@@ -637,32 +637,6 @@ func TestInviteKeepsADateMadeMeanwhile(t *testing.T) {
 	}
 }
 
-// The occurrence is edited in Proton's web app between the plan and the write:
-// what the guests were told is written over it.
-func TestInviteDateEditedMeanwhile(t *testing.T) {
-	t.Parallel()
-	a := newSeriesRig(t, []int64{1}, bob)
-	a.hook(nil, a.failingSync(0, false))
-	wantAnswer(t, a.save(t, moving(t, a.body(t), 1, 7200)), http.StatusNoContent, "")
-	a.hook(nil, nil)
-	a.clk.advance(time.Second)
-	a.webPut(t, meetUID, []byte(moving(t, a.body(t), 1, 1800)))
-	if got := a.rows(t)[1].value("DTSTART"); got != stamp(base+week+1800) {
-		t.Fatalf("precondition: Proton holds the occurrence at %s, want the web app's time", got)
-	}
-	if err := a.takeUp(t); err != nil {
-		t.Fatal(err)
-	}
-	a.wantSettled(t)
-	rows := a.wantDates(t, []int64{1}, bob)
-	if got := rows[1].value("DTSTART"); got != stamp(base+week+7200) {
-		t.Errorf("Proton holds the occurrence at %s, want the %s emailed", got, stamp(base+week+7200))
-	}
-	if got := a.emails(); len(got) != 1 {
-		t.Errorf("sent %v, want the one update", got)
-	}
-}
-
 // An occurrence's cancellation that did not leave, after another email did: the
 // guest stays on the series, which says that they were not told, and the next
 // save that emails anybody tells them.

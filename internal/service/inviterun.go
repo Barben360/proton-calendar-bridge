@@ -6,8 +6,9 @@ package service
 // taken up from the journal alone (inviteloop.go).
 //
 // The rule it serves: an email is sent at most once, and once one has surely
-// left Proton is written; before that nothing is, and a row made for the
-// occasion is deleted again.
+// left Proton is written, unless somebody changed the meeting there since
+// (invitechanged.go); before that nothing is, and a row made for the occasion is
+// deleted again.
 
 import (
 	"cmp"
@@ -60,7 +61,7 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 	now := l.o.Now()
 	run := &store.InviteRun{
 		ID: rand.Text(), CalendarID: t.w.calID, UID: t.uid, Name: t.name,
-		New: t.plan.Created, Statuses: p.Statuses, Deleted: p.Deleted, Skipped: t.skipped, Filled: p.Filled, Known: storedIDs(t.state.group),
+		New: t.plan.Created, Statuses: p.Statuses, Deleted: p.Deleted, Skipped: t.skipped, Filled: p.Filled, Planned: p.Planned, Known: storedIDs(t.state.group),
 		Started: now, NextTry: now.Add(answerBackoff(0)), Ends: p.Ends,
 	}
 	for _, last := range t.plan.LastTold {
@@ -908,11 +909,16 @@ func unsettled(e store.InviteEmail) bool {
 }
 
 // recordInvited makes the write of run, whose emails are over, and ends it. A
-// write that fails, or an email whose outcome is not known, keeps it.
+// write that fails, or an email whose outcome is not known, keeps it. One that a
+// change made in Proton overtook is not made (endOvertaken).
 func (l *Local) recordInvited(ctx context.Context, w *write, run *store.InviteRun, book guestBook) {
+	var overtaken overtakenError
 	switch err := l.writeInvited(ctx, w, run, book); {
 	case err == nil:
+		l.sayReplaced(ctx, run)
 		l.endWritten(ctx, w, run, nil)
+	case errors.As(err, &overtaken):
+		l.endOvertaken(ctx, w, run, overtaken.now)
 	case errors.Is(err, errMeetingGone):
 		l.sayUnrecorded(ctx, run, err)
 		l.endRun(ctx, w, run)
@@ -961,7 +967,8 @@ func (l *Local) endRun(ctx context.Context, w *write, run *store.InviteRun) {
 // Proton holds them now: nobody is told anything, the guests dropped
 // are left out, and an answer given since they were told stays. nil when Proton
 // holds it, already or from now on; errMeetingGone when there is nothing to
-// write it to. book is runInvite's: what it needs of the guests is in it, looked up
+// write it to, and overtakenError when somebody changed the meeting there with what
+// is as new for its guests. book is runInvite's: what it needs of the guests is in it, looked up
 // before (lookUpGuests, lookUpAgain), as a crowd would outlast the budget here. The
 // calendar's lock is held (w).
 func (l *Local) writeInvited(ctx context.Context, w *write, run *store.InviteRun, book guestBook) error {
@@ -977,6 +984,11 @@ func (l *Local) writeInvited(ctx context.Context, w *write, run *store.InviteRun
 	}
 	if len(p.Ops) == 0 {
 		return nil
+	}
+	if run.Replaced { // else a write whose answer is lost would never be said to replace it
+		if err := l.advanceRun(ctx, run, func(*store.InviteRun, *store.InviteLog) {}); err != nil {
+			w.log.Warn("that a meeting's save replaces a change made in Proton could not be recorded", "calendar", w.calID)
+		}
 	}
 	return l.execute(ctx, w, run.UID, g, p, run.Body == nil)
 }
@@ -1001,6 +1013,17 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 		return g, p, err
 	}
 	st, err := l.read(ctx, w, run.UID, "")
+	var overtaken error // planError would not let it through
+	unchanged := func(g Group, body ical.Incoming) error {
+		newer, older, strayed := changedInProton(run, g, body)
+		switch {
+		case newer:
+			overtaken = overtakenError{seenOf(g)}
+		case older:
+			run.Replaced, run.Strayed = true, strayed
+		}
+		return overtaken
+	}
 	switch {
 	case err != nil:
 		return g, p, err
@@ -1009,8 +1032,13 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 	case !st.live:
 		return g, p, errMeetingGone
 	case run.Body == nil:
-		p, err = l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g) })
-		return st.group, p, err
+		p, err = l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) {
+			if err := unchanged(withoutPersonal(g), ical.Incoming{}); err != nil {
+				return WritePlan{}, err
+			}
+			return PlanDelete(g)
+		})
+		return st.group, p, cmp.Or(overtaken, err)
 	}
 	body, err := ical.ParseJournalled(run.Body)
 	if err != nil {
@@ -1037,6 +1065,9 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 		}
 	}
 	p, err = l.planWith(ctx, w, run.UID, st.group, true, true, book.canon(), func(g Group, d Defaults) (WritePlan, error) {
+		if err := unchanged(g, body); err != nil {
+			return WritePlan{}, err
+		}
 		d = told.defaults(d)
 		d.GuestKey = func(email string) *crypto.KeyRing {
 			if rcp := book.recipients[strings.ToLower(email)]; rcp.Internal {
@@ -1046,7 +1077,7 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 		}
 		return PlanTold(g, body, d)
 	})
-	return st.group, p, err
+	return st.group, p, cmp.Or(overtaken, err)
 }
 
 // withoutGuests is in without the ATTENDEE lines of emails.
