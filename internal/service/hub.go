@@ -1388,7 +1388,8 @@ func (h *Hub) SetAliases(ctx context.Context, selector string, on bool) (Account
 // needs the answers switch on (a Usage error otherwise: once pcb schedules, a
 // calendar app sends neither replies nor invitations), then Proton to allow
 // mail, as SetAnswers does; nothing is written when either fails. Turning it
-// off writes at once, and forgets the guests an email did not reach.
+// off writes at once, and forgets the guests an email did not reach, those of a
+// save being sent too, without waiting for it.
 func (h *Hub) SetInvites(ctx context.Context, selector string, on bool) (AccountInfo, error) {
 	needAnswers := func() error {
 		return usage("inviting guests needs the answers switch on", "turn answering on first: pcb account answers on")

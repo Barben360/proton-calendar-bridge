@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -301,6 +302,70 @@ func TestInviteNotToldSurvivesTheJournal(t *testing.T) {
 				t.Errorf("Proton holds the guests %v; dora was invited: %v", h.guests(), told[dora])
 			}
 		})
+	}
+}
+
+// The invites switch turned off while a save sends its emails: its later write of
+// the journal leaves nobody not told, and turning the switch on again shows
+// nobody either.
+func TestInviteSwitchedOffDuringTheEmails(t *testing.T) {
+	t.Parallel()
+	for name, answers := range map[string]bool{"invites": true, "answers": false} {
+		for when, late := range map[string]bool{"before the outcome is recorded": false, "while it is": true} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				t.Parallel()
+				a := newInviteRig(t, inviteOptions{guests: []string{bob, cat}})
+				forgotten := make(chan error, 1)
+				off := func() {
+					setInvites(t, a.env, answers, false)
+					go func() { forgotten <- a.svc.ForgetNotTold(context.WithoutCancel(t.Context())) }()
+				}
+				var once sync.Once
+				if late {
+					// The journal is being written: the switch must wait for it, and
+					// may not take the one it can read for the last.
+					a.svc.SetInviteFault(func(log store.InviteLog) error {
+						if len(log.NotTold) > 0 {
+							once.Do(func() {
+								off()
+								select {
+								case err := <-forgotten:
+									forgotten <- err
+								case <-time.After(200 * time.Millisecond):
+								}
+							})
+						}
+						return nil
+					})
+				}
+				a.hook(answersTo(map[int]sendFunc{1: func(req *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+					if !late {
+						off()
+						if err := <-forgotten; err != nil {
+							t.Error(err)
+						}
+						forgotten <- nil
+					}
+					return refused(req, send)
+				}}), nil)
+				wantAnswer(t, a.save(t, titled(dropping(t, a.body(t), cat))), http.StatusNoContent, "")
+				if err := <-forgotten; err != nil {
+					t.Fatal(err)
+				}
+				if got := a.emails(); !slices.Equal(got, []string{"cancel:" + cat}) {
+					t.Fatalf("sent %v, want the update refused", got)
+				}
+				setInvites(t, a.env, true, true)
+				if got := a.untold(t); len(got) != 0 {
+					t.Errorf("not told %v, want nobody", got)
+				}
+				if body := a.body(t); strings.Contains(body, "SCHEDULE-STATUS") {
+					t.Errorf("switched on again, a guest is served as not told:\n%s", body)
+				}
+				a.wantActivity(t, "cancellation-sent "+cat, "guests-not-told "+bob)
+				a.wantSettled(t)
+			})
+		}
 	}
 }
 

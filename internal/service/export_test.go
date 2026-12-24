@@ -85,6 +85,10 @@ func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
 // write. Set it while no save runs.
 func (l *Local) SetInviteFault(fn func(store.InviteLog) error) { l.inviteFault = fn }
 
+// ForgetNotTold is what turning the invites switch off does, once state.json
+// says so.
+func (l *Local) ForgetNotTold(ctx context.Context) error { return l.dropNotTold(ctx) }
+
 // HasAlias reports whether the event uid has an alias record.
 func (l *Local) HasAlias(uid string) bool {
 	_, ok := l.aliasFor(uid)

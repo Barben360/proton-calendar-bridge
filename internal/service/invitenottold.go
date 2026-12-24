@@ -18,7 +18,8 @@ import (
 // time leave of their guests, once one has left: told, no longer NotTold; a
 // stay's update that did not leave, NotTold; an invitation that did not, the
 // same, its guests left out of the meeting (dropped), by another write when it
-// was made with them already.
+// was made with them already. Nobody is added once the switch is off: turning
+// it off has dropped them all already (dropNotTold). The journal's lock is held.
 func (l *Local) countOutcomes(run *store.InviteRun, log *store.InviteLog) {
 	if !anyLeft(run) {
 		return
@@ -33,7 +34,7 @@ func (l *Local) countOutcomes(run *store.InviteRun, log *store.InviteLog) {
 			return n.CalendarID == run.CalendarID && n.UID == run.UID && containsFold(e.To, n.Email) &&
 				(e.RecurrenceID == nil || n.RecurrenceID != nil && *n.RecurrenceID == *e.RecurrenceID)
 		})
-		if e.Outcome == store.InviteOutcomeSent || e.Kind == store.InviteEmailCancel {
+		if e.Outcome == store.InviteOutcomeSent || e.Kind == store.InviteEmailCancel || l.invitesOff() {
 			continue
 		}
 		for _, email := range e.To {
@@ -105,9 +106,19 @@ func (l *Local) forgetNotTold(ctx context.Context, w *write, uid string) {
 	}
 }
 
-// dropNotTold forgets every guest not told: the switch is off.
+// invitesOff reports whether the invites switch is off; a state.json that does
+// not tell is not.
+func (l *Local) invitesOff() bool {
+	st, err := store.LoadState(l.o.Dirs.State)
+	return err == nil && !st.InvitesOn()
+}
+
+// dropNotTold forgets every guest not told: the switch is off, and state.json
+// says so already. It does not wait for a save that sends its emails: what
+// that one writes of its guests before is dropped here, under the journal's
+// lock, and it adds nobody after (countOutcomes).
 func (l *Local) dropNotTold(ctx context.Context) error {
-	if list, err := l.invites.NotTold(); err == nil && len(list) == 0 {
+	if log, err := l.invites.Load(); err == nil && len(log.NotTold) == 0 && len(log.Runs) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
