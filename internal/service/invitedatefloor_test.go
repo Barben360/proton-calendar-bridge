@@ -36,6 +36,7 @@ func TestPlanInviteSequenceNeverGoesDown(t *testing.T) {
 	moved := [][]string{seriesSent(), dateSent(29)}
 	again := [][]string{seriesSent(), with(t, dateSent(29), hour)}
 	deleted := [][]string{seriesSent(exdate(29))}
+	danForCat := [][]string{with(t, seriesSent(exdate(29), danSent), noCat)}
 	for _, c := range []struct {
 		name  string
 		rows  []seed // nil: the series alone; else one that excludes a date, cancelled at 3
@@ -113,6 +114,35 @@ func TestPlanInviteSequenceNeverGoesDown(t *testing.T) {
 			{[][]string{with(t, seriesSent(), map[string]string{bobServed: ""}), with(t, dateSent(29), merged(hour, map[string]string{bobServed: ""}))}, "cancel:bob [series#6 " + m + "]"},
 			{[][]string{with(t, seriesSent(), map[string]string{bobServed: "", "SUMMARY:Standup": summaryEdit}), with(t, dateSent(29), merged(hour, map[string]string{bobServed: ""}))},
 				"update:cat:title [series#7 " + m + " 29#7 29T14]"},
+		}},
+		// The one who comes back is invited at the number kept, once: it then is the
+		// row's, and no later swap tells bob anything.
+		{"two guests swapped five times once a date was deleted", nil, []step{
+			{deleted, "cancel@29:bob,cat [29#3 29T10]"},
+			{danForCat, "cancel:cat request:dan [series#4 " + m + "] [series#2 " + m + " -29]"},
+			{deleted, "cancel:dan update:bob request:cat [series#4 " + m + "] [series#4 " + m + " -29] [series#4 " + m + " -29]"},
+			{danForCat, "cancel:cat request:dan [series#4 " + m + "] [series#4 " + m + " -29]"},
+			{deleted, "cancel:dan request:cat [series#4 " + m + "] [series#4 " + m + " -29]"},
+			{danForCat, "cancel:cat request:dan [series#4 " + m + "] [series#4 " + m + " -29]"},
+		}},
+		{"a guest replaced once a date was deleted, the date back, the series moved", nil, []step{
+			{deleted, "cancel@29:bob,cat [29#3 29T10]"},
+			{danForCat, "cancel:cat request:dan [series#4 " + m + "] [series#2 " + m + " -29]"},
+			{[][]string{with(t, seriesSent(danSent), noCat)}, "update@29:bob,dan:time [29#4 29T10]"},
+			{[][]string{with(t, seriesSent(danSent), merged(noCat, cut))}, "update:bob,dan:time [series#5 " + cutM + "]"},
+		}},
+		// Cat's cancellation is above the date she has as cancelled: nothing else says,
+		// when she is back, that the date is too.
+		{"a guest off once a date was deleted, the date back, then the guest", nil, []step{
+			{deleted, "cancel@29:bob,cat [29#3 29T10]"},
+			{[][]string{with(t, seriesSent(exdate(29)), noCat)}, "cancel:cat [series#4 " + m + "]"},
+			{[][]string{with(t, seriesSent(), noCat)}, "update@29:bob:time [29#4 29T10]"},
+			{plain, "update:bob request:cat [series#5 " + m + "] [series#5 " + m + "]"},
+		}},
+		{"a guest off once a date was deleted, then both back at once", nil, []step{
+			{deleted, "cancel@29:bob,cat [29#3 29T10]"},
+			{[][]string{with(t, seriesSent(exdate(29)), noCat)}, "cancel:cat [series#4 " + m + "]"},
+			{plain, "update:bob:time request:cat [series#4 " + m + "] [series#4 " + m + "]"},
 		}},
 		{"a guest added once a date was moved and undone, then the series moved", nil, []step{
 			{moved, "update@29:bob,cat:title+time+description [29#3 29T12]"},

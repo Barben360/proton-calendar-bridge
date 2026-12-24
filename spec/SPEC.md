@@ -1464,7 +1464,7 @@ writes (PUT, DELETE) since M4.
   |---|---|
   | about one date | above the last one told of it; the series' row does not follow |
   | about the series, to those who stay | above every date it puts back, excludes or moves, and above the number kept for the series; the row takes it. If it would only go to guests who missed an email, and rises, it goes to all |
-  | the CANCEL of a guest taken off | above the dates they know; the row does not follow, and the journal keeps the number |
+  | the CANCEL of a guest taken off | above the dates they know, those cancelled included; a number kept for another guest does not count; the row does not follow, and the journal keeps the number |
   | the invitation of a guest added | the row's; when the journal keeps a higher number for the series, that one: the row takes it, and those who stay get the series at it in the same save |
 
   The journal keeps the last number told of what no row says: a date cancelled or back on the rule, and a series one of whose

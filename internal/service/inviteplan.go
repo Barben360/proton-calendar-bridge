@@ -480,7 +480,9 @@ func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incomi
 	goneSeq := 0 // of the cancellation
 	if master != nil {
 		if len(gone) > 0 {
-			goneSeq = max(pl.toldOfDates(c, master.stored, dates, own, true), pl.keptAbove(own))
+			// The number kept for another guest taken off does not count: nobody on the
+			// meeting was told it, and it would rise with every guest replaced.
+			goneSeq = max(pl.toldOfDates(c, master.stored, dates, own, true), pl.d.LeastSequence)
 		}
 		switch {
 		case len(invited) > 0:

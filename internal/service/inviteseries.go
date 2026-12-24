@@ -511,7 +511,9 @@ func (pl *planner) dateFloor(o *seriesDate, own int) int {
 // and series as stored, whose guests may know a date of it by a higher one than
 // own, the series' stored one: they would drop the email for that date. It counts
 // each date the email says something of without an event of its own: one on the
-// rule now, or that was and is no more. cancel: it cancels them all. own when no
+// rule now, or that was and is no more. cancel: it cancels them all, those its
+// guests have cancelled already included: one invited again once such a date is
+// back would drop it otherwise, and only this number, kept, says so. own when no
 // date is above it.
 func (pl *planner) toldOfDates(c, series ical.Component, list []*seriesDate, own int, cancel bool) int {
 	out := own
