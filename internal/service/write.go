@@ -784,13 +784,13 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 			notTold = append(notTold, n.Email)
 		}
 	}
-	least := 0
+	least, dates := 0, map[int64]int(nil)
 	if invites {
-		least = l.newerThan(uid)
+		least, dates = l.newerThan(uid)
 	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold, d.LeastSequence = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold, least
+		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold, d.LeastSequence, d.LeastDates = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold, least, dates
 		if l.defaultsHook != nil {
 			l.defaultsHook(d)
 		}
@@ -898,6 +898,7 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	case len(p.Ops) == 0:
 		return PutResult{}, nil
 	}
+	l.keepDates(ctx, w, p.Dates)
 	if err := l.execute(ctx, w, in.UID, st.group, p, false); err != nil {
 		return PutResult{}, err
 	}
@@ -1265,15 +1266,21 @@ func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Preco
 	}
 	l.forgetNotTold(ctx, w, uid)
 	if p.Untold != nil {
-		w.log.Warn("a meeting was deleted without telling its guests: its parts are not proven to be the account's", "calendar", calID)
-		l.noteInvites(ctx, calID, l.inviteEntry(p.Untold.Title, store.ActivityGuestsNotTold, nil, untoldDetail))
+		cause, detail := "its parts are not proven to be the account's", untoldDetail
+		if p.Untold.TooMany {
+			cause, detail = "its dates, whose series is gone, would take too many emails", tooManyDetail
+		}
+		w.log.Warn("a meeting was deleted without telling its guests: "+cause, "calendar", calID)
+		l.noteInvites(ctx, calID, l.inviteEntry(p.Untold.Title, store.ActivityGuestsNotTold, nil, detail))
 	}
 	return false, nil
 }
 
-// untoldDetail is why the guests of a deleted meeting were not told
-// (WritePlan.Untold).
-const untoldDetail = "deleted without an email: pcb could not check who its guests are"
+// Why the guests of a deleted meeting were not told (WritePlan.Untold).
+const (
+	untoldDetail  = "deleted without an email: pcb could not check who its guests are"
+	tooManyDetail = "deleted without an email: its series is gone, and telling the guests of each date would take more than six emails"
+)
 
 // prepareDelete is DeleteObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the UID name serves, its refresh, the checks and the

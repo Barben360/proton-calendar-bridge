@@ -370,7 +370,8 @@ func TestInviteGuestsOfASeries(t *testing.T) {
 	if _, evs := a.icsOf(t, 0, cat); len(evs) != 1 {
 		t.Errorf("cat received %d events, want the series'", len(evs))
 	} else {
-		wantEvent(t, evs[0], map[string]string{"RECURRENCE-ID": "", "SEQUENCE": "0"})
+		// It cancels the date moved too, which cat has at SEQUENCE 1.
+		wantEvent(t, evs[0], map[string]string{"RECURRENCE-ID": "", "SEQUENCE": "1"})
 	}
 	if _, evs := a.icsOf(t, 1, dora); len(evs) != 3 {
 		t.Errorf("dora received %d events, want the series and its two dates", len(evs))
@@ -508,33 +509,102 @@ func TestInviteOccurrenceRunStops(t *testing.T) {
 }
 
 // The occurrence made to email its guests was edited in Proton before the email
-// turned out not to have left: the edit stays, and is said.
+// turned out not to have left: the edit stays, and is said. What is saved next
+// tells the series' guests of it (ruling R33).
 func TestInviteUndoKeepsAnEditedDate(t *testing.T) {
 	t.Parallel()
-	a := newSeriesRig(t, []int64{1}, bob)
-	a.hook(answersTo(map[int]sendFunc{0: unsent}), nil)
-	wantAnswer(t, a.save(t, moving(t, moving(t, a.body(t), 2, 7200), 3, 7200)), http.StatusGatewayTimeout, "invitation-outcome-unknown")
-	a.hook(nil, nil)
-	rows := a.rows(t)
-	if len(rows) != 4 {
-		t.Fatalf("precondition: Proton holds %d rows, want the two dates made", len(rows))
-	}
 	rid := base + 2*week
-	a.f.UpdateEvent(a.cal, rows[2].id, protontest.Event{UID: meetUID, Start: rid + 1800, End: rid + 5400, RecurrenceID: &rid,
-		Card: card(meetUID, "Mine now", rid+1800, "SEQUENCE:1", "RECURRENCE-ID:"+stamp(rid))})
-	a.clk.advance(mail.SendGrace + time.Second)
-	err := a.takeUp(t)
-	wantRefusalCode(t, err, service.RefuseInvitationNotSent)
-	if err != nil && !strings.Contains(err.Error(), "an occurrence was changed meanwhile: it was kept without") {
-		t.Errorf("refused with %v, want that the occurrence was kept", err)
+	// kept leaves the 2nd date with the web app's title, moved, without guests.
+	kept := func(t *testing.T) *inviteRig {
+		a := newSeriesRig(t, []int64{1}, bob, dora)
+		a.hook(answersTo(map[int]sendFunc{0: unsent}), nil)
+		wantAnswer(t, a.save(t, moving(t, moving(t, a.body(t), 2, 7200), 3, 7200)), http.StatusGatewayTimeout, "invitation-outcome-unknown")
+		a.hook(nil, nil)
+		if rows := a.rows(t); len(rows) != 4 {
+			t.Fatalf("precondition: Proton holds %d rows, want the two dates made", len(rows))
+		}
+		a.clk.advance(time.Second)
+		body := a.body(t)
+		old := vevent(t, body, 2)
+		a.webPut(t, meetUID, []byte(strings.Replace(body, old, strings.Replace(old, "SUMMARY:Planning", "SUMMARY:Mine now", 1), 1)))
+		a.clk.advance(mail.SendGrace + time.Second)
+		err := a.takeUp(t)
+		wantRefusalCode(t, err, service.RefuseInvitationNotSent)
+		if err != nil && !strings.Contains(err.Error(), "an occurrence was changed meanwhile: it was kept without") {
+			t.Errorf("refused with %v, want that the occurrence was kept", err)
+		}
+		a.wantSettled(t)
+		now := a.rows(t)
+		if _, third := now[3]; len(now) != 3 || third || now[2].value("SUMMARY") != "Mine now" || len(now[2].guests()) != 0 {
+			t.Fatalf("Proton holds %d rows, want the series, its date and the edited one alone, without guests", len(now))
+		}
+		if got := a.lastDetail(t); !strings.Contains(got, "an occurrence of the meeting was changed meanwhile, so it was kept without its guests") {
+			t.Errorf("the activity says %q, want that the occurrence was kept", got)
+		}
+		return a
 	}
-	a.wantSettled(t)
-	now := a.rows(t)
-	if _, third := now[3]; len(now) != 3 || third || now[2].value("SUMMARY") != "Mine now" {
-		t.Errorf("Proton holds %d rows, want the series, its date and the edited one alone", len(now))
-	}
-	if got := a.lastDetail(t); !strings.Contains(got, "an occurrence of the meeting was changed meanwhile, so it was kept without its guests") {
-		t.Errorf("the activity says %q, want that the occurrence was kept", got)
+	both := bob + "," + dora
+	for _, tc := range []struct {
+		name  string
+		body  func(t *testing.T, a *inviteRig, body string) string
+		sent  []string
+		dates []int64 // Proton's in the end, all with the guests
+		more  string  // a guest added
+		event map[string]string
+	}{
+		{"the same move again", func(t *testing.T, _ *inviteRig, body string) string { return moving(t, body, 2, 7200) },
+			[]string{"update:" + both}, []int64{1, 2}, "", map[string]string{"RECURRENCE-ID": stamp(rid), "DTSTART": stamp(rid + 7200), "SUMMARY": "Planning"}},
+		{"the series retitled", func(t *testing.T, _ *inviteRig, body string) string {
+			return strings.Replace(body, "SUMMARY:Planning", "SUMMARY:Planning v2", 1)
+		}, []string{"update:" + both}, []int64{1, 2}, "", map[string]string{"RECURRENCE-ID": stamp(rid), "DTSTART": stamp(rid + 7200), "SUMMARY": "Mine now"}},
+		{"a guest added", func(t *testing.T, _ *inviteRig, body string) string {
+			for _, n := range []int64{0, 1} {
+				old := vevent(t, body, n)
+				body = strings.Replace(body, old, strings.Replace(old, "END:VEVENT", sent(cat)+"\r\nEND:VEVENT", 1), 1)
+			}
+			return body
+		}, []string{"request:" + cat, "update:" + both}, []int64{1, 2}, cat, map[string]string{"RECURRENCE-ID": stamp(rid), "DTSTART": stamp(rid + 7200), "SUMMARY": "Mine now"}},
+		{"the date deleted", func(t *testing.T, _ *inviteRig, body string) string { return excluding(t, body, 2) },
+			[]string{"cancel:" + both}, []int64{1}, "", map[string]string{"RECURRENCE-ID": stamp(rid), "DTSTART": stamp(rid)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := kept(t)
+			calls := len(a.f.SyncCalls())
+			wantAnswer(t, a.save(t, tc.body(t, a, a.body(t))), http.StatusNoContent, "")
+			if got := a.emails(); !slices.Equal(got, tc.sent) {
+				t.Fatalf("sent %v, want %v", got, tc.sent)
+			}
+			guests := []string{bob, dora}
+			if tc.more != "" {
+				guests = append(guests, tc.more)
+			}
+			a.wantDates(t, tc.dates, guests...)
+			for n, s := range tc.sent { // each has the date as it is now
+				_, to, _ := strings.Cut(s, ":")
+				for _, email := range strings.Split(to, ",") {
+					_, evs := a.icsOf(t, n, email)
+					i := slices.IndexFunc(evs, func(ev string) bool { return line(ev, "RECURRENCE-ID") == stamp(rid) })
+					if i < 0 {
+						t.Fatalf("%s received %q, want the date in it", email, evs)
+					}
+					wantEvent(t, evs[i], tc.event)
+				}
+			}
+			// dora, who has a Proton address, is given the key of the date's row.
+			packets := 0
+			for _, c := range a.f.SyncCalls()[calls:] {
+				for _, op := range c.Body.Events {
+					if op.Event != nil {
+						packets += len(op.Event.AddedProtonAttendees)
+					}
+				}
+			}
+			if want := len(tc.dates) - 1; packets != want {
+				t.Errorf("%d keys given, want %d", packets, want)
+			}
+			a.wantSettled(t)
+		})
 	}
 }
 

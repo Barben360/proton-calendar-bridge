@@ -1443,14 +1443,37 @@ writes (PUT, DELETE) since M4.
   on yet, a PUT or a DELETE on its own URLs that its guests must be told of emails them, then writes. An occurrence changed or
   deleted alone is told alone, with its `RECURRENCE-ID`; anything about the series goes with the dates changed in it
   [verified offline: `TestPlanInviteSeries`, `TestInviteMoveOccurrence`, `TestInviteDeleteOccurrence`]. A save sends at most six
-  emails: past that, the guests who stay get the whole series once [`TestPlanInviteManyOccurrences`]. It adds these
-  answers, each with nothing sent and nothing written unless said otherwise:
+  emails: past that, the guests who stay get the whole series once [`TestPlanInviteManyOccurrences`].
+
+  What the guests get when a date is dropped or brought back, unless an email about the whole series says it already or the
+  date is over (then nothing) [verified offline: `TestPlanInviteSeries`, `TestInviteRestoreOccurrence`,
+  `TestInviteDeleteDatesWithoutTheirSeries`]:
+
+  | The save | The email |
+  |---|---|
+  | deletes an occurrence (`EXDATE`, by its time or its day) | a CANCEL with its `RECURRENCE-ID` |
+  | drops a changed date without an `EXDATE` | a REQUEST with its `RECURRENCE-ID`, as the series has it; none when that is how they know it |
+  | takes the `EXDATE` away again | a REQUEST with its `RECURRENCE-ID`; its content, if the series' does not say it, in a row made first |
+  | deletes changed dates whose series is gone | a CANCEL for each; past six, none, and the activity says so |
+
+  SEQUENCE never goes down for a guest, date by date, or their calendar would drop the email. The journal therefore keeps the
+  last one told of each date that has no row of its own any more, cancelled or back on the rule: its UID, its
+  `RECURRENCE-ID` and the number, no title and no address, until the date is over or a logout. What is next said of the
+  date is above it. So is an email about the whole series that covers the date again, or cancels it all: the series' SEQUENCE
+  may then rise although neither its time nor its rule changed. An occurrence brought back whose cancellation pcb does not
+  know (made in the web app) goes at the series' SEQUENCE + 2 [`TestPlanInviteSequenceNeverGoesDown`,
+  `TestInviteSequenceAcrossSaves`].
+
+  A changed date that Proton holds without guests, in a series that has some, counts as having the series' guests: pcb leaves
+  one when its email did not leave and somebody had edited it meanwhile [`TestInviteUndoKeepsAnEditedDate`].
+
+  Invites add these answers, each with nothing sent and nothing written unless said otherwise:
 
   | Answer | When |
   |---|---|
   | 403 `pcb:guest-unreachable` | Proton cannot send to a guest the save adds; the reason names them, for the client alone: the log does not |
   | 403 `pcb:too-many-guests` | the save adds a guest to a meeting that then has more than the account's mail setting allows, or one of its emails goes to more, or its emails go to more than 300 guests, a day's limit |
-  | 403 `pcb:attendee-change` | the guests of one occurrence would differ from the series', or an occurrence the guests do not have would be made (one brought back, or off the rule) |
+  | 403 `pcb:attendee-change` | the guests of one occurrence would differ from the series', an occurrence off the rule would be made, or changed dates to come whose series is gone would be changed, or one of them left out |
   | 403 `pcb:invites-move` | a new meeting whose UID another calendar of the account holds |
   | 403 `pcb:invites-address` | the calendar's address is not active: Proton sends nothing from it |
   | 502 `pcb:invitation-not-sent` | the first email did not leave: a meeting, or an occurrence's row, made for it is deleted again, unless somebody changed it meanwhile (it then stays, without its guests) |
@@ -1464,7 +1487,8 @@ writes (PUT, DELETE) since M4.
   too, is refused, since the late write would undo it. If `invites.sealed` cannot be read, a save is a 503 only with invites
   on and guests on the event, stored or in the body [verified offline: `TestInviteRefusals`, `TestInviteOutcomes`,
   `TestInviteRepeatedPutSendsOnce`, `TestInviteInFlightWhoeverSaves`, `TestInviteJournalUnreadable`,
-  `TestInviteUnreachableNeverLogged`].
+  `TestInviteUnreachableNeverLogged`]. A series stored without SEQUENCE is given `SEQUENCE:0` before a date is made for its
+  email, which Proton asks: after a 502 the same save under the old ETag is then a 412.
 - Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
   `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
   next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.

@@ -24,6 +24,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/cards"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
@@ -297,6 +298,11 @@ type Defaults struct {
 	// one that gains guests or is emailed: its guests may know a cancellation
 	// of the same UID, which it must be newer than. Read with Invites only.
 	LeastSequence int
+	// LeastDates is the same of the dates of a series, by RECURRENCE-ID, that
+	// their guests were told of and that have no row of their own any more
+	// (store.DateTold): the lowest SEQUENCE of what is next said of each, by
+	// itself or with the series. Read with Invites only.
+	LeastDates map[int64]int
 	// Statuses are the guests' answers when they were told, by answerKey
 	// (InviteWrite.Statuses): one that changed since is to the new time, and
 	// PlanTold keeps it. nil: none was given since.
@@ -356,7 +362,11 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // depends on those forms.
 //
 // Untold is set when a delete tells nobody of a meeting that seems to have
-// guests: pcb cannot prove who they are.
+// guests (UntoldMeeting).
+//
+// Dates are those the write leaves without a row that their guests were told of,
+// or are by Invite, at a SEQUENCE the series does not have (store.DateTold, its Run
+// not set): the journal keeps them.
 //
 // Guests is how many guests the meeting has once written, with
 // Defaults.Invites and whatever is told, the account aside; Added are the
@@ -376,11 +386,16 @@ type WritePlan struct {
 	Guests     int
 	Added      []string
 	Removed    int
+	Dates      []store.DateTold
 }
 
 // UntoldMeeting is a meeting deleted without telling its guests: its title,
-// "" when it cannot be read.
-type UntoldMeeting struct{ Title string }
+// "" when it cannot be read. TooMany: they are known, and it would take more than
+// maxSaveEmails; else who they are is not proven.
+type UntoldMeeting struct {
+	Title   string
+	TooMany bool
+}
 
 // PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
 // in the calendar the write is for. Color is the row's, re-sent unchanged

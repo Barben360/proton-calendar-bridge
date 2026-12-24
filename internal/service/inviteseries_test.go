@@ -49,13 +49,12 @@ func dateSent(d int, lines ...string) []string {
 	return append(append(exceptionBody(d, "SEQUENCE:2"), organizerLine, bobServed, catServed), lines...)
 }
 
-// asSeries is the date of day d as the series has it, alarms aside.
-func asSeries(t *testing.T, d int) []string {
-	day := fmt.Sprintf("202611%02d", d)
-	return with(t, dateSent(d), map[string]string{
-		"DTSTART;TZID=Europe/Paris:" + day + "T120000": "DTSTART;TZID=Europe/Paris:" + day + "T100000",
-		"DTEND;TZID=Europe/Paris:" + day + "T130000":   "DTEND;TZID=Europe/Paris:" + day + "T110000",
-		"SUMMARY:Standup moved":                        "SUMMARY:Standup",
+// asSeries is the date of the 29th as the series has it, alarms aside.
+func asSeries(t *testing.T) []string {
+	return with(t, dateSent(29), map[string]string{
+		"DTSTART;TZID=Europe/Paris:20261129T120000": "DTSTART;TZID=Europe/Paris:20261129T100000",
+		"DTEND;TZID=Europe/Paris:20261129T130000":   "DTEND;TZID=Europe/Paris:20261129T110000",
+		"SUMMARY:Standup moved":                     "SUMMARY:Standup",
 	}, "DESCRIPTION:Daily sync")
 }
 
@@ -283,6 +282,13 @@ func seriesCases(t *testing.T) []seriesCase {
 	retitled := map[string]string{"SUMMARY:Standup": summaryEdit}
 	noCat := map[string]string{catServed: ""}
 	until := map[string]string{"RRULE:FREQ=WEEKLY;COUNT=10": "RRULE:FREQ=WEEKLY;UNTIL=20261206T090000Z"}
+	var allTen []string
+	allDays := ""
+	for i := range 10 {
+		day := time.Date(2026, 11, 15+7*i, 10, 0, 0, 0, paris)
+		allTen = append(allTen, "EXDATE;TZID=Europe/Paris:"+day.Format("20060102T150405"))
+		allDays += " -" + day.Format("02")
+	}
 	const m, x = "series#2 15T10 COUNT=10", "22#2 22T12"
 	const asked, askedX, reset = " bob=3 cat=1", " bob=2 cat=1", " bob=0 cat=0"
 	return []seriesCase{
@@ -331,11 +337,11 @@ func seriesCases(t *testing.T) []seriesCase {
 			told: "nobody", ops: "[update:row-m]", holds: []string{m + asked, x + askedX}},
 		{name: "the series' TRANSP", rows: withX, body: [][]string{with(t, seriesSent(), map[string]string{"TRANSP:OPAQUE": "TRANSP:TRANSPARENT"}), dateSent(22)},
 			told: "nobody", ops: "[update:row-m]", holds: []string{m + asked, x + askedX}},
-		{name: "an occurrence's alarms", rows: alone, body: [][]string{seriesSent(), with(t, asSeries(t, 29), alarm)},
+		{name: "an occurrence's alarms", rows: alone, body: [][]string{seriesSent(), with(t, asSeries(t), alarm)},
 			told: "nobody", ops: "[create]", holds: []string{m + asked, "29#2 29T10" + asked}},
 
 		// One occurrence, the rest.
-		{name: "an occurrence's title", rows: alone, body: [][]string{seriesSent(), with(t, asSeries(t, 29), retitled)},
+		{name: "an occurrence's title", rows: alone, body: [][]string{seriesSent(), with(t, asSeries(t), retitled)},
 			told: "update@29:bob,cat:title", emails: [][]string{{"29#2 29T10"}}, before: 1,
 			ops: "[update:new-1]", holds: []string{m + asked, "29#2 29T10" + asked}},
 		{name: "a moved occurrence put back by the app", rows: withX, body: [][]string{seriesSent()},
@@ -368,6 +374,35 @@ func seriesCases(t *testing.T) []seriesCase {
 			told: "nobody", ops: "[update:row-m delete:row-x]", holds: []string{m + " -22" + asked}},
 		{name: "a past occurrence brought back", now: time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC), rows: []seed{seriesSeed(exdate(15))}, body: [][]string{seriesSent()},
 			told: "nobody", ops: "[update:row-m]", holds: []string{m + asked}},
+
+		// Brought back (ruling R32).
+		{name: "an occurrence brought back", rows: []seed{seriesSeed(exdate(29))}, body: [][]string{seriesSent()},
+			told: "update@29:bob,cat:time", emails: [][]string{{"29#4 29T10"}},
+			ops: "[update:row-m]", holds: []string{m + asked}},
+		{name: "an occurrence brought back, moved", rows: []seed{seriesSeed(exdate(29))}, body: [][]string{seriesSent(), dateSent(29)},
+			told: "update@29:bob,cat:title+time+description", emails: [][]string{{"29#4 29T12"}}, before: 1,
+			ops: "[update:row-m update:new-1]", holds: []string{m + asked, "29#4 29T12" + reset}},
+		{name: "dan added and an occurrence brought back", rows: []seed{seriesSeed(exdate(29))}, body: [][]string{seriesSent(danSent)},
+			told: "request:dan update@29:bob,cat:time", emails: [][]string{{"series#4 15T10 COUNT=10"}, {"29#4 29T10"}},
+			ops: "[update:row-m]", holds: []string{"series#4 15T10 COUNT=10" + asked + " dan=0"}},
+
+		// An EXDATE by its day.
+		{name: "an occurrence deleted by its day", rows: withX, body: [][]string{seriesSent("EXDATE;VALUE=DATE:20261129"), dateSent(22)},
+			told: "cancel@29:bob,cat", emails: [][]string{{"29#3 29T10"}},
+			ops: "[update:row-m]", holds: []string{m + " -29" + asked, x + askedX}},
+		{name: "an occurrence deleted by its day brought back", rows: []seed{seriesSeed("EXDATE;VALUE=DATE:20261129")}, body: [][]string{seriesSent()},
+			told: "update@29:bob,cat:time", emails: [][]string{{"29#4 29T10"}},
+			ops: "[update:row-m]", holds: []string{m + asked}},
+		{name: "the day of an EXDATE written as its time", rows: []seed{seriesSeed("EXDATE;VALUE=DATE:20261129")}, body: [][]string{seriesSent(exdate(29))},
+			told: "nobody", ops: "[update:row-m]", holds: []string{m + " -29" + asked}},
+
+		// Nothing left of it.
+		{name: "a series with no occurrence left retitled", rows: []seed{seriesSeed(allTen...)}, body: [][]string{with(t, seriesSent(allTen...), retitled)},
+			told: "nobody", ops: "[update:row-m]", holds: []string{m + allDays + asked}},
+		{name: "a series with no occurrence left deleted", rows: []seed{seriesSeed(allTen...)}, told: "nobody", ops: "[delete:row-m]"},
+		{name: "the last occurrence deleted", rows: []seed{seriesSeed(allTen[1:]...)}, body: [][]string{seriesSent(allTen...)},
+			told: "cancel@15:bob,cat", emails: [][]string{{"15#3 15T10"}},
+			ops: "[update:row-m]", holds: []string{m + allDays + asked}},
 
 		// A new series.
 		{name: "a new series with a moved occurrence", body: [][]string{append(seriesBody("SEQUENCE:0"), organizerLine, danSent), append(exceptionBody(22, "SEQUENCE:0"), organizerLine, danSent)},
@@ -436,9 +471,8 @@ func TestPlanInviteSeries(t *testing.T) {
 	}
 }
 
-// What is still refused: guests who differ on one occurrence, an occurrence
-// brought back (its cancellation's SEQUENCE is not known), and occurrences whose
-// series is gone.
+// What is still refused: guests who differ on one occurrence, a date the rule
+// never had, and a change of dates to come whose series is gone.
 func TestPlanInviteSeriesRefused(t *testing.T) {
 	noCat := map[string]string{catServed: ""}
 	hour := map[string]string{"SUMMARY:Standup moved": "SUMMARY:Standup, later"}
@@ -455,9 +489,8 @@ func TestPlanInviteSeriesRefused(t *testing.T) {
 		"dan added, cat off a date":             {[]seed{seriesSeed(), xSeed("SEQUENCE:2")}, [][]string{seriesSent(danSent), with(t, dateSent(22, danSent), noCat)}},
 		"a date without guests in a new series": {nil, [][]string{seriesSent(), exceptionBody(22, "SEQUENCE:2")}},
 		"a date of other guests changed":        {[]seed{seriesSeed(), odd}, [][]string{seriesSent(), with(t, dateSent(22, danSent), hour)}},
-		"an occurrence brought back":            {[]seed{seriesSeed(exdate(29))}, [][]string{seriesSent()}},
-		"an occurrence brought back, moved":     {[]seed{seriesSeed(exdate(29))}, [][]string{seriesSent(), dateSent(29)}},
 		"a date the series does not have":       {[]seed{seriesSeed()}, [][]string{seriesSent(), dateSent(25)}},
+		"one that an EXDATE named":              {[]seed{seriesSeed(exdate(25))}, [][]string{seriesSent(), dateSent(25)}},
 		"a date whose series is gone":           {[]seed{xSeed("SEQUENCE:2")}, [][]string{with(t, dateSent(22), hour)}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -471,10 +504,96 @@ func TestPlanInviteSeriesRefused(t *testing.T) {
 			refusedWith(t, err, RefuseAttendeeChange)
 		})
 	}
-	t.Run("the delete of dates whose series is gone", func(t *testing.T) {
-		_, err := PlanDeleteTelling(group(t, xSeed("SEQUENCE:2")), inviteDefaults(t))
+}
+
+// bareX is X's row kept without its guests: pcb made it, its email did not
+// leave, and somebody had edited it meanwhile.
+func bareX() seed {
+	return seed{id: "row-x", rid: rid(22), parts: exceptionParts(22, "SEQUENCE:3"), attendees: "[]"}
+}
+
+// Ruling R33: its guests are the series', who know the occurrence as the series
+// has it.
+func TestPlanInviteDateWithoutGuests(t *testing.T) {
+	const m, x = "series#2 15T10 COUNT=10", "22#3 22T12"
+	const asked, reset = " bob=3 cat=1", " bob=0 cat=0"
+	served := func(lines ...string) []string { return append(exceptionBody(22, "SEQUENCE:3"), lines...) }
+	alarm := map[string]string{"TRIGGER:-PT15M": "TRIGGER:-PT5M"}
+	retitled := map[string]string{"SUMMARY:Standup": summaryEdit}
+	for _, c := range []struct {
+		name   string
+		body   [][]string // nil: the delete
+		told   string
+		emails [][]string
+		ops    string
+		holds  []string
+	}{
+		{"the same move again", [][]string{seriesSent(), dateSent(22)}, "update@22:bob,cat:title+time+description", [][]string{{"22#4 22T12"}},
+			"[update:row-x]", []string{m + asked, "22#4 22T12" + reset}},
+		{"its title, as served", [][]string{seriesSent(), with(t, served(), map[string]string{"SUMMARY:Standup moved": "SUMMARY:Later"})}, "update@22:bob,cat:title+time+description", [][]string{{x}},
+			"[update:row-x]", []string{m + asked, x + reset}},
+		{"the series retitled, it as served", [][]string{with(t, seriesSent(), retitled), served()}, "update:bob,cat:title", [][]string{{m, x}},
+			"[update:row-m update:row-x]", []string{m + asked, x + reset}},
+		{"dan added, it as served", [][]string{seriesSent(danSent), served()}, "request:dan update@22:bob,cat:title+time+description", [][]string{{m, x}, {x}},
+			"[update:row-m update:row-x]", []string{m + asked + " dan=0", x + reset + " dan=0"}},
+		{"dan added to both", [][]string{seriesSent(danSent), dateSent(22, danSent)}, "request:dan update@22:bob,cat:title+time+description", [][]string{{m, "22#4 22T12"}, {"22#4 22T12"}},
+			"[update:row-m update:row-x]", []string{m + asked + " dan=0", "22#4 22T12" + reset + " dan=0"}},
+		{"cat removed, it as served", [][]string{with(t, seriesSent(), map[string]string{catServed: ""}), served()}, "cancel:cat", [][]string{{"series#3 15T10 COUNT=10"}},
+			"[update:row-m]", []string{"series#3 15T10 COUNT=10 bob=3", x}},
+		{"deleted", [][]string{seriesSent(exdate(22))}, "cancel@22:bob,cat", [][]string{{"22#4 22T10"}},
+			"[update:row-m delete:row-x]", []string{m + " -22" + asked}},
+		{"put back on the rule", [][]string{seriesSent()}, "nobody", nil, "[delete:row-x]", []string{m + asked}},
+		{"its alarms, as served", [][]string{seriesSent(), with(t, served(), alarm)}, "nobody", nil, "[update:row-x]", []string{m + asked, x}},
+		{"the series' alarms", [][]string{with(t, seriesSent(), alarm), served()}, "nobody", nil, "[update:row-m]", []string{m + asked, x}},
+		{"sent back as served", [][]string{seriesSent(), served()}, "nobody", nil, "[]", []string{m + asked, x}},
+		{"the series deleted", nil, "cancel:bob,cat", [][]string{{"series#4 15T10 COUNT=10"}}, "[delete:row-m delete:row-x]", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := inviteDefaults(t)
+			s := &stand{t: t, rows: []cache.StoredRow{seriesSeed().row(t), bareX().row(t)}}
+			var p WritePlan
+			var err error
+			if c.body == nil {
+				p, err = PlanDeleteTelling(s.group(), d)
+			} else {
+				p, err = Plan(s.group(), parse(t, cal(c.body...)), d)
+			}
+			if err != nil || toldOf(p.Invite) != c.told {
+				t.Fatalf("told %q, %v; want %q", toldOf(p.Invite), err, c.told)
+			}
+			if p.Invite != nil {
+				for i, g := range p.Invite.Groups {
+					if got := vevents(t, email(t, g, d)); i >= len(c.emails) || !slices.Equal(got, c.emails[i]) {
+						t.Errorf("email %d holds %q, want %q", i, got, c.emails)
+					}
+				}
+			}
+			if ops := s.write(p, d); describe(WritePlan{Ops: ops}) != c.ops {
+				t.Errorf("ops %s, want %s", describe(WritePlan{Ops: ops}), c.ops)
+			}
+			if got := s.holds(); !slices.Equal(got, c.holds) {
+				t.Errorf("Proton holds\n%q\nwant\n%q", got, c.holds)
+			}
+		})
+	}
+	t.Run("dan alone on it", func(t *testing.T) {
+		_, err := Plan(group(t, seriesSeed(), bareX()), parse(t, cal(seriesSent(), served(organizerLine, danSent))), inviteDefaults(t))
 		refusedWith(t, err, RefuseAttendeeChange)
 	})
+}
+
+// The email about a whole series gives its EXDATEs in the type of its start,
+// which RFC 5545 §3.8.5.1 asks and guests' calendars go by.
+func TestPlanInviteSeriesExcludesByTime(t *testing.T) {
+	d := inviteDefaults(t)
+	body := with(t, seriesSent("EXDATE;VALUE=DATE:20261129"), map[string]string{"SUMMARY:Standup": summaryEdit})
+	p, err := Plan(group(t, seriesSeed()), parse(t, cal(body)), d)
+	if err != nil || toldOf(p.Invite) != "update:bob,cat:title" {
+		t.Fatalf("told %q, %v", toldOf(p.Invite), err)
+	}
+	if got := linesOf(email(t, p.Invite.Groups[0], d), "EXDATE"); !slices.Equal(got, []string{exdate(29)}) {
+		t.Errorf("the guests are told %q, want %q", got, exdate(29))
+	}
 }
 
 // A date whose guests are not the series', as Proton holds it, stops nothing
@@ -508,6 +627,70 @@ func TestPlanInviteDateOfOtherGuests(t *testing.T) {
 	}
 }
 
+// The delete of dates whose series is gone: each to come is cancelled for its
+// guests, and none keeps the others from going.
+func TestPlanInviteDeleteDatesWithoutTheirSeries(t *testing.T) {
+	at := func(n int) seed { // the nth week's, moved to 12:00, at SEQUENCE n
+		day := time.Date(2026, 11, 15+7*n, 10, 0, 0, 0, paris)
+		p := exceptionParts(22, "SEQUENCE:"+strconv.Itoa(n))
+		for k := range p {
+			p[k] = strings.ReplaceAll(p[k], "20261122", day.Format("20060102"))
+		}
+		at := day.Unix()
+		return seed{id: "row-" + strconv.Itoa(n), rid: &at, parts: organisedParts(p, bobStored, catStored), attendees: guestStatuses, isOrganizer: new(1)}
+	}
+	seven := []seed{at(1), at(2), at(3), at(4), at(5), at(6), at(7)}
+	alone := at(2)
+	alone.parts, alone.attendees = exceptionParts(29, "SEQUENCE:2"), "[]"
+	for _, c := range []struct {
+		name   string
+		now    time.Time
+		rows   []seed
+		told   string
+		emails [][]string
+		untold bool
+	}{
+		{"two to come", testNow, []seed{at(1), at(2)}, "cancel@22:bob,cat cancel@29:bob,cat", [][]string{{"22#2 22T12"}, {"29#3 29T12"}}, false},
+		{"one over", time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC), []seed{at(1), at(2)}, "cancel@29:bob,cat", [][]string{{"29#3 29T12"}}, false},
+		{"all over", time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC), []seed{at(1), at(2)}, "nobody", nil, false},
+		{"one without guests", testNow, []seed{at(1), alone}, "cancel@22:bob,cat", [][]string{{"22#2 22T12"}}, false},
+		{"six", testNow, seven[:6], "cancel@22:bob,cat cancel@29:bob,cat cancel@06:bob,cat cancel@13:bob,cat cancel@20:bob,cat cancel@27:bob,cat", nil, false},
+		{"seven", testNow, seven, "nobody", nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := inviteDefaults(t)
+			d.Now = c.now
+			s := &stand{t: t}
+			for _, r := range c.rows {
+				s.rows = append(s.rows, r.row(t))
+			}
+			p, err := PlanDeleteTelling(s.group(), d)
+			if err != nil || toldOf(p.Invite) != c.told || (p.Untold != nil) != c.untold {
+				t.Fatalf("told %q, %v, untold %+v; want %q", toldOf(p.Invite), err, p.Untold, c.told)
+			}
+			for i := range c.emails {
+				if got := vevents(t, email(t, p.Invite.Groups[i], d)); !slices.Equal(got, c.emails[i]) {
+					t.Errorf("email %d holds %q, want %q", i, got, c.emails[i])
+				}
+			}
+			if ops := s.write(p, d); len(ops) != len(c.rows) || len(s.rows) != 0 {
+				t.Errorf("ops %s, want every date deleted", describe(WritePlan{Ops: ops}))
+			}
+		})
+	}
+	t.Run("a cancellation known, and a date's", func(t *testing.T) {
+		d := inviteDefaults(t)
+		d.LeastSequence, d.LeastDates = 5, map[int64]int{*rid(29): 9}
+		p, err := PlanDeleteTelling(group(t, at(1), at(2)), d)
+		if err != nil || toldOf(p.Invite) != "cancel@22:bob,cat cancel@29:bob,cat" {
+			t.Fatalf("told %q, %v", toldOf(p.Invite), err)
+		}
+		if a, b := vevents(t, email(t, p.Invite.Groups[0], d)), vevents(t, email(t, p.Invite.Groups[1], d)); a[0] != "22#5 22T12" || b[0] != "29#9 29T12" {
+			t.Errorf("told %q and %q, want them at 5 and 9", a, b)
+		}
+	})
+}
+
 // Dates whose series is gone: what tells nobody is saved, the rest is not.
 func TestPlanInviteDatesWithoutTheirSeries(t *testing.T) {
 	g := group(t, xSeed("SEQUENCE:2"))
@@ -517,6 +700,30 @@ func TestPlanInviteDatesWithoutTheirSeries(t *testing.T) {
 	}
 	if p, err := Plan(g, parse(t, cal(dateSent(22))), inviteDefaults(t)); err != nil || len(p.Ops) != 0 {
 		t.Errorf("sent back: ops %s, %v; want none", describe(p), err)
+	}
+	later := xSeed("SEQUENCE:2")
+	later.id, later.rid, later.parts = "row-y", rid(29), organisedParts(exceptionParts(29, "SEQUENCE:2"), bobStored, catStored)
+	two := group(t, xSeed("SEQUENCE:2"), later)
+	between := inviteDefaults(t)
+	between.Now = time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	title := map[string]string{"SUMMARY:Standup moved": "SUMMARY:Done"}
+	for name, c := range map[string]struct {
+		d    Defaults
+		body [][]string
+		want string // "": refused
+	}{
+		"the one over deleted":      {between, [][]string{dateSent(29)}, "[delete:row-x]"},
+		"the one over changed":      {between, [][]string{with(t, dateSent(22), title), dateSent(29)}, "[update:row-x]"},
+		"the one to come deleted":   {between, [][]string{dateSent(22)}, ""},
+		"the one to come changed":   {between, [][]string{dateSent(22), with(t, dateSent(29), title)}, ""},
+		"one deleted, both to come": {inviteDefaults(t), [][]string{dateSent(29)}, ""},
+	} {
+		p, err := Plan(two, parse(t, cal(c.body...)), c.d)
+		if c.want == "" {
+			refusedWith(t, err, RefuseAttendeeChange)
+		} else if err != nil || p.Invite != nil || describe(p) != c.want {
+			t.Errorf("%s: told %q, ops %s, %v; want %s", name, toldOf(p.Invite), describe(p), err, c.want)
+		}
 	}
 }
 

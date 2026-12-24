@@ -16,6 +16,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/cards"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
 // maxSaveEmails is the most emails one save sends (P6). A save that changes
@@ -44,18 +45,29 @@ type seriesDate struct {
 	asks     bool // its guests answer again: it moved, or is new with a series that did
 	over     bool // before and after: nobody is told of it
 	ends     time.Time
-	excluded bool // by an EXDATE the save adds
-	differs  bool // its guests are not the series', in Proton already
+	until    time.Time // when nothing can be said of it any more: ends, or the end of its place in the rule
+	excluded bool      // by an EXDATE the save adds
+	restored bool      // on the rule, excluded as stored and no more: an occurrence brought back
+	differs  bool      // its guests are not the series', in Proton already
+
+	// bare: its row has no guest, in a series that has some, whose guests it then
+	// counts as having (ruling R33). pcb leaves such a row when somebody edited the
+	// one it made for an email that did not leave. Nobody makes one on purpose:
+	// Proton's web app changes guests on the whole series only. unsaid: the save
+	// sends it without guests, as it was served; strayed is then what differs from
+	// what those guests know, the series', and astray that its time does.
+	bare, unsaid, astray bool
+	strayed              []string
 }
 
 // told reports whether o's guests have something to be told.
 func (o *seriesDate) told() bool {
-	return !o.over && o.was != nil && (o.is == nil || len(o.changed) > 0)
+	return !o.over && (o.was != nil && (o.is == nil || len(o.changed) > 0) || o.restored)
 }
 
-// appears reports whether the save makes an occurrence where the guests know
-// none: one brought back, or a date off the rule.
-func (o *seriesDate) appears() bool { return !o.over && o.was == nil && o.is != nil }
+// appears reports whether the save makes an occurrence where the series never
+// had one: a date off the rule.
+func (o *seriesDate) appears() bool { return !o.over && o.was == nil && o.is != nil && !o.restored }
 
 // occurrences are those the save of c, the series as prepared, with the changed
 // dates of in, touches or keeps apart, by date: master and exceptions are the
@@ -79,13 +91,16 @@ func (pl *planner) occurrences(master *row, exceptions map[int64]*row, in ical.I
 		we.Comp = comp
 		at(rid).we = &we
 	}
+	c = ical.TimedExdates(c)
+	var series ical.Component // as stored
 	if master != nil {
+		series = ical.TimedExdates(master.stored)
 		for _, rid := range ical.Exdates(c) {
-			if _, kept := in.Exceptions[rid]; !kept && !ical.Excludes(master.stored, rid) {
+			if _, kept := in.Exceptions[rid]; !kept && !ical.Excludes(series, rid) {
 				at(rid).excluded = true
 			}
 		}
-		for _, rid := range ical.Exdates(master.stored) {
+		for _, rid := range ical.Exdates(series) {
 			if !ical.Excludes(c, rid) {
 				at(rid)
 			}
@@ -94,19 +109,39 @@ func (pl *planner) occurrences(master *row, exceptions map[int64]*row, in ical.I
 	out := make([]*seriesDate, 0, len(dates))
 	for _, rid := range sortedKeys(dates) {
 		o := dates[rid]
-		if o.row != nil {
-			o.was = &o.row.stored
-		} else if master != nil {
-			if ev, ok := ical.OccurrenceAt(master.stored, rid); ok {
-				o.was = &ev
-			}
-		}
 		if o.we != nil {
 			o.is = &o.we.Comp
 		} else if ev, ok := ical.OccurrenceAt(c, rid); ok {
 			o.is = &ev
 		}
-		if o.was != nil && o.is != nil {
+		var rule *ical.Component // as the series has it, deleted or not
+		if master != nil {
+			if ev, ok := ical.OccurrenceAt(ical.WithoutExdates(series), rid); ok {
+				rule = &ev
+			}
+		}
+		excluded := rule != nil && ical.Excludes(series, rid)
+		if o.row != nil {
+			o.was = &o.row.stored
+			o.bare = master != nil && !pl.hasGuest(o.row.stored) && pl.hasGuest(master.stored)
+			o.unsaid = o.bare && o.we != nil && !pl.hasGuest(o.we.Comp)
+			if o.bare && !o.unsaid && rule != nil && !excluded { // what its guests know of it
+				o.was = rule
+			}
+			if o.unsaid && rule != nil {
+				o.strayed, o.astray = changesOf(*rule, *o.is)
+			}
+		} else if !excluded {
+			o.was = rule
+		}
+		o.restored = o.row == nil && excluded && o.is != nil
+		switch {
+		case o.restored:
+			// What the email says changed: that it takes place, whatever else did.
+			if o.changed, o.moved = changesOf(*rule, *o.is); !slices.Contains(o.changed, "DTSTART") {
+				o.changed = append(o.changed, "DTSTART")
+			}
+		case o.was != nil && o.is != nil:
 			o.changed, o.moved = changesOf(*o.was, *o.is)
 		}
 		o.over = true
@@ -114,10 +149,16 @@ func (pl *planner) occurrences(master *row, exceptions map[int64]*row, in ical.I
 			if ev == nil {
 				continue
 			}
-			ends, over := pl.over(lastEnd(ical.Component{}, []ical.Component{*ev}, time.UTC), *ev)
+			ends, over := pl.dateOver(*ev)
 			o.over = o.over && over
 			if ends.After(o.ends) {
 				o.ends = ends
+			}
+		}
+		// Its SEQUENCE may be needed as long as the series has it at its own time.
+		if o.until = o.ends; rule != nil {
+			if ends, _ := pl.dateOver(*rule); ends.After(o.until) {
+				o.until = ends
 			}
 		}
 		out = append(out, o)
@@ -126,14 +167,18 @@ func (pl *planner) occurrences(master *row, exceptions map[int64]*row, in ical.I
 }
 
 // seriesOver is over for the series master and its changed dates, each read by
-// its own days or hours.
+// its own days or hours. One whose every occurrence was deleted is over since
+// always; lastEnd says of it what it says of a series without end.
 func (pl *planner) seriesOver(master ical.Component, dates []ical.Component) (time.Time, bool) {
 	ends, _ := pl.over(lastEnd(master, dates, time.UTC), master)
 	if ends.IsZero() {
+		if occ, _, err := ical.Expand(master, dates, beginning, farFuture, time.UTC, 1); err == nil && len(occ) == 0 {
+			return time.Unix(0, 0), true
+		}
 		return ends, false
 	}
 	for _, c := range dates {
-		if last, _ := pl.over(lastEnd(ical.Component{}, []ical.Component{c}, time.UTC), c); last.After(ends) {
+		if last, _ := pl.dateOver(c); last.After(ends) {
 			ends = last
 		}
 	}
@@ -160,17 +205,37 @@ func keptDates(list []*seriesDate) []ical.Component {
 	return out
 }
 
+// tellsBare makes the dates of list sent without their guests (seriesDate.unsaid)
+// say all that those guests do not know of them, when the save gives them the
+// date: something of it changes, or an email about the whole series, to the guests
+// invited or to one of known who missed the last, holds it. The others would have
+// it in Proton at a time nobody told them. gone reports that the save tells guests
+// they are out.
+func (pl *planner) tellsBare(list []*seriesDate, known, invited []guest, gone bool) {
+	tells := gone || len(invited) > 0 || slices.ContainsFunc(list, (*seriesDate).told)
+	series := len(invited) > 0 || tells && slices.ContainsFunc(known, pl.missed) // an email of the series goes
+	for _, o := range list {
+		if o.unsaid && (series || len(o.changed) > 0) {
+			o.changed = o.strayed
+		}
+	}
+}
+
 // dateGuests sets the guests of o, an occurrence of a series whose guests go
 // from stored to guests. The change of the series' is every date's: an app may
 // send a date with the guests it had, or with the new ones. Anything else is
 // refused, as Proton changes guests on the whole series only; but a date whose
-// guests differ in Proton already, sent back so, stays as it is.
+// guests differ in Proton already, sent back so, stays as it is, and one that has
+// none there counts as having the series' (seriesDate.bare).
 func (pl *planner) dateGuests(o *seriesDate, master *row, stored, guests, removed []guest) error {
 	was := stored // who knows o
-	if o.row != nil {
+	if o.row != nil && !o.bare {
 		was = pl.guestsOf(o.row.stored)
 	}
 	switch {
+	case o.unsaid:
+		o.guests = guests
+		return nil
 	case o.we != nil:
 	case o.is != nil: // it follows the series again
 		o.guests = guests
@@ -295,34 +360,96 @@ func eventsAt(rows []*row, in *ical.Incoming) []ical.Component {
 	return out
 }
 
-// datesAlone plans changed dates whose series is gone: a save that no guest
-// would notice, or without a guest. An email about them has no meeting to name.
+// datesAlone plans a save of changed dates whose series is gone: what no guest
+// would notice, and whatever is done to a date that is over. The rest is refused:
+// a REQUEST about them would have no meeting to belong to. They can be deleted all
+// together (deleteDates).
 func (pl *planner) datesAlone(rows []*row, exceptions map[int64]*row, in ical.Incoming) (WritePlan, error) {
 	in = pl.withoutSelf(nil, exceptions, in)
-	same := in.Master == nil && len(in.Exceptions) == len(exceptions)
-	for rid, we := range in.Exceptions {
-		r := exceptions[rid]
-		if r == nil || !same {
-			return WritePlan{}, refused(RefuseAttendeeChange, reasonOneOccurrence)
+	other := refused(RefuseAttendeeChange, reasonOneOccurrence)
+	if in.Master != nil {
+		return WritePlan{}, other
+	}
+	for rid := range in.Exceptions {
+		if exceptions[rid] == nil {
+			return WritePlan{}, other
+		}
+	}
+	for rid, r := range exceptions {
+		_, over := pl.dateOver(r.stored)
+		we, kept := in.Exceptions[rid]
+		if !kept {
+			if !over {
+				return WritePlan{}, other
+			}
+			continue
 		}
 		c, err := pl.prepared(we)
 		if err != nil {
 			return WritePlan{}, err
 		}
-		if changed, _ := visibleChanges(r, c); len(changed) > 0 {
-			same = false
+		if _, still := pl.dateOver(c); over && still {
+			continue
 		}
-	}
-	if !same {
-		return WritePlan{}, refused(RefuseAttendeeChange, reasonOneOccurrence)
+		if changed, _ := visibleChanges(r, c); len(changed) > 0 {
+			return WritePlan{}, other
+		}
 	}
 	return pl.mirror(rows, in)
 }
 
+// deleteDates is p, the delete of changed dates whose series is gone, telling the
+// guests of each that is to come of its cancellation. Past maxSaveEmails nobody is
+// told: no one email could say it all.
+func (pl *planner) deleteDates(p WritePlan, rows []*row, exceptions map[int64]*row) (WritePlan, error) {
+	out := &InviteWrite{Delete: true}
+	for _, rid := range sortedKeys(exceptions) {
+		r := exceptions[rid]
+		ends, over := pl.dateOver(r.stored)
+		guests := pl.storedGuests(r)
+		to := pl.emailed(guests)
+		if over || len(to) == 0 {
+			continue
+		}
+		organizer, err := pl.organizer()
+		if err != nil {
+			return WritePlan{}, err
+		}
+		seq, _ := sequence(r.stored)
+		seq = max(seq+1, pl.d.LeastSequence, pl.d.LeastDates[rid])
+		out.Groups = append(out.Groups, InviteGroup{Kind: mail.KindCancel, To: addresses(to), RecurrenceID: new(rid), Ends: ends,
+			Events: []ical.Component{meetingOf(r.stored, organizer, guests, seq)}})
+		if ends.After(out.Ends) {
+			out.Ends = ends
+		}
+	}
+	switch n := len(out.Groups); {
+	case n == 0:
+		return p, nil
+	case n > maxSaveEmails:
+		p.Untold = &UntoldMeeting{Title: titleOf(out.Groups[0].Events[0]), TooMany: true}
+		return p, nil
+	}
+	told := WritePlan{Invite: out}
+	if evs := eventsAt(rows, nil); pl.maybeSelf(evs) {
+		told.Unresolved = pl.unresolved(evs)
+	}
+	return told, nil
+}
+
+// dateOver is over for c, one occurrence.
+func (pl *planner) dateOver(c ical.Component) (time.Time, bool) {
+	return pl.over(lastEnd(ical.Component{}, []ical.Component{c}, time.UTC), c)
+}
+
 // dateSequence sets o's SEQUENCE: that of its row, or of the series as stored
 // (own), one more when it moves or is deleted, and never under least, the
-// series' new one (Proton refuses a lower one).
-func (o *seriesDate) dateSequence(own, least int, fresh bool) {
+// series' new one (Proton refuses a lower one). What is told of it, or a row made
+// for it, is no older than what its guests were last told (planner.dateFloor).
+func (pl *planner) dateSequence(o *seriesDate, own, least int, fresh bool) {
+	if o.row == nil || o.told() {
+		least = max(least, pl.dateFloor(o, own))
+	}
 	switch {
 	case o.row != nil:
 		own, _ = sequence(o.row.stored)
@@ -333,6 +460,77 @@ func (o *seriesDate) dateSequence(own, least int, fresh bool) {
 		own++
 	}
 	o.seq = max(own, least)
+}
+
+// dateFloor is the lowest SEQUENCE of what is next said of o: above the last one
+// its guests were told, when the journal knows it (Defaults.LeastDates). An
+// occurrence brought back whose cancellation it does not know (made in the web
+// app, or before pcb emailed anybody) was cancelled one above own, the series' as
+// stored, as far as can be told.
+func (pl *planner) dateFloor(o *seriesDate, own int) int {
+	if least, known := pl.d.LeastDates[o.rid]; known || !o.restored || o.over {
+		return least
+	}
+	return own + 2
+}
+
+// toldOfDates is the lowest SEQUENCE of an email about the whole series c, whose
+// guests may know a date of it by a higher one than own, the series' as stored:
+// they would drop the email for that date. cancel: it cancels them all, else it
+// says again how those without a row now are, and all of them when the series
+// moves. own when no date is above it.
+func (pl *planner) toldOfDates(c ical.Component, list []*seriesDate, own int, moved, cancel bool) int {
+	out := own
+	c = ical.TimedExdates(c)
+	apart := map[int64]bool{} // the email says it itself, by its own SEQUENCE
+	for _, o := range list {
+		apart[o.rid] = o.we != nil && !cancel
+		if o.row == nil {
+			if o.restored && !apart[o.rid] && !cancel {
+				out = max(out, pl.dateFloor(o, own))
+			}
+			continue
+		}
+		seq, _ := sequence(o.row.stored)
+		switch {
+		case cancel:
+			out = max(out, seq)
+		case o.we == nil && seq > own:
+			out = max(out, seq+1)
+		}
+	}
+	for rid, least := range pl.d.LeastDates {
+		if least <= out || apart[rid] {
+			continue
+		}
+		if _, on := ical.OccurrenceAt(c, rid); on || moved || cancel {
+			out = least
+		}
+	}
+	return out
+}
+
+// datesTold are the dates of list the save leaves without a row of their own that
+// the guests know, or are now told of, by a SEQUENCE above seq, the series':
+// nothing in Proton says so any more.
+func datesTold(uid string, list []*seriesDate, seq int, apart []*seriesDate) []store.DateTold {
+	var out []store.DateTold
+	for _, o := range list {
+		if o.we != nil || o.over {
+			continue
+		}
+		last := 0
+		if o.row != nil {
+			last, _ = sequence(o.row.stored)
+		}
+		if slices.Contains(apart, o) {
+			last = max(last, o.seq)
+		}
+		if last > seq {
+			out = append(out, store.DateTold{UID: uid, RecurrenceID: o.rid, Sequence: last, Until: o.until})
+		}
+	}
+	return out
 }
 
 // answerKey is the key of a guest's answer, by X-PM-TOKEN, in
@@ -347,8 +545,8 @@ func answerKey(rid *int64, token string) string {
 
 // statusesOf are InviteWrite.Statuses: the answers on the rows as they are,
 // but for a date that is over, whose answers no write resets; and, for the dates
-// the save adds, the series' answers they start with, or none when their guests
-// are asked again.
+// the save adds or gives their guests, the series' answers they start with, or none
+// when their guests are asked again.
 func (pl *planner) statusesOf(master *row, list []*seriesDate) (map[string]int, error) {
 	out := map[string]int{}
 	add := func(r *row, rid *int64, as func(int) int) error {
@@ -366,11 +564,12 @@ func (pl *planner) statusesOf(master *row, list []*seriesDate) (map[string]int, 
 		var err error
 		switch {
 		case o.we == nil:
-		case o.row != nil && !o.over:
+		case o.row != nil && !o.bare && !o.over:
 			err = add(o.row, &o.rid, same)
-		case o.row == nil && o.asks && !o.over:
+		case o.row != nil && !o.bare:
+		case o.asks && !o.over:
 			err = add(master, &o.rid, func(int) int { return 0 })
-		case o.row == nil:
+		default:
 			err = add(master, &o.rid, same)
 		}
 		if err != nil {
@@ -398,7 +597,7 @@ func (pl *planner) dateEmails(master *row, list []*seriesDate, organizer ical.Pr
 		if len(to) == 0 {
 			continue
 		}
-		g := InviteGroup{Kind: mail.KindCancel, To: addresses(to), RecurrenceID: new(o.rid), Ends: o.ends}
+		g := InviteGroup{Kind: mail.KindCancel, To: addresses(to), RecurrenceID: new(o.rid), Ends: o.ends, NoRow: o.we == nil}
 		if o.is == nil {
 			g.Events = []ical.Component{meetingOf(*o.was, organizer, o.guests, o.seq)}
 			cancels = append(cancels, g)
@@ -420,7 +619,7 @@ func (pl *planner) dateEmails(master *row, list []*seriesDate, organizer ical.Pr
 // dateEvent is o as an email gives it, its guests' answers on their lines.
 func (pl *planner) dateEvent(master *row, o *seriesDate, organizer ical.Property) (ical.Component, error) {
 	answers := o.row
-	if answers == nil {
+	if answers == nil || o.bare {
 		answers = master
 	}
 	guests, err := pl.withAnswers(answers, o.guests, o.asks && !o.over)
@@ -471,7 +670,8 @@ func (pl *planner) cancelledContent(r *row, c ical.Component) (events.PartList, 
 		return nil, nil
 	}
 	rid, ok := ical.RecurrenceID(*pl.d.Cancelled)
-	if !ok || ical.Excludes(r.stored, rid) || !ical.Excludes(c, rid) {
+	c = ical.TimedExdates(c)
+	if !ok || ical.Excludes(ical.TimedExdates(r.stored), rid) || !ical.Excludes(c, rid) {
 		return nil, nil
 	}
 	if !slices.ContainsFunc(pl.guestsOf(c), func(g guest) bool { return pl.d.GuestKey(g.email) != nil }) {
@@ -503,7 +703,11 @@ func (pl *planner) datesBefore(master *row, list []*seriesDate, organizer ical.P
 		if err != nil {
 			return nil, err
 		}
-		if len(out) == 0 && !hasSequence(master.stored) { // Proton refuses a date of such a series (planner.mirror)
+		// Proton refuses a date of such a series (planner.mirror), and the email
+		// needs the date's row: this one write cannot wait for the emails. When none
+		// leaves it stays, so the series' ETag is new although nothing was saved, and
+		// the app that saves again under the old one is told to read first (412).
+		if len(out) == 0 && !hasSequence(master.stored) {
 			zero, err := pl.sequenceZero(master)
 			if err != nil {
 				return nil, err

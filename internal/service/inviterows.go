@@ -210,10 +210,10 @@ func invitationNotSent(run *store.InviteRun, kept bool) error {
 }
 
 // sharedEventID is Proton's ID, the same for every guest, of the row of g that
-// ev, an event of an email of run, stands for: the master's, or the changed
-// date's own. An occurrence without a row, cancelled or put back on the rule by
-// run, which deletes its row, goes by its series'.
-func sharedEventID(run *store.InviteRun, g cache.Group, kind store.InviteEmailKind, ev ical.Component) (string, error) {
+// ev, an event of e, stands for: the master's, or the changed date's own. An
+// occurrence that has no row of its own once the save is written (NoRow) goes by
+// its series', but for the cancellation of one that still has its row.
+func sharedEventID(g cache.Group, e *store.InviteEmail, ev ical.Component) (string, error) {
 	served := func(rid *int64) (found *cache.StoredRow) {
 		for i := range g.Rows {
 			r := &g.Rows[i]
@@ -225,14 +225,12 @@ func sharedEventID(run *store.InviteRun, g cache.Group, kind store.InviteEmailKi
 		return found
 	}
 	var found *cache.StoredRow
-	if rid, ok := ical.RecurrenceID(ev); !ok {
-		found = served(nil)
-	} else {
+	rid, date := ical.RecurrenceID(ev)
+	if date && (!e.NoRow || e.Kind == store.InviteEmailCancel) {
 		found = served(&rid)
-		cancelled := kind == store.InviteEmailCancel
-		if found == nil && cancelled || found != nil && !cancelled && slices.Contains(run.Deleted, found.ID) {
-			found = served(nil)
-		}
+	}
+	if found == nil && (!date || e.NoRow) {
+		found = served(nil)
 	}
 	var f struct{ SharedEventID string }
 	if found == nil || json.Unmarshal(found.Raw, &f) != nil || f.SharedEventID == "" {
@@ -242,7 +240,8 @@ func sharedEventID(run *store.InviteRun, g cache.Group, kind store.InviteEmailKi
 }
 
 // needsKeys reports whether run's write asks for the keys of e's guests: those
-// invited are new to every row, those who stay to a date run made, and the
+// invited are new to every row, those who stay to a date run made or gives them
+// (Filled), and the
 // occurrence run cancels is written for the Proton guests among them.
 func needsKeys(run *store.InviteRun, e store.InviteEmail) bool {
 	switch {
@@ -251,5 +250,5 @@ func needsKeys(run *store.InviteRun, e store.InviteEmail) bool {
 	case e.Kind == store.InviteEmailCancel && e.RecurrenceID == nil: // removed
 		return false
 	}
-	return run.Cancelled != nil || !run.New && len(run.Stubs) > 0
+	return run.Cancelled != nil || run.Filled || !run.New && len(run.Stubs) > 0
 }

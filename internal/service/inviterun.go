@@ -62,8 +62,12 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 	now := l.o.Now()
 	run := &store.InviteRun{
 		ID: rand.Text(), CalendarID: t.w.calID, UID: t.uid, Name: t.name,
-		New: t.plan.Created, Statuses: p.Statuses, Deleted: p.Deleted, Skipped: t.skipped, Known: storedIDs(t.state.group),
+		New: t.plan.Created, Statuses: p.Statuses, Deleted: p.Deleted, Skipped: t.skipped, Filled: p.Filled, Known: storedIDs(t.state.group),
 		Started: now, NextTry: now.Add(answerBackoff(0)), Ends: p.Ends,
+	}
+	for _, date := range t.plan.Dates {
+		date.Run = run.ID
+		run.Dates = append(run.Dates, date)
 	}
 	for _, op := range p.Before {
 		if op.Create == nil {
@@ -93,7 +97,7 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 				run.Sequence = max(run.Sequence, seq)
 			}
 		}
-		e := store.InviteEmail{Kind: emailKinds[g.Kind], To: g.To, RecurrenceID: g.RecurrenceID, Ends: g.Ends, Events: calendarOf(g.Events)}
+		e := store.InviteEmail{Kind: emailKinds[g.Kind], To: g.To, RecurrenceID: g.RecurrenceID, NoRow: g.NoRow, Ends: g.Ends, Events: calendarOf(g.Events)}
 		for _, f := range g.Changed {
 			e.Changed = append(e.Changed, string(f))
 		}
@@ -338,13 +342,18 @@ func (l *Local) removeRun(ctx context.Context, run *store.InviteRun) error {
 
 // keepCancelled records in log the cancellation of run, a delete, from the
 // moment it may have left until its meeting is over (a series without end: for a
-// year), and takes it back when it did not leave after all.
+// year), and takes it back when it did not leave after all. Of any other run it
+// keeps the dates left without a row (InviteRun.Dates) alike, each until it is
+// over: once one email left the save is written, and their rows are gone even if
+// theirs did not.
 func keepCancelled(run *store.InviteRun, log *store.InviteLog) {
-	if run.Body != nil {
+	log.Cancelled = slices.DeleteFunc(log.Cancelled, func(c store.Cancelled) bool { return c.Run == run.ID })
+	log.Dates = slices.DeleteFunc(log.Dates, func(d store.DateTold) bool { return d.Run == run.ID })
+	if !anyLeft(run) && !slices.ContainsFunc(run.Emails, unsettled) {
 		return
 	}
-	log.Cancelled = slices.DeleteFunc(log.Cancelled, func(c store.Cancelled) bool { return c.Run == run.ID })
-	if !anyLeft(run) && !slices.ContainsFunc(run.Emails, unsettled) {
+	if run.Body != nil {
+		log.Dates = append(log.Dates, run.Dates...)
 		return
 	}
 	until := run.Ends
@@ -354,20 +363,43 @@ func keepCancelled(run *store.InviteRun, log *store.InviteLog) {
 	log.Cancelled = append(log.Cancelled, store.Cancelled{Run: run.ID, UID: run.UID, Sequence: run.Sequence, Until: until})
 }
 
+// keepDates records dates, which the write to come leaves without a row, although
+// no email of it says so: their guests know them by a SEQUENCE nothing else will
+// tell. One that cannot be recorded stops no write that tells nobody.
+func (l *Local) keepDates(ctx context.Context, w *write, dates []store.DateTold) {
+	if len(dates) == 0 {
+		return
+	}
+	err := l.updateInvites(ctx, func(log *store.InviteLog) error {
+		log.Dates = append(log.Dates, dates...)
+		return nil
+	})
+	if err != nil {
+		w.log.Warn("the version of a date its guests were told could not be recorded: they may not get its next change", "calendar", w.calID)
+	}
+}
+
 // newerThan is the SEQUENCE a new meeting uid starts at, one more than that of
-// its last cancellation; 0 when none is kept. A journal that cannot be opened
-// says of none: a meeting with guests is refused then (inviteUnsettled).
-func (l *Local) newerThan(uid string) (seq int) {
+// its last cancellation; 0 when none is kept. dates is the same of each date told
+// of that has no row any more (Defaults.LeastDates). A journal that cannot be
+// opened says of none: a meeting with guests is refused then (inviteUnsettled).
+func (l *Local) newerThan(uid string) (seq int, dates map[int64]int) {
 	log, err := l.invites.Load()
 	if err != nil {
-		return 0
+		return 0, nil
+	}
+	dates = map[int64]int{}
+	for _, d := range log.Dates {
+		if d.UID == uid && !d.Over(l.o.Now()) {
+			dates[d.RecurrenceID] = max(dates[d.RecurrenceID], d.Sequence+1)
+		}
 	}
 	for _, c := range log.Cancelled {
 		if c.UID == uid && !c.Over(l.o.Now()) {
 			seq = max(seq, c.Sequence+1)
 		}
 	}
-	return seq
+	return seq, dates
 }
 
 // postponeRun keeps run at step, to be taken up after the backoff.
@@ -501,7 +533,7 @@ func (l *Local) writeEmails(run *store.InviteRun, g cache.Group) ([]store.Invite
 			in.Changed = append(in.Changed, mail.Field(f))
 		}
 		for _, ev := range evs {
-			id, err := sharedEventID(run, g, e.Kind, ev)
+			id, err := sharedEventID(g, e, ev)
 			if err != nil {
 				return nil, err
 			}

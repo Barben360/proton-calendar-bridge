@@ -81,6 +81,9 @@ type InviteEmail struct {
 	// Ends is when the one occurrence it is about is over, and it is not sent
 	// any more; zero: the run's Ends.
 	Ends time.Time
+	// NoRow: the write leaves the one occurrence it is about without a row of
+	// its own, so the email names the series'.
+	NoRow bool
 	// Counted: NotTold holds what became of its guests. Set by the write of the
 	// journal that makes it so.
 	Counted bool
@@ -115,6 +118,12 @@ type InviteRun struct {
 	// Cancelled is the one occurrence the save cancels, for Proton's own guests
 	// (a VCALENDAR); nil: none, or several.
 	Cancelled []byte
+	// Dates are those the save leaves without a row of their own, told of at a
+	// SEQUENCE above the series': kept in InviteLog.Dates once an email may have
+	// left.
+	Dates []DateTold
+	// Filled: the save gives a stored date its series' guests.
+	Filled bool
 	// Skipped are guests who stay or are removed and whom Proton cannot send
 	// to: no email is for them, and the activity names them.
 	Skipped []string
@@ -159,6 +168,18 @@ type Cancelled struct {
 	Until    time.Time // once the meeting is over
 }
 
+// DateTold is a date of a series that its guests were told of and that has no
+// row of its own any more, cancelled or put back on the rule: no row says at what
+// SEQUENCE, and their calendars drop anything older. Like Cancelled it names
+// nobody and nothing.
+type DateTold struct {
+	Run          string // the InviteRun.ID of the save; "": it told nobody
+	UID          string
+	RecurrenceID int64
+	Sequence     int       // the highest the guests may have been told
+	Until        time.Time // once the date is over
+}
+
 // SentCount is the recipients of one email sent, kept for the rate.
 type SentCount struct {
 	At         time.Time
@@ -171,6 +192,7 @@ type InviteLog struct {
 	Runs      []InviteRun
 	NotTold   []NotTold
 	Cancelled []Cancelled
+	Dates     []DateTold
 	Sent      []SentCount // the rate, so that a restart keeps it
 }
 
@@ -257,10 +279,13 @@ func (n NotTold) over(now time.Time) bool { return !n.Ends.IsZero() && !now.Befo
 // Over reports whether c's meeting is over at now.
 func (c Cancelled) Over(now time.Time) bool { return !now.Before(c.Until) }
 
+// Over reports whether d's date is over at now.
+func (d DateTold) Over(now time.Time) bool { return !now.Before(d.Until) }
+
 // Update runs fn on the log under invites.lock and saves the result, without
 // the counts older than sentCountAge nor what is kept of a meeting that is over
-// (NotTold, Cancelled); an empty log removes the file. If the file cannot be opened, or fn
-// fails, nothing is written.
+// (NotTold, Cancelled, Dates); an empty log removes the file. If the file cannot
+// be opened, or fn fails, nothing is written.
 func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 	return i.file().update(ctx, func(l *InviteLog) error {
 		if err := fn(l); err != nil {
@@ -270,9 +295,10 @@ func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 		l.Sent = slices.DeleteFunc(l.Sent, func(c SentCount) bool { return now.Sub(c.At) > sentCountAge })
 		l.NotTold = slices.DeleteFunc(l.NotTold, func(n NotTold) bool { return n.over(now) })
 		l.Cancelled = slices.DeleteFunc(l.Cancelled, func(c Cancelled) bool { return c.Over(now) })
+		l.Dates = slices.DeleteFunc(l.Dates, func(d DateTold) bool { return d.Over(now) })
 		return nil
 	}, func(l InviteLog) bool {
-		return len(l.Runs) == 0 && len(l.NotTold) == 0 && len(l.Cancelled) == 0 && len(l.Sent) == 0
+		return len(l.Runs) == 0 && len(l.NotTold) == 0 && len(l.Cancelled) == 0 && len(l.Dates) == 0 && len(l.Sent) == 0
 	})
 }
 
