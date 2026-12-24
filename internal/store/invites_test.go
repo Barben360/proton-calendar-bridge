@@ -79,6 +79,7 @@ func TestInvitesRoundTrip(t *testing.T) {
 			Created:  []store.InviteRow{{ID: "row-1", ETag: "v1"}},
 			Tokens:   map[string]string{"guest@example.test": "a token"},
 			Planned:  []store.SeenRow{{ID: "row-0", RecurrenceID: &rid, Sequence: 2, Sees: "a digest", Exdates: []int64{rid}, Guests: []string{"a token"}}},
+			Own:      []string{"the account's token"},
 			Replaced: true, Strayed: []string{"strayed@example.test"},
 			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Refused: 1, Unreached: 3, Unanswered: 1, Unrecorded: true, GivenUp: at(3), Offline: true, Tried: at(2), Seen: "a digest",
 			Reached: []store.Reached{{Email: "reached@example.test", Token: "a token", RecurrenceID: &rid, Maybe: true, Off: true, Seen: "a digest"}},

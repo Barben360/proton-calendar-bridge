@@ -710,7 +710,7 @@ func Plan(current Group, in ical.Incoming, d Defaults) (WritePlan, error) {
 	if d.Invites {
 		p, err := pl.organised(rows, in)
 		if p.Invite != nil {
-			p.Invite.Planned = seenRows(current)
+			pl.plannedOn(p.Invite, current)
 		}
 		return p, err
 	}

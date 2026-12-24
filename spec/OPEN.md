@@ -84,11 +84,11 @@ State at v0.3.0 and the review-fix series that followed it (2026-11-22). M1 to M
   - Accepted limits a person could meet:
     - While a save is unfinished, its meeting takes no other (503): up to about a day when Proton answers but keeps failing, longer when it cannot be reached.
     - While a save sends its emails, the calendar's other saves wait, and are a 503 after 20 s.
-    - A change made in the web app while a save is unfinished wins when it is as new for the guests as what the save told them (by SEQUENCE), and the save is then lost, also for what the web app did not change; an older one is replaced. The activity says which, but is not shown yet (https://github.com/Barben360/proton-calendar-bridge/issues/171). Emails the save still has to send leave all the same.
-    - A new meeting edited in the web app between its invitations and its write has no guests there yet: the edit wins all the same, the meeting stays without them, and the activity's entry holds their addresses.
+    - A change made in the web app while a save is unfinished wins when it is as new for the guests as what the save told them (by SEQUENCE), and the save is then lost, also for what the web app did not change; an older one is replaced, and so is any change of a row that has no guests there yet, as it told nobody. The activity says which, but is not shown yet (https://github.com/Barben360/proton-calendar-bridge/issues/171).
+    - Emails that such a save still has to send leave all the same. Their DTSTAMP is the time of the save, so a guest's calendar that compares it keeps a newer email from Proton of the same SEQUENCE.
     - A guest who accepts the new time while the save is unfinished, with the answer they already had, has it put back to "not answered".
     - A stop of pcb right between recording a send and making it leaves that guest not told. One between two records can repeat a line of the activity.
-    - Unsent drafts can stay in Proton Mail when Proton does not say whether it made them, or does not delete one: one per email at the save, then up to four more once taken up.
+    - Unsent drafts can stay in Proton Mail when Proton does not say whether it made them, or does not delete one: one per email at the save, then up to four more once taken up; and that of an email whose outcome was still unknown when a change made in Proton ended its save.
     - Changes made while the switch was off, and dates cancelled in the web app, are not known to pcb: a guest's calendar may ignore a later email about such a date.
     - A guest added after a date was changed and put back has it at a lower number than the others: if that date then gets a row for its alarms alone, their answer to it may be dropped (SPEC §9).
     - A series all of whose dates are deleted counts as over: its guests are told nothing more.

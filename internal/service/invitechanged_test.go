@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/protontest"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
@@ -278,9 +279,11 @@ func TestInviteLaptopAsleepOverAChange(t *testing.T) {
 }
 
 // The change comes while the save itself is under way, between its email and its
-// write: the same rule, for a stored meeting and for a new one.
+// write: the same rule, but for a row that had no guests in Proton, new or not. Its
+// edit there told nobody, and never wins.
 func TestInviteChangedDuringTheSave(t *testing.T) {
 	t.Parallel()
+	const own, respelt = "my.self@gmail.com", "myself@gmail.com"
 	for name, tc := range map[string]struct {
 		guests []string
 		save   func(*testing.T, *inviteRig) string
@@ -304,12 +307,30 @@ func TestInviteChangedDuringTheSave(t *testing.T) {
 		"new, a title there": {
 			nil, func(*testing.T, *inviteRig) string { return newMeeting(bob) },
 			func(t *testing.T, a *inviteRig) { a.webTitle(t) },
-			http.StatusCreated, "Mine now", 0, nil, []string{"invitation-sent " + bob, overtook + " " + bob},
+			http.StatusCreated, "Planning", 0, []string{bob}, []string{"invitation-sent " + bob, replaced},
+		},
+		"bob added, a title there": {
+			nil, func(t *testing.T, a *inviteRig) string {
+				a.webPut(t, meetUID, []byte(newMeeting()))
+				return newMeeting(bob)
+			},
+			func(t *testing.T, a *inviteRig) { a.webTitle(t) },
+			http.StatusNoContent, "Planning", 0, []string{bob}, []string{"invitation-sent " + bob, replaced},
+		},
+		"bob added to the account alone, respelt, a title there": {
+			[]string{respelt}, func(_ *testing.T, a *inviteRig) string { return adding(a.body(t), sent(bob)) },
+			func(t *testing.T, a *inviteRig) { a.webPut(t, meetUID, []byte(mine(t, a.body(t)))) },
+			http.StatusNoContent, "Planning", base, []string{respelt, bob}, []string{"invitation-sent " + bob, replaced},
+		},
+		"a title, bob taken off there: he was told so": {
+			[]string{bob}, func(t *testing.T, a *inviteRig) string { return titled(a.body(t)) },
+			func(t *testing.T, a *inviteRig) { a.webGuests(t, dropping(t, a.body(t), bob)) },
+			http.StatusNoContent, "Planning", base, nil, []string{"update-sent " + bob, overtook},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			a := newInviteRig(t, inviteOptions{guests: tc.guests})
+			a := newInviteRig(t, inviteOptions{guests: tc.guests, seed: func(f *protontest.Fake, _ string) { f.AddAddress(f.Username, own) }})
 			body := tc.save(t, a)
 			a.hook(func(_ *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
 				res, err := send()
@@ -448,5 +469,85 @@ func TestInviteDateEditedMeanwhile(t *testing.T) {
 				t.Errorf("sent %v more, want nothing", got[sent:])
 			}
 		})
+	}
+}
+
+// The row of a new date is made without its guests, for their email to name it. An
+// edit of it in Proton before they are on it tells nobody, so it never wins, not at
+// a higher SEQUENCE either: the guests have the save's version.
+func TestInviteNewDateEditedMeanwhile(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		dur int64  // the date's move there
+		seq string // its SEQUENCE there
+	}{
+		"its title":                {7200, "1"},
+		"moved, a higher SEQUENCE": {5400, "7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newSeriesRig(t, nil, bob)
+			before := a.body(t)
+			web := moving(t, before, 1, tc.dur)
+			date := vevent(t, web, 1)
+			edited := strings.Replace(date, "SUMMARY:Planning", "SUMMARY:Mine now", 1)
+			edited = strings.Replace(edited, "SEQUENCE:0", "SEQUENCE:"+tc.seq, 1)
+			for _, l := range strings.Split(date, "\r\n") {
+				if strings.HasPrefix(l, "ATTENDEE") && strings.HasSuffix(l, ":mailto:"+bob) {
+					edited = strings.Replace(edited, l+"\r\n", "", 1)
+				}
+			}
+			web = strings.Replace(web, date, edited, 1)
+			a.hook(func(_ *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+				res, err := send()
+				if h := a.rows(t)[1]; slices.Contains(h.guests(), bob) {
+					t.Errorf("precondition: the date has the guests %v before the write", h.guests())
+				}
+				a.webPut(t, meetUID, []byte(web))
+				if h := a.rows(t)[1]; h.value("SUMMARY") != "Mine now" || h.value("SEQUENCE") != tc.seq {
+					t.Errorf("precondition: Proton holds the date as %q at SEQUENCE %s", h.value("SUMMARY"), h.value("SEQUENCE"))
+				}
+				return res, err
+			}, nil)
+			wantAnswer(t, a.save(t, moving(t, before, 1, 7200)), http.StatusNoContent, "")
+			a.wantSettled(t)
+			h := a.wantDates(t, []int64{1}, bob)[1]
+			if h.value("SUMMARY") != "Planning" || h.value("DTSTART") != stamp(base+week+7200) {
+				t.Errorf("Proton holds the date %q at %s, want pcb's version", h.value("SUMMARY"), h.value("DTSTART"))
+			}
+			if got, want := a.saidSince(t, 1), []string{replaced}; !slices.Equal(got, want) {
+				t.Errorf("the activity says %v (%q), want %v", got, a.lastDetail(t), want)
+			}
+			if got := a.emails(); len(got) != 1 {
+				t.Errorf("sent %v, want one email", got)
+			}
+		})
+	}
+}
+
+// An email sent when its save is taken up says when the save was made, not when it
+// left: a calendar that got a newer one from Proton since, at the same SEQUENCE,
+// keeps that one.
+func TestInviteEmailSentLaterKeepsItsTime(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}, start: base + 30*24*3600})
+	saved := stamp(a.clk.Now().Unix())
+	a.dies(t, adding(titled(dropping(t, a.body(t), bob)), sent(dora)), 1, isDraft)
+	a.clk.advance(2 * time.Hour)
+	a.webGuests(t, mine(t, a.body(t)))
+	if err := a.takeUp(t); err != nil {
+		t.Fatal(err)
+	}
+	a.wantSettled(t)
+	if got, want := a.emails(), []string{"cancel:" + bob, "update:" + cat, "request:" + dora}; !slices.Equal(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+	for i, to := range []string{bob, cat, dora} {
+		if _, evs := a.icsOf(t, i, to); len(evs) != 1 || line(evs[0], "DTSTAMP") != saved {
+			t.Errorf("the email to %s says %v, want DTSTAMP %s, the time of the save", to, evs, saved)
+		}
+	}
+	if h := a.held(t); h.value("SUMMARY") != "Planning, mine" {
+		t.Errorf("Proton holds %q, want the change made there", h.value("SUMMARY"))
 	}
 }

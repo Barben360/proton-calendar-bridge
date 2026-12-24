@@ -1606,11 +1606,13 @@ writes (PUT, DELETE) since M4.
   | Changed in Proton since | What pcb does |
   |---|---|
   | a row, at the SEQUENCE the save's emails say of it or above, or of which they say nothing | nothing is written, for the whole meeting, nor deleted: its guests are taken to have been told by the web app, which raises SEQUENCE when it moves a meeting (read from source, not measured). The save ends, the numbers it told are kept, and the activity says that the meeting was changed in Proton since, with the guests invited who are not on it |
+  | a row that has no guest there but the account, and had none before: the web app told nobody. So is the row of a new meeting, or of a new date of a series, until the write | the row counts as one below that SEQUENCE, whatever its own |
   | rows, all of them below that SEQUENCE | the change is written over them, or the meeting deleted: the guests' calendars keep pcb's version. The activity says that a change made in Proton was replaced, with the guests it had added |
   | only what guests do not see (alarms, colour) | the change is written |
 
   [verified offline: `TestInviteRetriedWriteOverWebEdit`, `TestInviteRetriedDeleteOverWebEdit`, `TestInviteDateEditedMeanwhile`,
-  `TestInviteChangedDuringTheSave`, `TestInviteLaptopAsleepOverAChange`, `TestInviteKeepsADateMadeMeanwhile`].
+  `TestInviteChangedDuringTheSave`, `TestInviteNewDateEditedMeanwhile`, `TestInviteEmailSentLaterKeepsItsTime`,
+  `TestInviteLaptopAsleepOverAChange`, `TestInviteKeepsADateMadeMeanwhile`].
 
   pcb gives a save up when its meeting is over, after 4 refusals of its write for good, or after 26 failed tries of one step, about a
   day. A try that Proton did not answer (offline, signed out, a hang) does not count, however long that lasts, unless a pass got through since. When

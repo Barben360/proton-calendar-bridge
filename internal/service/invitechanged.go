@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
@@ -24,7 +25,7 @@ func (overtakenError) Error() string {
 }
 
 const (
-	replacedDetail = "a change made in Proton since was older than what the guests were told, so pcb replaced it"
+	replacedDetail = "pcb replaced a change made in Proton since: what the guests were told is newer for them"
 	strayedDetail  = "; they were added there and are no longer on the meeting"
 )
 
@@ -77,6 +78,25 @@ func seenRows(g Group) []store.SeenRow {
 	return out
 }
 
+// plannedOn has i say what the guests see of g, the rows it is planned on, and how
+// the account stands on a row: its addresses, and its tokens, one for all the
+// spellings of an address.
+func (pl *planner) plannedOn(i *InviteWrite, g Group) {
+	i.Planned = seenRows(g)
+	for _, own := range pl.d.Addresses {
+		key, _ := pl.canonical(own)
+		i.Own = append(i.Own, strings.ToLower(own), mail.AttendeeToken(g.UID, key))
+	}
+	for r := range g.Rows {
+		_, ev, _ := seenRow(&g.Rows[r])
+		for _, p := range attendees(ev) {
+			if id := guestID(p); pl.self(calAddress(p.Value)) && !slices.Contains(i.Own, id) {
+				i.Own = append(i.Own, id)
+			}
+		}
+	}
+}
+
 func sameSeen(a, b *store.SeenRow) bool {
 	return a.Sees == b.Sees && slices.Equal(a.Exdates, b.Exdates)
 }
@@ -89,7 +109,9 @@ func sameSeen(a, b *store.SeenRow) bool {
 // they say nothing of it. older: every change is below, and the write replaces it;
 // strayed are the guests added so, whom it takes off again. A date made in Proton
 // that run says nothing of stays beside the write (PlanTold), and is no change of
-// it. Nor is a row that cannot be read known for one.
+// it. Nor is a row that cannot be read known for one. A change of a row without
+// guests is older, whatever its SEQUENCE: Proton's web app told nobody of it. Not
+// when it took them off: they were told so.
 func changedInProton(run *store.InviteRun, g Group, body ical.Incoming) (newer, older bool, strayed []string) {
 	known := slices.Collect(maps.Values(run.Tokens)) // the guests of the run's making, or there before
 	for _, p := range run.Planned {
@@ -105,6 +127,8 @@ func changedInProton(run *store.InviteRun, g Group, body ical.Incoming) (newer, 
 		dates[rid] = new(seenAs(we.Comp))
 		known = append(known, dates[rid].Guests...)
 	}
+	own := func(id string) bool { return slices.Contains(run.Own, id) }
+	isGuest := func(p ical.Property) bool { return !own(guestID(p)) && !own(strings.ToLower(calAddress(p.Value))) }
 	ofSeries, ofDates := saidOf(run)
 	above := func(rid *int64, seq int) bool {
 		if rid != nil {
@@ -120,35 +144,36 @@ func changedInProton(run *store.InviteRun, g Group, body ical.Incoming) (newer, 
 		if !ok {
 			continue
 		}
-		own, rid := series, now.RecurrenceID
+		writes, rid := series, now.RecurrenceID
 		if rid == nil {
 			seriesNow = now.Sequence
 		} else {
-			own = dates[*rid]
+			writes = dates[*rid]
 		}
 		var was *store.SeenRow
 		if j := slices.IndexFunc(run.Planned, func(p store.SeenRow) bool { return p.ID == now.ID }); j >= 0 {
 			was = &run.Planned[j]
 		}
-		if run.Body != nil && was == nil && own == nil { // a date made there
+		if run.Body != nil && was == nil && writes == nil { // a date made there
 			said, ok := ofDates[*rid]
 			newer = newer || ok && now.Sequence >= said
 			continue
 		}
 		var gained []string
 		for _, p := range attendees(ev) {
-			if email := calAddress(p.Value); !slices.Contains(known, guestID(p)) && !containsFold(strayed, email) {
+			if email := calAddress(p.Value); isGuest(p) && !slices.Contains(known, guestID(p)) && !containsFold(strayed, email) {
 				gained = append(gained, email)
 			}
 		}
-		lost := was != nil && own != nil && slices.ContainsFunc(was.Guests, func(id string) bool {
-			return slices.Contains(own.Guests, id) && !slices.Contains(now.Guests, id)
+		lost := was != nil && writes != nil && slices.ContainsFunc(was.Guests, func(id string) bool {
+			return slices.Contains(writes.Guests, id) && !slices.Contains(now.Guests, id)
 		})
-		same := was != nil && (was.Sees == "" || sameSeen(was, &now)) || own != nil && sameSeen(own, &now)
+		same := was != nil && (was.Sees == "" || sameSeen(was, &now)) || writes != nil && sameSeen(writes, &now)
 		if same && !lost && len(gained) == 0 {
 			continue
 		}
-		newer, older = newer || above(rid, now.Sequence), true
+		told := slices.ContainsFunc(attendees(ev), isGuest) || was != nil && slices.ContainsFunc(was.Guests, func(id string) bool { return !own(id) })
+		newer, older = newer || told && above(rid, now.Sequence), true
 		strayed = append(strayed, gained...)
 	}
 	for _, p := range run.Planned { // a date deleted there: a delete does not mind

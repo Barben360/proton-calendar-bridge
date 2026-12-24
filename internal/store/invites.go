@@ -136,6 +136,8 @@ type InviteRun struct {
 	Tokens map[string]string
 	// Planned is what the guests saw of each row the save was planned on.
 	Planned []SeenRow
+	// Own is the account on a row, under any spelling, as SeenRow.Guests has a guest.
+	Own []string
 	// Replaced: the write replaces a change made in Proton since, and takes Strayed
 	// off the meeting, the guests added by it. The activity says so once it landed.
 	Replaced bool

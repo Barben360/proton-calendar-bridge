@@ -61,7 +61,7 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 	now := l.o.Now()
 	run := &store.InviteRun{
 		ID: rand.Text(), CalendarID: t.w.calID, UID: t.uid, Name: t.name,
-		New: t.plan.Created, Statuses: p.Statuses, Deleted: p.Deleted, Skipped: t.skipped, Filled: p.Filled, Planned: p.Planned, Known: storedIDs(t.state.group),
+		New: t.plan.Created, Statuses: p.Statuses, Deleted: p.Deleted, Skipped: t.skipped, Filled: p.Filled, Planned: p.Planned, Own: p.Own, Known: storedIDs(t.state.group),
 		Started: now, NextTry: now.Add(answerBackoff(0)), Ends: p.Ends,
 	}
 	for _, last := range t.plan.LastTold {
