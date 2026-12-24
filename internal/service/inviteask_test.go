@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,6 +225,72 @@ func (a *inviteRig) answersThenHangs() {
 			}
 		}
 		return res, err
+	}
+}
+
+// A try beside the schedule, asked for by a save or by a pass, asks for no other
+// draft of an email whose last one Proton did not answer: the four it may ask for
+// are the schedule's.
+func TestInviteAskedTriesMakeNoDraft(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answer func(*http.Request) (*http.Response, error)
+		ask    func(*testing.T, *inviteRig)
+	}{
+		"a client that retries": {
+			func(req *http.Request) (*http.Response, error) {
+				return protonSays(req, http.StatusServiceUnavailable, 0), nil
+			},
+			func(t *testing.T, a *inviteRig) {
+				for range 3 {
+					a.clk.advance(31 * time.Second)
+					a.refusedForNow(t)
+					a.rests(t)
+				}
+			},
+		},
+		"a pass": {
+			func(*http.Request) (*http.Response, error) { return nil, errReset },
+			func(t *testing.T, a *inviteRig) {
+				a.clk.advance(5 * time.Second)
+				a.s.next(t, false)
+				a.rests(t)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}, start: base + 30*24*3600})
+			a.dies(t, adding(titled(dropping(t, a.body(t), bob)), sent(dora)), 1, isDraft)
+			a.stop(t)
+			var drafts atomic.Int32
+			a.restarted(t, func() {
+				a.hook(nil, func(req *http.Request) (*http.Response, error) {
+					if !isDraft(req) {
+						return nil, nil
+					}
+					drafts.Add(1)
+					return tc.answer(req)
+				})
+			})
+			a.later(t, a.rests(t))
+			if got := drafts.Load(); got != 2 {
+				t.Fatalf("precondition: %d drafts asked for, want the two of the schedule", got)
+			}
+			tc.ask(t, a)
+			if got := drafts.Load(); got != 2 {
+				t.Errorf("%d drafts asked for beside the schedule, want none", got-2)
+			}
+			a.hook(nil, nil)
+			if d := a.later(t, a.runs(t).Runs[0].NextTry.Sub(a.clk.Now())); d != 0 {
+				t.Errorf("the worker waits %s after its next scheduled try, want the save finished", d)
+			}
+			a.wantSettled(t)
+			a.wantGuests(t, cat, dora)
+			if got, want := a.emails(), []string{"cancel:" + bob, "update:" + cat, "request:" + dora}; !slices.Equal(got, want) {
+				t.Errorf("sent %v, want %v", got, want)
+			}
+		})
 	}
 }
 

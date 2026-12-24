@@ -71,7 +71,7 @@ func TestInvitesRoundTrip(t *testing.T) {
 			Emails: []store.InviteEmail{{
 				Kind: store.InviteEmailUpdate, To: []string{"guest@example.test"}, RecurrenceID: &rid,
 				Subject: "Updated invitation", Body: "it moved", ICS: []byte("BEGIN:VCALENDAR"), DraftID: "d1",
-				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true, Ends: at(9), NoRow: true, Why: "the network", Said: store.InviteOutcomeUnknown,
+				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true, Ends: at(9), NoRow: true, Unanswered: true, Why: "the network", Said: store.InviteOutcomeUnknown,
 			}},
 			Body: []byte("the object"), New: true, Sequence: 4, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
 			Known: []string{"row-0"}, Stubs: [][]byte{[]byte(`{"SharedKeyPacket":"cGFja2V0"}`)}, Deleted: []string{"row-2"}, Cancelled: []byte("BEGIN:VCALENDAR"), Filled: true,

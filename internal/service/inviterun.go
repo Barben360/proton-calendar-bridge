@@ -715,7 +715,8 @@ func (j inviteJournal) Sending(ctx context.Context) error {
 // called already, and records what became of it. stop, when set, is why one never
 // called is given up instead. resumed: when it could not be tried, or failed
 // before its send was called for a cause that passes, nothing is decided and
-// later is why; and a guest Proton cannot send to is left out (leaveOutLost).
+// later is why; and a guest Proton cannot send to is left out (leaveOutLost). So
+// too for one that would ask for another draft beside the schedule (errDraftNotDue).
 func (l *Local) settleEmail(ctx, send context.Context, account string, run *store.InviteRun, i int, book *guestBook, resumed bool, stop error) (res mail.Result, later error) {
 	switch e := run.Emails[i]; {
 	case unsettled(e):
@@ -731,6 +732,9 @@ func (l *Local) settleEmail(ctx, send context.Context, account string, run *stor
 				return mail.Result{}, err
 			}
 			res = sent
+			if e := run.Emails[i]; res.Outcome == 0 && e.Unanswered && e.DraftID == "" && tryOf(ctx).asked {
+				return mail.Result{}, errDraftNotDue
+			}
 		}
 		if res.Outcome == 0 {
 			res = l.sendInvitation(ctx, send, account, run, i, book, resumed)
@@ -741,6 +745,7 @@ func (l *Local) settleEmail(ctx, send context.Context, account string, run *stor
 			}
 			if draftUnanswered(res) {
 				run.Unanswered++ // recorded with the next try (postponeRun)
+				run.Emails[i].Unanswered = true
 			}
 			return res, res.Cause
 		}

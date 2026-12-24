@@ -89,6 +89,9 @@ type InviteEmail struct {
 	// NoRow: the write leaves the one occurrence it is about without a row of
 	// its own, so the email names the series'.
 	NoRow bool
+	// Unanswered: a draft was asked for it without Proton saying whether it made
+	// one. Another is asked for at the run's scheduled tries only.
+	Unanswered bool
 	// Counted: NotTold holds what became of its guests. Set by the write of the
 	// journal that makes it so.
 	Counted bool

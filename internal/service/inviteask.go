@@ -98,7 +98,7 @@ func tryOf(ctx context.Context) *inviteTry {
 // offline: it was cut short, so the next pass that gets through has it tried again.
 func (t *inviteTry) failed(ctx context.Context, err error) (counts, offline bool) {
 	switch {
-	case err == nil, ctx.Err() != nil, errors.Is(err, mail.ErrUnsentYet):
+	case err == nil, ctx.Err() != nil, errors.Is(err, mail.ErrUnsentYet), errors.Is(err, errDraftNotDue):
 		return false, false
 	case errors.Is(err, ErrHumanVerification):
 		return true, false
@@ -109,6 +109,10 @@ func (t *inviteTry) failed(ctx context.Context, err error) (counts, offline bool
 	}
 	return true, false
 }
+
+// errDraftNotDue is why an email is not tried beside the schedule: Proton did not
+// say whether it made its last draft, and each such try may leave one more.
+var errDraftNotDue = errors.New("its draft is asked for again at the next scheduled try")
 
 // passedSince reports whether a pass got through to Proton since the last scheduled
 // try of r: those a pass asks for come right after it.
