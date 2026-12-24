@@ -1155,6 +1155,9 @@ func TestInviteSaveWhileTheWorkerWorks(t *testing.T) {
 			a, save, wait := start(t)
 			reached, release := a.blockedOn(a.syncs)
 			defer release()
+			queued := make(chan struct{})
+			var once sync.Once
+			a.svc.OnWriteWait(func(string) { once.Do(func() { close(queued) }) })
 			a.clk.advance(wait)
 			a.inviteTick <- time.Time{}
 			await(t, reached, "the worker's write")
@@ -1163,7 +1166,9 @@ func TestInviteSaveWhileTheWorkerWorks(t *testing.T) {
 			select {
 			case rec := <-done:
 				t.Fatalf("answered %d while the worker writes", rec.Code)
-			case <-time.After(50 * time.Millisecond):
+			case <-queued: // it waits for the calendar
+			case <-time.After(waitLimit):
+				t.Fatal("the save neither ended nor waited")
 			}
 			if got := a.emails(); len(got) != 1 {
 				t.Errorf("sent %v while the worker writes, want the first save's alone", got)
