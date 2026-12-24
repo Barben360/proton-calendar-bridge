@@ -66,6 +66,33 @@ State at v0.3.0 and the review-fix series that followed it (2026-11-22). M1 to M
   - The `Comment` of Proton's attendees PUT: its shape is unmeasured, so an agent's `comment` goes only in the REPLY's `COMMENT` (override S1 of `spec/plans/2026-12-09-invitations-phase2.md`) and does not show in Proton's apps. Measuring it needs a lab probe on the test account.
   - PGP organizers: a REPLY by PGP/MIME to an external organizer with a published key is built and tested against the fake, never sent live (E21); an inbound PGP-encrypted invitation is not measurable with the current counterparties (E20 15.4). Both need a counterparty with a PGP key (a Thunderbird mailbox with one).
   - Signing out with an answer in flight (the phase 2 final review, deferred): `pcb logout` counts an answer only acknowledged as sent (its email left, Proton not yet seen recording it) as held and drops it without a word, a rare case that can lose that answer's status in Proton; the dropped-answers `not_sent` line does not mention the draft that can remain in Proton Mail's Drafts; and the MCP `logout` tool and `pcb account remove` drop unfinished answers without reporting them, unlike the CLI's and pcb-ui's sign-out.
+- Inviting guests from calendar apps (`spec/designs/2026-12-20-invites-design.md`; SPEC §9, Meetings with guests). Built and tested against the fake Proton only; nothing turns the switch on yet (https://github.com/Barben360/proton-calendar-bridge/issues/171).
+  - For the live check (design §13, E24b), about Proton:
+    - What the canonical lookup answers for a malformed address or one that does not exist.
+    - What a send answers once the calendar's address was disabled while pcb serves.
+    - `RemovedAttendeeAddresses` and `CancelledOccurrenceContent`: whether Proton takes them as pcb sends them, several dates cancelled at once included.
+    - Whether Proton changes a row by itself after a create without guests: pcb would take that for somebody's edit, and keep the meeting when its email does not leave.
+    - Whether Proton takes a new rule on a series while a changed date it keeps matches no date of that rule, and a changed date of the new rule before the series has it.
+    - What Proton does with a guest's answer whose SEQUENCE is above or below the row's, and with an answer to a date that was cancelled then put back.
+    - Whether an edit in the web app keeps the `SCHEDULE-AGENT` of a guest, and how the web app shows a meeting pcb wrote.
+  - For the live check, about calendar apps and guests:
+    - How the emails of a series and of one date show in Gmail, Outlook and Proton, a moved date told before a series email that only cancels another included.
+    - What Thunderbird and Apple Calendar show for `SCHEDULE-STATUS=5.1`.
+    - How long Thunderbird waits for a save that emails guests: up to 570 s by pcb's budgets.
+    - What Thunderbird does when moving a meeting to another calendar is refused, when its "notify attendees" box is unticked (pcb emails all the same), and when its own attendee line is dropped.
+  - Accepted limits a person could meet:
+    - While a save is unfinished, its meeting takes no other (503): up to about a day when Proton answers but keeps failing, longer when it cannot be reached.
+    - While a save sends its emails, the calendar's other saves wait, and are a 503 after 20 s.
+    - A change made in the web app while a save is unfinished is overwritten by what the guests were told. A guest who accepts the new time in that window with the answer they already had has it put back to "not answered".
+    - A stop of pcb right between recording a send and making it leaves that guest not told. One between two records can repeat a line of the activity.
+    - Up to four unsent drafts per save can stay in Proton Mail when Proton does not say whether it made them.
+    - Changes made while the switch was off, and dates cancelled in the web app, are not known to pcb: a guest's calendar may ignore a later email about such a date.
+    - A series all of whose dates are deleted counts as over: its guests are told nothing more.
+    - After a date is deleted and a guest taken off, adding somebody later sends those who stay one update that changes nothing.
+    - Changed dates whose series is gone can only be deleted, and past six at once nobody is told.
+    - An app that sends back an occurrence with the guests it had before the series' changed gets `pcb:attendee-change` until it reads the meeting again.
+    - An address at a domain that does not exist is not refused: Proton takes the email, and only the bounce in the mailbox says so (`spec/experiments/E24-organizer-live.md`, F2).
+    - An agent's change to a meeting with guests still tells them nothing.
 - Several accounts are fake-only by the author's choice (2026-11-12: no second Proton test account): two users on `protontest` prove the routing, isolation, side-by-side serving and one account's CAPTCHA not stalling another; nothing live exercises two real sessions (Proton's per-session rate limits and the shared login guard under real latency are assumed).
 - M2 live session (E04, E05, E07): `pcb-lab probe feed` is built; the run (`spec/HUMAN-CHECKS.md`, "M2 live session") took place on 2026-11-13 and is not written up yet, so the experiments are still source-based. Markers on the feed, cursors, ETag stay `[assumed]` until the write-up.
 - E06 (rate limits) is **dropped** (decision 2026-11-14): deliberate bursts on the only test account would risk locking it for a number the design does not need, since pcb already paces itself (4 requests a second, burst 8, pages of 100) and honours `Retry-After`; no 429 or `Retry-After` appeared in any recorded live run (about 20 logins, the M2 watch, steps 6 and 7, the 2026-11-14 cold sync). A 429 met later is handled and logged; revisit only if one shows up. E16 is not started (SPEC §17). E12 to E14 are written up; their live run (step 6) is done (2026-11-13; 2026-11-14 report).

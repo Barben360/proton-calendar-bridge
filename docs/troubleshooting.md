@@ -41,6 +41,7 @@ pcb doctor
 | A calendar stays read-only in Thunderbird while `pcb calendar list` shows it `read_only` false | Thunderbird keeps a read-only flag it once got (an edit share before 0.7.1, or rights given later) | Untick "Read Only" in the calendar's properties. [Read-only in Thunderbird](thunderbird.md#when-a-calendar-stays-read-only-in-thunderbird) |
 | Thunderbird disables a calendar after an edit | A refused write (403) on a calendar without offline support | Enable the calendar again, check "Offline support", look for `refused a CalDAV write` in the log. [Writes](thunderbird.md#when-thunderbird-disables-a-calendar) |
 | An attendee's participation status reverts | Proton keeps the attendee's stored line | Change it in the Proton web app. [What Proton changes](thunderbird.md#what-proton-changes) |
+| A meeting with guests is not saved; `refused a CalDAV write` in the log with a `pcb:` code | pcb could not, or would not, change its guests or email them | The line of that code in [meetings with guests](#a-meeting-with-guests-is-not-saved) |
 | Thunderbird shows a conflict dialog (412) | The event changed elsewhere meanwhile | Choose in the dialog. [503 and 412](thunderbird.md#503-and-412-answers) |
 | The container restarts in a loop | A fault exit 10 (repair) or 20 (may pass); Docker restarts after both | Stop it, `docker compose run --rm --no-deps --entrypoint pcb pcb doctor`, start it. [Container](container.md#when-the-container-stops-or-restarts-in-a-loop) |
 | `pcb serve` exits 20 in the container | `/data` not writable by 65532, or `config`/`state` not 0700 | [Prepare /data](container.md#prepare-data) |
@@ -80,6 +81,25 @@ pcb doctor
 | Windows: exit 20, `the control pipe's name is still held, and nothing answers on it` when `pcb-ui` or `pcb serve` starts | The previous `pcb-ui` or `pcb serve` of this state is still ending (a restart), or a process holds the pipe's name without serving it | Wait a moment and start again; if it persists, another process holds the name: set `PCB_STATE_DIR` to another directory |
 | An agent gets `3 occurrences from … to …` but no title, time or event | Its MCP client gives the model only the text of a result | `pcb mcp legacy on`. [Agents](agents.md#results) |
 | Windows: `pcb doctor` warns `the Windows time zone … has no IANA name in pcb's table`, or `the Windows time zone cannot be read` | pcb has no IANA name for this Windows time zone, so agents get times with UTC offsets | Set `[mcp] timezone` in `config.toml` to your zone, such as `Europe/Paris` |
+
+## A meeting with guests is not saved
+
+Your calendar app shows an error, or keeps the change to itself; the code is in `pcb serve`'s log, on the line `refused a CalDAV write`. pcb emailing your guests has no command or button yet, so for now only `pcb:attendee-change` and `pcb:invitation` can happen to you.
+
+| Code | What it means | What to do |
+|---|---|---|
+| `pcb:attendee-change` | You added or removed a guest and pcb does not email guests for this account; or, when it does, you changed the guests of one date of a series only, a date whose series no longer exists, or a guest without an email address | Change the guests in the Proton web app. When pcb emails guests, change them on the whole series |
+| `pcb:invitation` | Somebody else organizes this meeting | Ask the organizer. You can still change your reminders, and [answer](thunderbird.md#answering-invitations-from-thunderbird) |
+| `pcb:guest-unreachable` | Proton cannot send to a guest you added. Nothing was saved | Correct the address, or remove that guest |
+| `pcb:too-many-guests` | The meeting has more guests than your Proton account may invite, or the change would email more than 300 people. Nothing was saved | Remove guests, or make the change in the Proton web app |
+| `pcb:invites-move` | You moved a meeting with guests to another of your calendars. Moving it would cancel it and invite everyone again | Leave it in its calendar |
+| `pcb:invites-address` | The Proton address of this calendar is disabled, so nothing can be sent from it. Nothing was saved | Enable the address in your Proton account's settings |
+| `pcb:invitation-not-sent` | The email did not leave, so the change was not saved | Save it again. The log says why it did not leave |
+| `pcb:invitation-outcome-unknown` | Proton did not say whether the email left. The change is not saved yet | Do not save it again yet: pcb checks by itself. Look in Proton Mail's Sent folder. If the email is there, pcb saves the change; if it is still a draft after 15 minutes, pcb deletes it, and you can save again |
+| `pcb:invitation-in-flight` | Your last change to this meeting is not finished, or another email of yours is being sent | Try again after 30 seconds. If it lasts, `pcb status` shows whether pcb reaches Proton: pcb finishes the first change by itself |
+| `pcb:too-many-invitations` | You sent 30 emails to guests within the hour, or to 300 people within the day | Wait: at most an hour for the first limit, a day for the second |
+
+The codes about your answers to other people's invitations, `pcb:invitation-occurrence` and `pcb:too-many-answers` among them, are in [Thunderbird](thunderbird.md#answering-invitations-from-thunderbird), and the other reasons a save is refused in [writes pcb refuses](thunderbird.md#writes-pcb-refuses).
 
 ## pcb-ui needs OpenGL 2.0
 

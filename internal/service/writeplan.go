@@ -132,7 +132,7 @@ const (
 	RefuseInvitationOutcomeUnknown = "pcb:invitation-outcome-unknown"
 	// RefuseInvitationInFlight (503): the meeting's last save is not finished,
 	// or the account's sending turn did not come within the pre-send budget.
-	// RetryAfter is until that save's next try.
+	// That save is tried again at once (askInvite); RetryAfter is askInviteAgain.
 	RefuseInvitationInFlight = "pcb:invitation-in-flight"
 	// RefuseTooManyInvitations (429): beyond maxInviteEmails an hour or
 	// maxInviteRecipients a day. RetryAfter is until this save fits.

@@ -64,12 +64,12 @@ Single-valued properties (`UID`, `DTSTAMP`, `DTSTART`, `DTEND`, `DURATION`, `RRU
 | `RDATE` | refused | | `pcb:rdate`: no Proton equivalent |
 | `EXRULE` | refused | | `pcb:exrule`: no Proton equivalent |
 | `SEQUENCE` | routed (maybe transformed) | SS | 1 to 9 digits, else `pcb:bad-data`; written bare (`SEQUENCE:n`, a parameter is a Proton 500, research A.4); value rules in §6 |
-| `ORGANIZER` | routed | SS | a new exception of a series with attendees takes the master's line; another address there → `pcb:attendee-change` (§7) |
+| `ORGANIZER` | routed | SS | a new exception of a series with attendees takes the master's line; another address there → `pcb:attendee-change` (§7); with invites on, a meeting's is always the calendar's address, with its display name (§7) |
 | `X-PM-CONFERENCE-ID` | routed | SS | M4-R6 |
 | `STATUS` | routed | CS | `STATUS:TENTATIVE` stripped (Proton refuses it with 2000, research A.4); CONFIRMED and CANCELLED kept |
 | `TRANSP` | routed | CS | |
 | `COMMENT` | routed | CE | needs the row's calendar session key on update: a row created without a CE part (no `CalendarKeyPacket`) refuses a first COMMENT with `pcb:unsupported-change` (M4-R13) |
-| `ATTENDEE` | routed | AT | `X-PM-TOKEN` stripped from the incoming line; the stored line (with its token) is kept; adding or removing an attendee → `pcb:attendee-change`; parameter edits (ROLE, CN, PARTSTAT, RSVP) ignored, stored line kept (M4-R9), but for the account's own PARTSTAT on an invitation while its answers switch is on (§8); any attendee on a new event → `pcb:attendee-change`; rules for new exceptions in §7 |
+| `ATTENDEE` | routed | AT | `X-PM-TOKEN` stripped from the incoming line; the stored line (with its token) is kept; adding or removing an attendee → `pcb:attendee-change`; parameter edits (ROLE, CN, PARTSTAT, RSVP) ignored, stored line kept (M4-R9), but for the account's own PARTSTAT on an invitation while its answers switch is on (§8); any attendee on a new event → `pcb:attendee-change`; rules for new exceptions in §7. With invites on, attendees are added and removed (§7) |
 | `SUMMARY`, `DESCRIPTION`, `LOCATION`, `CREATED`, `LAST-MODIFIED`, `CLASS`, `URL`, `GEO`, `PRIORITY`, `CATEGORIES`, `ATTACH`, `CONTACT`, `RESOURCES`, `RELATED-TO`, `REQUEST-STATUS` | routed | SE | the "rest" rule: every VEVENT property not named elsewhere in this table goes to SE (research B.1, F) |
 | `X-MOZ-*` at VEVENT level (`X-MOZ-GENERATION`, `X-MOZ-LASTACK`, `X-MOZ-SNOOZE-TIME*`, `X-MOZ-SEND-INVITATIONS`…) | routed | SE | kept byte for byte on later pcb edits; whether the Proton web app keeps them after its own edit: E13 |
 | any other `X-` property, any unknown IANA property | routed | SE | as above |
@@ -153,6 +153,7 @@ Other row fields:
 - The value written is max(incoming, stored).
 - It becomes stored + 1 when the shared signed content changes (DTSTART, DTEND, RRULE, EXDATE or RECURRENCE-ID, compared by meaning: instants and zones, EXDATE as a set, RRULE parts in any order, `INTERVAL=1` as absent) and the client did not bump it.
 - No bump on text-only or alarm-only edits.
+- With invites on, a meeting's rows follow the emails instead: SPEC §9 (Meetings with guests) says which number each email and each row gets. An `EXDATE` alone raises that date's number, not the series' row's.
 - An exception's SEQUENCE is at least its master's (Proton refuses less with 2001, research A.4).
 - Every master pcb writes carries a SEQUENCE: the value above, `0` when neither the client nor the stored row has one. Why: Proton refuses (2001) an exception of a master whose shared signed part has no SEQUENCE, whatever the exception's; Thunderbird creates series without one [verified: live 2026-11-13, `HUMAN-CHECKS.md` 6.3 D7; `TestAMovedOccurrenceOfASeriesWithoutSequenceIsWritten`, `TestEveryWrittenMasterCarriesASequence`]. A master stored without one (another client's) gets `SEQUENCE:0` when it is written anyway, and with any write to its series (an exception created, updated or deleted), first in the same call, its body otherwise unchanged; an unchanged body still sends nothing [verified: `TestASeriesWriteGivesAMasterWithoutSequenceItsSequence`, `TestAnExceptionEditUnderAMasterWithoutSequenceIsWritten`; Proton's refusal of an exception update or delete under such a master is assumed from the create's, not seen live]. The fake refuses an exception create and an exception update under such a master (2001); the update's refusal is [assumed, not measured live]. A client re-sending the master without its served `SEQUENCE:0` changes nothing (the stored value is kept). An exception keeps the rules above (written when the client or the row has one, or when its master's is above 0): Proton takes an exception without SEQUENCE once its master has one [assumed: the live bisection sent exceptions with `SEQUENCE:0` only; the next live D7 check measures it].
 - If Proton drops an unbumped text edit (research A.4 [conflict]), the read-back does not show it and the PUT answers 503, never 2xx (`TestDroppedEditIsNeverASuccess`); live check in `HUMAN-CHECKS.md` §6.
@@ -170,7 +171,26 @@ Other row fields:
 
 A row whose parts and notifications do not change gets no operation; a body that changes nothing sends no call and answers 204.
 
-Attendees: adding or removing one (compared by address, case-folded) is `pcb:attendee-change`. A new exception must carry its master's attendee set (Thunderbird copies it): it is written with the master's stored ATTENDEE lines (their `X-PM-TOKEN` included), the master's ORGANIZER line and statuses (live check: Proton accepts tokens reused on another row). pcb never sends invitations or updates: attendees are not notified in v1.
+Attendees: adding or removing one (compared by address, case-folded) is `pcb:attendee-change`. A new exception must carry its master's attendee set (Thunderbird copies it): it is written with the master's stored ATTENDEE lines (their `X-PM-TOKEN` included), the master's ORGANIZER line and statuses (live check: Proton accepts tokens reused on another row). Nobody is notified. All this holds with the account's invites switch off, the default, on the compatibility URLs, in a calendar the account does not own, and for agents.
+
+**With invites on** (on the account's own URLs, in a calendar it owns and may write; nothing turns the switch on yet), the account's own meetings are written so. Whom each save tells, and in which order: SPEC §9.
+
+| Line | What pcb writes |
+|---|---|
+| `ORGANIZER` | the calendar's address, with its display name as `CN`, whatever address of the account the body names; another person's, on an event with attendees → `pcb:invitation` |
+| `ATTENDEE` of the account | dropped, under any spelling of its addresses: never stored, never emailed |
+| `ATTENDEE` added | `CN` (the address when absent), `ROLE=REQ-PARTICIPANT` unless the body says `OPT-PARTICIPANT`, `RSVP=TRUE`, `X-PM-TOKEN` (the SHA-1 of the UID and of Proton's canonical form of the address), and its `SCHEDULE-AGENT` when it is `CLIENT` or `NONE`. Two spellings of one address are one guest. One without an email address → `pcb:attendee-change` |
+| `ATTENDEE` kept | the stored line, as with the switch off |
+| `ATTENDEE` removed | the line goes from the row, and from every occurrence that has the series' guests |
+| on a changed occurrence | the series' guests, all of them: a guest more or less on one occurrence → `pcb:attendee-change`. One whose guests already differ in Proton is left as it is while nobody is told of it |
+| `PARTSTAT` | the row's own statuses, never the body's. A new time or rule puts them back to `NEEDS-ACTION`; a new occurrence row starts so when it moves, else with the series' |
+| `EXDATE` | the date's cancellation. The row's exception, if any, is deleted with it; an exception row the save does not name (made in Proton meanwhile) stays |
+| `SCHEDULE-AGENT` | `CLIENT` or `NONE` on a guest the app adds is stored and served back, and pcb never emails that guest. pcb no longer adds `CLIENT` when it serves the meeting |
+| `SCHEDULE-STATUS` | `5.1` served on a guest who stays and was not told; never stored, never read as a change |
+
+[verified offline: `TestPlanInviteOrganizer`, `TestPlanInviteFiltersOwnAndDuplicates`, `TestPlanInviteRole`, `TestPlanInviteScheduleAgent`, `TestInviteGuestsOfASeries`, `TestPlanInviteDateOfOtherGuests`, `TestPlanInviteSeriesRefused`, `TestInviteKeepsADateMadeMeanwhile`, `TestNotToldGuestIsServed`]
+
+An update of the row also carries, as Proton's web app sends them, `AddedProtonAttendees` (the event's key, encrypted to each added guest who has a Proton account: Proton took it from pcb, `spec/experiments/E24-organizer-live.md`), `RemovedAttendeeAddresses` (the guests removed) and `CancelledOccurrenceContent` (the signed part of the one occurrence cancelled, when a guest has a Proton account). The last two were read from source and never sent to the real Proton.
 
 Answering an invitation (§8, invitations design §6.3) is a series answer only: the master's PARTSTAT for the account is the answer; each exception row that carries the answering address's attendee has its status reset with it. An exception may come back with its row's status or, for the address that answers, with the series' new answer. An exception row whose PARTSTAT changes to anything else (the series' old answer and another address's included), or a new exception that is its occurrence but for PARTSTAT (at its `RECURRENCE-ID`, an occurrence of the rule, same length, the master's other lines), is one occurrence answered: `pcb:invitation-occurrence`, reason `answering one occurrence is not supported yet: answer the whole series`. Any other new exception of an invitation is `pcb:invitation`, as in phase 1.
 
@@ -191,6 +211,8 @@ The executor reads the UID's rows from Proton (`ListByUID`) before planning. The
 | `pcb:personal-part` | a row holds a personal part (per-user data, such as alarms stored before they moved to `Notifications`): an update never re-sends it (§5), and what Proton does to a part left out is live check L.4 #10; reason `this event has per-user data pcb cannot rewrite yet`. Lifted once L.4 #10 passes | M4-R29, audit write-I3 |
 | `pcb:misrouted-stored-line` | a stored signed part holds a property that belongs in an encrypted part (we would sign it in clear) | M4-R16, R19 |
 | `pcb:proton-refused` | Proton refused the call or one entry, and the read-back shows no concurrent change by someone else and not every operation done; other entries of the same call may have landed, so Proton can hold part of the change (a half-applied series edit is answered 403 and the client's next read shows it); the reason gives Proton's code only (audit write-M3; SPEC §8.1 step 9) | M4-R34 |
+
+With invites on, a save that emails guests has refusals of its own. 403: `pcb:guest-unreachable`, `pcb:too-many-guests`, `pcb:invites-move`, `pcb:invites-address`, `pcb:attendee-change` (§7), and `pcb:invitation` for another person's `ORGANIZER`. Not refusals of the change but of the moment: 502 `pcb:invitation-not-sent`, 504 `pcb:invitation-outcome-unknown`, 503 `pcb:invitation-in-flight`, 429 `pcb:too-many-invitations`. When each comes: SPEC §9 (Meetings with guests).
 
 A DELETE skips the trust checks (placeholder, undecryptable, not ours, unverified, untrusted key) and `pcb:personal-part`: it re-signs nothing and leaves no part behind, so an event one cannot read or rewrite can still be deleted (M4-R27). Only the write gate refuses it. Someone else's invitation still to come and not declined is declined first when the request came on the account's own URL without `Schedule-Reply: F`, the answers switch is on and the account can answer it: the REPLY and its status (Answers, below), then the DELETE, in one request (decision 0028). An answer that fails is the answer's refusal and the rows stay.
 

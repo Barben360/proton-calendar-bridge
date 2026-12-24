@@ -72,11 +72,11 @@ bit; the other members' events are read, not edited, and not verified);
 read-only for subscribed and holidays calendars and for view-only shares; login with password, password + TOTP, or two-password mode (a mailbox
 password after the 2FA code, never stored) [decided 0010, 0021]; a CLI for everything about the bridge itself (install, service,
 login, status, doctor, CalDAV client credentials, uninstall); several Proton
-accounts in one process (M6, decision 0014); a desktop app for Linux, `pcb-ui` (M7, decision 0015: tray, account window, add-account wizard, notifications); an MCP adapter for agents (M8, decision 0016: stdio and remote, grants per agent, login finished by the person, §12); a container image; Linux amd64 and arm64, and Windows amd64: both binaries, `pcb-ui` started at login and `pcb` through it or on the files (decision 0018, live check `spec/HUMAN-CHECKS.md` step 12), from a zip or a per-user MSI (decision 0020); invitations served as invitations and answered from a calendar app or an agent, one REPLY email per answer, behind a per-account switch off by default (decision 0025); invitations sent to a SimpleLogin alias added, kept up to date and answered as the alias, behind a second such switch (decision 0027). Those are the supported platforms; macOS 13 or later runs both binaries,
+accounts in one process (M6, decision 0014); a desktop app for Linux, `pcb-ui` (M7, decision 0015: tray, account window, add-account wizard, notifications); an MCP adapter for agents (M8, decision 0016: stdio and remote, grants per agent, login finished by the person, §12); a container image; Linux amd64 and arm64, and Windows amd64: both binaries, `pcb-ui` started at login and `pcb` through it or on the files (decision 0018, live check `spec/HUMAN-CHECKS.md` step 12), from a zip or a per-user MSI (decision 0020); invitations served as invitations and answered from a calendar app or an agent, one REPLY email per answer, behind a per-account switch off by default (decision 0025); invitations sent to a SimpleLogin alias added, kept up to date and answered as the alias, behind a second such switch (decision 0027); the guests of the account's own meetings invited and kept up to date by email when a calendar app saves the meeting, behind a third switch that nothing turns on yet (§9). Those are the supported platforms; macOS 13 or later runs both binaries,
 tested in CI only (decision 0026).
 
 Not planned (not designed here): REST API, `.ics` feeds, event
-commands in the CLI (Thunderbird is the client), auto-update (pcb only tells that a newer stable release exists, decision 0019), managing shares (inviting, accepting, the member list), organising meetings with attendees (sending invitations, updates and cancellations, CalDAV scheduling: phase 3 of decision 0025), answering one occurrence,
+commands in the CLI (Thunderbird is the client), auto-update (pcb only tells that a newer stable release exists, decision 0019), managing shares (inviting, accepting, the member list), scheduling inboxes and outboxes (RFC 6638), answering one occurrence,
 FIDO2, CardDAV, macOS/Windows service management (`pcb-ui` runs on Linux, Windows (decision 0018) and macOS (decision 0026)). The desktop app
 `pcb-ui` is built (M7; "GUIs not planned" before M6, "planned" before M7), designed in
 `spec/designs/2026-11-12-multi-account-and-ui-design.md`. MCP is built (M8; "not planned"
@@ -239,9 +239,13 @@ a second account is a second `service.Local` in the same process, held by
   `TestSignOutNamesTheAnswersItDropped`]. `aliases.sealed` (what pcb keeps of the invitations sent to an alias) is wiped
   after `answers.sealed`, by the same rules, and the aliases switch is reset to off; their events stay in the calendar
   [verified: `TestLogoutWipesAliases`, `TestLogoutAliasesWipeFailureIsReturnedAndRetried`]. `invites.sealed` (the journal
-  of the emails to a meeting's guests, begun only with the invites switch on) is wiped after `aliases.sealed`, by the same rules, and the invites
-  switch is reset to off [verified: `TestLogoutWipesInvites`,
-  `TestLogoutInvitesWipeFailureIsReturnedAndRetried`]. `pcb account remove` signs
+  of the emails to a meeting's guests, §7.1) is wiped after `aliases.sealed`, by the same rules, and the invites
+  switch is reset to off. What it dropped is `LogoutResult.InvitesDropped` (`--json` `invites_dropped`, absent when none:
+  `{not_sent, outcome_unknown, not_recorded, not_told, unreadable}`, the zero ones omitted): the unfinished saves of meetings by
+  what became of their emails (none left; one may have; the guests were told and Proton does not hold it), those pcb stopped
+  trying to finish included, then the guests an email did not reach. The same three name it, after the answers [verified:
+  `TestLogoutWipesInvites`, `TestLogoutInvitesWipeFailureIsReturnedAndRetried`, `TestLogoutCountsTheInvitationsItDrops`,
+  `TestLogoutNamesTheInvitationsItDropped`, `TestUninstallNamesTheInvitationsItDropped`]. `pcb account remove` signs
   out, then deletes the directory, confirmed as `logout --yes` is (`--non-interactive` without `--yes`:
   exit 10); a sign-out the store refuses keeps the directory, and calls in flight finish first;
   a CalDAV request does not wait for a removal: the account being removed is skipped (R39)
@@ -279,7 +283,9 @@ a second account is a second `service.Local` in the same process, held by
   `TestSetAliasesNeedsMail`, `TestSetAliasesOnAndOff`, `TestSetAliasesOffStopsReading`, `TestAccountAliasesOnExit10`,
   `TestAccountListAliasesColumn`]. The invites switch (pcb emailing the guests of meetings), stored as `invites: true`
   (absent: off, the default; counted only with answers on), is shown as `invites` by `pcb account list --json`, but no
-  command or window turns it on yet [verified offline: `TestSetInvitesNeedsAnswersAndMail`, `TestAccountInvitesNeedsAnswers`].
+  command or window turns it on yet. On needs the answers switch on, and Proton to allow mail; answers off turns it off too. Off
+  writes at once and waits for nothing: what becomes of the emails under way is in §9 (Unfinished saves of meetings) [verified offline:
+  `TestSetInvitesNeedsAnswersAndMail`, `TestAccountInvitesNeedsAnswers`, `TestAnswersOffTurnsInvitesOff`].
 - **Daemon wiring** is `internal/daemon` (one entry point, `daemon.Run`: Hub.Serve, control socket,
   CalDAV listener with TLS, the 5 s drain), used by `pcb serve` and, later, `pcb-ui`; it follows the
   `cli` import rule and owns no account (the caller opens and closes the Hub, and closes it only after
@@ -816,6 +822,7 @@ Layout v2 (M6, decision 0014; `internal/store/layout.go`, `internal/service/hub.
   serve.lock  sync.lock  layout.lock  sealer.lock  login.lock  last-login  layout.json  sealer-choice.json  pcb.sock  tls/  logs/
   accounts/<local-id>/
     state.json  state.lock  secrets.sealed  secrets.lock  clients.json  clients.lock  pcb.db (+ -wal, -shm)  sync.lock
+    answers.sealed  answers.lock  aliases.sealed  aliases.lock  invites.sealed  invites.lock
 ```
 
 - `<local-id>`: 8 random lowercase hex characters, drawn when an account is added and never reused
@@ -835,6 +842,23 @@ Layout v2 (M6, decision 0014; `internal/store/layout.go`, `internal/service/hub.
   under its M5 name, ruling R7: held by the serving process, and by `OpenHub` while it migrates), `layout.lock`
   (serialises migrations), `sealer.lock` (M7: held while the first seal creates the keyring item, §7.3), `login.lock` and `last-login` (the login guard, shared by every account).
   `logs/pcb-ui.log` and `logs/pcb-ui.log.1` are `pcb-ui`'s own log (§15).
+- `invites.sealed` is the journal of the emails to a meeting's guests (§9; `internal/store/invites.go`): sealed as `secrets.sealed` is, without a
+  generation mirror, begun by the first save that emails guests, removed once it holds nothing, wiped by a logout (§4.1)
+  [verified: `TestInvitesRoundTrip`, `TestInvitesEmptyRemovesFile`, `TestInvitesUnreadableFailsClosed`]:
+
+  | Record | What it holds | Until |
+  |---|---|---|
+  | an unfinished save | the calendar, the UID, the title, the sending address; each email whole (its guests' addresses, subject, text, calendar file) with its draft's ID and what became of it; the meeting to write; the guests' answers; the next try | it is finished, or given up |
+  | a save given up | the same, and the guests its emails reached | nobody is left who holds something else than Proton does (§9), or the meeting is over |
+  | a guest not told | the calendar, the UID, the title, the address, the date | they are told, or need not be any more (§9), or the meeting is over |
+  | a meeting deleted with a cancellation | the UID and the SEQUENCE, no title and no address | the meeting is over |
+  | the last number told of what no row says | the UID, the date or none, the SEQUENCE, no title and no address | the date or the series is over |
+  | an email sent, for the rate | the time and the number of recipients | 24 h |
+
+  For a series without end, "over" is one year after the save, but for a guest not told, who then stays until one of the
+  other ends. What is over is no longer shown at once, and leaves the file when it is next written [verified:
+  `TestInvitesUpdateDropsOldCounts`, `TestInvitesUpdateDropsEndedNotTold`, `TestInvitesUpdateDropsEndedGivenUp`, `TestInviteForgetsACancellation`]. What the emails became is also in the
+  activity, in `answers.sealed` (its last 100 entries, titles and addresses included).
 - **Migration.** A state with no `layout.json` and account data at the root (`state.json`, `secrets.sealed`,
   `clients.json`, `pcb.db`, `-wal`, `-shm`: data files only, locks do not count, R6) is the M5 layout. The first
   command that opens the state (`pcb doctor` does not: it reads both layouts and never writes)
@@ -1278,8 +1302,9 @@ ignored (M4-R9). Refused (each with its code in `spec/mapping.md`):
   `TestAStoredDTSTARTOffItsRuleIsEditedUnlessTheWriteMovesIt`];
 - floating date-times, TZIDs Go's zone database cannot resolve;
 - adding or removing attendees, any attendee on a new event, a new
-  occurrence whose attendees differ from its series' (invitations are not
-  planned; pcb never notifies attendees);
+  occurrence whose attendees differ from its series': with the invites switch
+  off, pcb never notifies attendees. With it on, guests are added, removed and
+  told, and other refusals apply (§9, Meetings with guests);
 - bodies that are not one VCALENDAR of VEVENTs of one UID, or over 100
   VEVENTs;
 - events pcb cannot rewrite faithfully or safely: placeholders,
@@ -1319,7 +1344,7 @@ writes (PUT, DELETE) since M4.
   switch on, an event whose `ORGANIZER` is one of the account's addresses is served with `SCHEDULE-AGENT=CLIENT` on
   every `ATTENDEE` (any earlier `SCHEDULE-AGENT` replaced; `ical.ScheduleAgentClient`, at render time, never stored):
   RFC 6638 §7.1's "the client sends", so Thunderbird keeps emailing the attendees of the person's own meetings
-  itself, as without the switch (invitations design §6.2). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
+  itself, as without the switch (invitations design §6.2); not where pcb emails them (Meetings with guests, below). PUT and DELETE on a collection, PROPPATCH and MKCALENDAR: 405. Not built:
   the rest of RFC 6638 scheduling (inboxes, outboxes) [verified: the contract tests listed in E08, "What the bridge
   does (M3)"], nor 507 paging: a report is answered whole or, past a limit, 507 [source: ruling M3-R23; no test asserts the absence of paging].
 - Thunderbird is the reference client: its requests and failure modes were read from
@@ -1439,11 +1464,51 @@ writes (PUT, DELETE) since M4.
   `TestAnswerEqualPartstatIsNotEnough`, `TestSameAnswerToTheMovedMeetingIsGiven`,
   `TestEmailOfTheEarlierAnswerOutlivesThePUT`].
 - Meetings with guests (design `spec/designs/2026-12-20-invites-design.md`;
-  `internal/service/invites.go`, `inviterun.go`). With the account's invites switch on, which no command or window turns
-  on yet, a PUT or a DELETE on its own URLs that its guests must be told of emails them, then writes. An occurrence changed or
-  deleted alone is told alone, with its `RECURRENCE-ID`; anything about the series goes with the dates changed in it
-  [verified offline: `TestPlanInviteSeries`, `TestInviteMoveOccurrence`, `TestInviteDeleteOccurrence`]. A save sends at most six
-  emails: past that, the guests who stay get the whole series once [`TestPlanInviteManyOccurrences`].
+  `internal/service/invites.go`, `inviteplan.go`, `inviteseries.go`, `inviterun.go`). With the account's invites switch on, which no command
+  or window turns on yet, a PUT or a DELETE that the guests of the account's own meeting must be told of emails them from the
+  calendar's address, then writes: on the account's own URLs, in a calendar it owns and may write. There its meetings are served without the forced
+  `SCHEDULE-AGENT=CLIENT`, so that the calendar app leaves the emails to pcb; everywhere else nothing changes [verified offline:
+  `TestInvitesSwitchEmailsTheGuests`, `TestInvitesViewOnTheAccountsOwnURLsOnly`, `TestInvitesViewNotInASharedCalendar`]. None of this has run
+  against the real Proton. What was measured there is that it takes the emails and a new meeting's guests as pcb makes them
+  (`spec/experiments/E24-organizer-live.md`); what only a live run can settle is in `spec/OPEN.md`.
+
+  A save goes in this order:
+
+  1. It is planned on the rows just read, like any other. One that emails nobody waits for no turn: it is an ordinary write, once a
+     guest it adds is looked up [`TestInviteQuietGuestIsStored`].
+  2. It waits up to 20 s for the account's turn to send, shared with the answers to invitations. The switch must still be on
+     then, and no earlier save of the meeting unfinished [`TestInviteChangedWhileWaitingItsTurn`].
+  3. Proton is asked about the guests, for up to 60 s, the calendar left free meanwhile: their canonical addresses, how many
+     guests the account may invite, and how the email to each is encrypted [`TestInviteLookupLeavesTheCalendarFree`, `TestInviteLookupsAreBounded`].
+  4. It is planned again on the rows Proton holds by then. If it would now tell other guests, or something else, it is a 412.
+  5. It is refused if it must be (table below). Up to here nothing is sent, written or recorded, and a client that hangs up ends
+     the save; from here on nothing stops it.
+  6. It is recorded in the journal (`invites.sealed`, §7.1), as is every step from here on, before it is made. A new meeting, or a row a date
+     needs for its email, is made without its guests.
+  7. The emails leave, one per group of guests, so that those of a group see each other: a cancellation to those taken off, an update to those who stay, an
+     invitation to those added; then the dates told alone, the cancelled ones first. All of them have 90 s.
+  8. The change is written with its guests, or the meeting deleted.
+
+  [verified offline: `TestInviteEndToEnd`, `TestPlanInviteNewMeeting`, `TestInviteRestartAtEachStep`]. A save sends at most six
+  emails: past that, the guests who stay get the whole series once [`TestPlanInviteManyOccurrences`, `TestInviteSixEmails`].
+
+  Whom it tells of a meeting:
+
+  | The save | The email |
+  |---|---|
+  | makes the meeting, or adds a guest | an invitation to those added; the others get nothing, unless something they see changes too |
+  | changes the title, the place, the description, the conference link, the time or the rule | an update to those who stay. A new time or rule raises SEQUENCE and puts their answers back to "not answered"; the rest does neither |
+  | takes a guest off | a cancellation, to them alone; with the last one gone the meeting stays, without guests |
+  | deletes the meeting | one cancellation of all of it, to every guest |
+  | changes alarms, `TRANSP`, a client's own lines (`X-MOZ-*`) or a guest's `PARTSTAT` | none |
+  | is about a meeting that was over and still is (an all-day one: 12 h after its end at midnight UTC) | none |
+  | deletes a meeting pcb cannot prove to be the account's, or whose email it cannot write (an unknown time zone) | none; the activity and the log say so |
+
+  [verified offline: `TestPlanInvite`, `TestVisibleChanges`, `TestPlanInviteOver`, `TestInviteDeleteOfAnUnprovenMeetingIsSaid`,
+  `TestInviteUnwritableEmail`]. An occurrence changed or deleted alone is told alone, with its `RECURRENCE-ID`; anything about the
+  series goes with the dates changed in it [`TestPlanInviteSeries`, `TestInviteMoveOccurrence`, `TestInviteDeleteOccurrence`]. A
+  guest the app adds with `SCHEDULE-AGENT=CLIENT` or `NONE` is stored, and never emailed by pcb, not even later
+  [`TestPlanInviteScheduleAgent`]. How the guests' lines are written: `spec/mapping.md` §7.
 
   What the guests get when a date is dropped or brought back, unless an email about the whole series says it already or the
   date is over (then nothing) [verified offline: `TestPlanInviteSeries`, `TestInviteRestoreOccurrence`,
@@ -1467,11 +1532,10 @@ writes (PUT, DELETE) since M4.
   | the CANCEL of a guest taken off | above the dates they know, those cancelled included; a number kept for another guest does not count; the row does not follow, and the journal keeps the number |
   | the invitation of a guest added | the row's; when the journal keeps a higher number for the series, that one: the row takes it, and those who stay get the series at it in the same save |
 
-  The journal keeps the last number told of what no row says: a date cancelled or back on the rule, and a series one of whose
-  guests was taken off. One record each: the UID, the `RECURRENCE-ID` or none, and the number, no title and no address, until
-  the date or the series is over (a series without end: for a year) or a logout. An occurrence brought back goes at the
+  The journal keeps the last number told of what no row says: a date cancelled or back on the rule, a series one of whose
+  guests was taken off, and a meeting deleted, which is newer than its cancellation if it is made again under its UID. An occurrence brought back goes at the
   series' SEQUENCE + 2 at least: pcb may not know of its cancellation (made in the web app)
-  [`TestPlanInviteSequenceNeverGoesDown`, `TestInviteSequenceAcrossSaves`, `TestInviteGuestOffAndOnAgain`].
+  [`TestPlanInviteSequenceNeverGoesDown`, `TestInviteSequenceAcrossSaves`, `TestInviteGuestOffAndOnAgain`, `TestInviteAfterACancellationIsNewer`].
 
   Two limits. What was changed while the invites switch was off is not known once it is on again: a date dropped then may be
   told again below what its guests hold. And a guest added after a date was changed and put back has it at the series' number,
@@ -1489,6 +1553,7 @@ writes (PUT, DELETE) since M4.
   | 403 `pcb:guest-unreachable` | Proton cannot send to a guest the save adds; the reason names them, for the client alone: the log does not |
   | 403 `pcb:too-many-guests` | the save adds a guest to a meeting that then has more than the account's mail setting allows, or one of its emails goes to more, or its emails go to more than 300 guests, a day's limit |
   | 403 `pcb:attendee-change` | the guests of one occurrence would differ from the series', an occurrence off the rule would be made, or changed dates to come whose series is gone would be changed, or one of them left out |
+  | 403 `pcb:invitation` | the event has guests and names another organizer: pcb invites in the account's name only |
   | 403 `pcb:invites-move` | a new meeting whose UID another calendar of the account holds |
   | 403 `pcb:invites-address` | the calendar's address is not active: Proton sends nothing from it |
   | 502 `pcb:invitation-not-sent` | the first email did not leave: a meeting, or an occurrence's row, made for it is deleted again, unless somebody changed it meanwhile (it then stays, without its guests) |
@@ -1498,13 +1563,54 @@ writes (PUT, DELETE) since M4.
 
   Once an email left, the save is a success whatever becomes of the others and of the write. A save under an old ETag whose
   content Proton holds already is a 204: its client had given up waiting. `pcb:invitation-in-flight` is the one answer that
-  does not depend on the switch nor on the URL: while a save of the meeting is in the journal, any other of it, an agent's
-  too, is refused, since the late write would undo it, unless pcb has given that save up
-  (`internal/service/inviteloop.go`) [verified offline: `TestInviteWriteGivenUp`]. If `invites.sealed` cannot be read, a save is a 503 only with invites
+  does not depend on the switch nor on the URL: while a save of the meeting is unfinished, any other of it, an agent's
+  too, is refused, since the late write would undo it. If `invites.sealed` cannot be read, a save is a 503 only with invites
   on and guests on the event, stored or in the body [verified offline: `TestInviteRefusals`, `TestInviteOutcomes`,
   `TestInviteRepeatedPutSendsOnce`, `TestInviteInFlightWhoeverSaves`, `TestInviteJournalUnreadable`,
   `TestInviteUnreachableNeverLogged`]. A series stored without SEQUENCE is given `SEQUENCE:0` before a date is made for its
   email, which Proton asks: after a 502 the same save under the old ETag is then a 412.
+
+  A guest who stays or is taken off, and whom Proton cannot send to, never refuses the save: they are left out of the emails,
+  and the activity names them [verified offline: `TestInviteUnreachableGuestWhoStays`].
+
+  A guest not told is one whose email did not leave while another of the save did. One who stays is served with
+  `SCHEDULE-STATUS=5.1`, which moves the ETag and the sync token and is never stored nor read as a change, and the next save that
+  emails anybody tells them of the meeting as it then is. One whose invitation did not leave is left out of Proton, and has to be
+  added again. The journal forgets them once they are told or off the meeting (on it, for one who was to be added), once it is gone or over, when what they see of
+  it is changed in Proton's web app, which tells them itself, and when invites is turned off [verified offline:
+  `TestNotToldGuestIsServed`, `TestNotToldMovesTheSyncToken`, `TestInviteNotToldIsToldNext`, `TestNotToldAfterAWebEdit`,
+  `TestInvitesOffForgetsThoseNotTold`].
+- Unfinished saves of meetings (`internal/service/inviteloop.go`, `inviteask.go`, `invitegivenup.go`). During `serve`, pcb finishes the
+  saves left in the journal by a stop, a lost answer or a write that failed: all of them when it starts, then each at its next try, 30 s,
+  2 min, 10 min, then every hour after the last one, one at a time and each with a turn of its own. An account without a journal costs nothing
+  [`TestInviteWorkerWithoutAJournal`]. No email is ever sent twice [`TestInviteTakenUpFromTheJournal`]:
+
+  | What the journal says | What the try does |
+  |---|---|
+  | no email left | none is sent any more, since the client was not told that its save succeeded: the rows made for it are deleted, unless somebody changed them, and so is its draft |
+  | an email was being sent | reads its draft back. Sent, it goes on; still a draft 15 min after the send, it is deleted and counts as not sent |
+  | one left, others remain | sends them, unless the meeting (or the date) is over or gone; a guest Proton cannot send to by now is left out. It stops asking for drafts after four that Proton did not answer |
+  | no email remains | writes the change, over an edit made in the web app meanwhile, since that is what the guests were told; an answer a guest gave since stays. A meeting deleted in Proton meanwhile is not made again, and the activity says so |
+
+  [verified offline: `TestInviteOutcomeKnownLater`, `TestInviteLostGuestLeftOut`, `TestInviteTakenUpWithDraftsUnanswered`,
+  `TestInviteRetriedWriteOverWebEdit`, `TestInviteLaterWriteKeepsANewAnswer`, `TestInviteMeetingGoneBeforeTheWrite`,
+  `TestInviteUndoKeepsAnEditedMeeting`]. A save of the meeting refused meanwhile asks for a try at once, at most every 30 s; so does a sync
+  pass that gets through, for the saves whose last try did not reach Proton: back online, they are finished without waiting for their
+  time [`TestInviteInFlightAsksForATry`, `TestInviteBackOnline`, `TestInviteBackOnlineAfterAHang`].
+
+  pcb gives a save up when its meeting is over, after 4 refusals of its write for good, or after 26 failed tries of one step, about a
+  day. A try that Proton did not answer (offline, signed out, a hang) does not count, however long that lasts, unless a pass got through since. When
+  only later emails fail, they alone are given up, and the change is written. A save given up
+  holds up no other, and is kept for what it says: its guests may hold something else than Proton does. The next save or delete that
+  emails anybody also emails every guest it reached, above every number they were told; one that tells nobody leaves the alert. It ends once nobody
+  is left to reach, the meeting is deleted or what guests see of it is changed in Proton's web app, the
+  meeting is over, invites is turned off, or at a logout [verified offline: `TestInviteWriteGivenUp`, `TestInviteOutcomeGivenUp`,
+  `TestInviteLaterEmailsGivenUp`, `TestInviteOfflineIsNeverGivenUp`, `TestInviteLongHangGivesUpNothing`, `TestInviteOnlyItsCallHangs`,
+  `TestInviteAfterAGiveUp`, `TestInviteGivenUpEnds`, `TestInviteGivenUpEndsInTheWebApp`].
+
+  Turning invites off forgets at once the guests not told and the saves given up. A save no email of which left ends as not sent;
+  another is finished [`TestInviteSwitchOffFinishesWhatLeft`, `TestInviteSwitchedOffDuringTheEmails`]. A calendar gone from the account
+  ends its saves, and the activity says what the guests know [`TestInviteCalendarGone`].
 - Unfinished answers (design §6.4; `internal/service/answerloop.go`). During
   `serve`, pcb finishes the answers still in `answers.sealed`: all of them when it starts, then each at its
   next try, 30 s, 2 min, 10 min, then every hour after the last one. One that cannot go on holds up no other.
@@ -2482,6 +2588,7 @@ Control socket (M5, `internal/ctl`; M5-Rpre1, R2, P2 to P5):
 answer whose status Proton acknowledged but whose rows could not be read back (`Unseen`) has `Previous` set to the
 answer's, so it raises no alert although pcb does not know whether Proton holds the status: the alert comes, if at
 all, at its next try (30 s, then the backoff), which reads the rows and writes the status again when they do not show it. Alerts (per account, no calendar): `answer-outcome-unknown` (error) `pcb is checking whether your reply to "<title>" left: Proton did not say (Proton Mail's Sent folder shows it if it did)`, fix `nothing to do: pcb checks again by itself; pcb account answers off stops it`; `answer-not-recorded` (warning; error once `since` is 24 h old or more) `your reply to "<title>" was sent, but Proton has not recorded your answer yet: pcb writes it again`, or, for an answer that sends no email (`SCHEDULE-AGENT=CLIENT`), `Proton has not recorded your answer to "<title>" yet: pcb writes it again`, fix `nothing to do: pcb retries until the event ends; pcb account answers off stops it`; `mail-scope-missing` (error) while `answers_on` and `mail_available` is false (unknown raises nothing) `Proton no longer lets pcb send email for this account: answers from your calendar apps are not sent`, fix `run pcb login; if it stays, run pcb account answers off`. A title is another person's text: the alert shows it on one line, without control or direction-changing characters, cut at 80 characters with an ellipsis, `(no title)` when empty. The MCP `status` tool builds its own alerts and shows none of these. [verified offline: `TestAlertsAnswerOutcomeUnknown`, `TestAlertsAnswerNotRecordedTurnsError`, `TestAlertsAnswerNotRecordedWithoutAReply`, `TestAlertsMailScopeMissingOnlyWhenOn`, `TestAlertsClearWhenNoPending`, `TestAlertsAnswerTitleIsCleaned`, `TestHealthAnswersNeedsTheStatusNotRecorded`, `TestStatusKeepsAnswerTitlesAway`]
+- Meetings with guests (§9; `internal/service/inviteview.go`). `Health.invites_pending` lists what a person may have to act on about the emails to a meeting's guests, `{id, title, state, guests[], since}`: `state` is `outcome-unknown` (the email to `guests` may or may not have left), `not-recorded` (they were told, and Proton does not hold it yet or, once pcb stopped trying, at all) or `not-told` (they were not told of the last change, or not invited; one entry per meeting or occurrence). `id` is the same as long as the entry lasts, across restarts, and tells nothing. Left out: a save being made now, and one no email of which left, unless it was given up; it is empty when the journal cannot be read. Nothing reads it yet: no alert, and no line of `pcb status` or `pcb-ui`, is made of it [verified offline: `TestHealthInvites`]. The activity's entries about these emails hold the guests' addresses, but `AnswersView` does not show them yet: `text` is the title, the entry's kind as it is stored (`guests-not-told`) and the cause.
 - Invitations sent to an alias (decision 0027). `Health.alias_mail_failing_since` is since when, in this process, pcb could not read the mailbox for them or read and write `aliases.sealed` (absent: it can, or the switch is off; the end of Serve is no failure); `alias_file_fix` is present when the last failed reading failed on that file, and says what to do about it. Alert (per account, no calendar): `alias-mail-unread` (warning) once that is an hour old `pcb could not read the invitations sent to your aliases for an hour: their events may be out of date`, whose fix follows the last reading, the hour the first failure: on the mail `run pcb login; if it stays, wait, as pcb tries again by itself, or run pcb account aliases off`; on the file `alias_file_fix`, the sealed store's own hint (upgrade pcb, permissions), a stuck pcb process when its lock is held, and, for a damaged file alone, a backup or a logout, a login and the switch turned on again, with what the logout deletes. It clears at the next listing that works [verified offline: `TestAliasMailAlert`, `TestAliasAlertNamesTheWayOut`, `TestAliasAlertFollowsTheLastReading`, `TestAliasAlertStaysBetweenTwoListings`, `TestAliasFileLockHeldFix`, `TestAliasMailFailureKeepsPass`, `TestAliasLogUnreadableRaisesTheAlert`, `TestReadAliasesErrorIsAFailureButServesEnd`].
 - The answers' activity (design §7.3). `GET /v2/accounts/{id}/answers` (`Hub.Answers`, `ctl.Client.Answers`) and `pcb account answers` with no operand give `AnswersView`: `{on, mail_available (null outside Serve), from (the account's address: the one replies usually leave from, each leaving from the address invited, an alias included; the text says `Replies are sent from the address you were invited on (usually <from>).`), activity[]}`, newest first (the sealed log keeps the last 100, oldest first), each `{at, kind, title, counterparty, text}`. `title` and `counterparty` are as stored, cut at 300 characters with an ellipsis; `text` is one clean line that is true of the entry: `Kickoff: "accepted" sent to bob@partner.org`, `... not sent to ... (cause)`, `... may have been sent to ... (cause)`, `... sent to ...; pcb could not record it in Proton yet (cause)` (Proton does not hold the status; without an email `pcb could not record "accepted" in Proton yet`), `... sent to ... and recorded in Proton; its reminders or single dates are not yet (cause)` (Proton holds the status), `... sent to ...; pcb could not check that Proton holds it (cause)` (the rows could not be read back), `... recorded in Proton`, `... dropped: reason; what became of the reply` (when Proton holds the status: `... recorded in Proton; anything still waiting was dropped: ...`). The entry keeps `Answer`, `Emailed` and `Held` (held, not-held, unknown) for this; the intent keeps `Unseen` (its status is only acknowledged, the rows not read since: `unknown`). A drop because the row shows another answer is `not-held` (`... dropped: the invitation was answered elsewhere; ...`), but `unknown` when Proton only acknowledged pcb's status and the rows were not read since (`Unseen`): pcb cannot tell an answer given elsewhere from its own that Proton did not keep, so the reason is `the invitation shows another answer`; because the row is gone, the account no longer invited or the organizer changed the event, `unknown` when pcb had written the status and `not-held` when it never did; `unknown` reads `... dropped, and pcb could not tell whether Proton kept it: ...`. Causes are fixed words, never a reason pcb does not have: Proton's status and code, `the reply's draft is gone from Proton Mail`, `... still read unsent 15 minutes after the send`, `... still reads unsent: the send may yet complete`, `pcb had no usable Proton session or keys`, `the request could not be made`, else `pcb could not complete it: see its log`. An entry written before entries held the answer (`Answer`, `Emailed`) says `the answer` and claims no email it cannot tell of. A log that cannot be read is an error, never an empty activity. The activity also lists the alias events added, updated and cancelled, and the emails ignored with the reason. `pcb account list` has an `ANSWERS` column. `pcb-ui` shows the switch in its INVITATIONS box (below Proton's own setting and the aliases switch, `Add invitations sent to my SimpleLogin aliases`, which is disabled and stays usable by the same rules with its own sub-lines [verified offline: `TestAliasesToggle`, `TestAliasesToggleStaysOnAfterARefusedOff`, `TestAliasesToggleSignedOut`, `TestAliasesToggleWithoutMail`, `TestAliasesToggleFollowsTheAccount`]; disabled with its reason, as the sub-line, while signed out and the switch is off (`Sign in to answer invitations from your calendar apps.`) or while `mail_available` is false and the switch is off (`Proton does not let pcb send email for this account.`); on with mail lost, or on while signed out (a session that expired or a CAPTCHA: `Signed out: answers are not sent until you sign in again.`), it stays usable, to turn it off; signed in, the sub-line is `Your accept, maybe or decline in your calendar app, or through an agent, is emailed to the organizer from the address you were invited on (usually <address>).`) and, in a RECENT ACTIVITY box, the last 10 entries newest first, each `<today HH:MM | Mon HH:MM within the week | D Mon, with the year when it is not this one>  <text>` in the local zone, with `text` as given and no control on an entry; it reads the activity at each redraw of the window (no timer of its own) and shows none when the log cannot be read (for every account, signed in or not: the log needs no session; a sign-out wipes it, so only an account whose session expired or that waits on a CAPTCHA shows one while signed out; "No answers yet." is said only of a log that was read and is empty, never of one that was not read). [verified offline: `TestAnswersRowStates`, `TestAnswersSwitchStaysDisabledAfterABusyCall`, `TestBridgeSetAnswersError`, `TestActivityShowsTenNewestFirst`, `TestActivityDateLabels`, `TestActivityHiddenWhenOffAndEmpty`, `TestInvitationsBlockHasNoEventButton`, `TestViewCarriesTheAnswersActivity`, `TestViewWithAnUnreadableAnswersLogShowsNoActivity`, `TestViewReadsTheActivityOfASignedOutAccount`; `TestAnswersViewFollowsAnAnswerToItsEnd`, `TestAnswersViewOutcomeUnknown`, `TestAnswersViewNoReplyNeverSaysSent`, `TestAnswersViewDropped`, `TestAnswersViewReplyNotSent`, `TestAnswersViewStatusHeldRemindersWaiting`, `TestAnswersViewStatusNotKnown`, `TestAnswersViewAnsweredElsewhereThenRemindersFail`, `TestAnswersViewDroppedWhenAnotherAnswerWasGiven`, `TestAnswersViewDroppedWhileOnlyRemindersWait`, `TestAnswersViewNotSentAfterTheSendWasCalled`, `TestAnswersViewCausesAreTrue`, `TestAnswersViewMailAvailableFromServe`, `TestHealthAnswersLeavesAFirstTryRunning`, `TestHealthAnswersListsWhatAKilledProcessLeft`, `TestAnswersViewUnreadableLog`, `TestAnswersViewOlderEntries`, `TestAnswersViewKeepsTheStartOfATitle`, `TestAliasActivityKeepsTheStartOfATitle`, `TestActivityText`, `TestCtlAnswers`, `TestAccountAnswersJSON`, `TestAccountAnswersText`, `TestAccountAnswersWithoutDaemon`, `TestAccountAnswersOnExit10`, `TestAccountListAnswersColumn`]
 - `keyring-locked` (M7; error, per account): the desktop keyring that seals the account is locked; message `the desktop keyring is locked`, fix `unlock it (log in to the desktop session), pcb retries every 30 s`; it clears by itself once the
