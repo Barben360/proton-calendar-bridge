@@ -655,6 +655,98 @@ func TestInviteRepeatedPutSendsOnce(t *testing.T) {
 	}
 }
 
+// The same save made again before the first has sent anything, while it asks
+// Proton about the guests, was planned on the meeting as it was: when its turn
+// comes Proton holds what it asks for, and it is told so.
+func TestInviteRepeatedDuringTheLookups(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		guests []string
+		body   func(*testing.T, *inviteRig) string
+		first  int
+		emails []string
+	}{
+		{"a new meeting", nil, func(*testing.T, *inviteRig) string { return newMeeting(bob) }, http.StatusCreated, []string{"request:" + bob}},
+		{"a move", []string{bob}, func(t *testing.T, a *inviteRig) string { return hourLater(t, a.body(t)) }, http.StatusNoContent, []string{"update:" + bob}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, inviteOptions{guests: tc.guests})
+			body, hdr := tc.body(t, a), []string{"If-None-Match", "*"}
+			if tc.guests != nil {
+				hdr = []string{"If-Match", a.do(t.Context(), http.MethodGet, a.url(), nil).Header().Get("ETag")}
+			}
+			asking, refreshed, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var once, onceRefresh sync.Once
+			a.hook(nil, func(req *http.Request) (*http.Response, error) {
+				if isLookup(req) {
+					once.Do(func() { close(asking); <-release })
+				}
+				select {
+				case <-asking:
+					if a.isReadBack(req) {
+						onceRefresh.Do(func() { close(refreshed) })
+					}
+				default:
+				}
+				return nil, nil
+			})
+			var wg sync.WaitGroup
+			var one, two *httptest.ResponseRecorder
+			wg.Go(func() { one = a.save(t, body, hdr...) })
+			await(t, asking, "the first save's lookups")
+			wg.Go(func() { two = a.save(t, body, hdr...) })
+			await(t, refreshed, "the second save's refresh")
+			unlock, err := a.svc.LockCalendar(t.Context(), a.cal) // free once the second is planned
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			close(release)
+			wg.Wait()
+			wantAnswer(t, one, tc.first, "")
+			wantAnswer(t, two, http.StatusNoContent, "")
+			if got := a.emails(); !slices.Equal(got, tc.emails) {
+				t.Errorf("sent %v, want once %v", got, tc.emails)
+			}
+			a.wantGuests(t, bob)
+			a.wantSettled(t)
+		})
+	}
+}
+
+// A save that names a guest under two spellings, one of them stored, is known
+// as a repeat once Proton has said that they are one address. A stale save that
+// asks for something else stays a conflict, and so does one that adds somebody.
+func TestInviteRepeatedUnderTwoSpellings(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{})
+	body, hdr := newMeeting(dotted, "eved@gmail.com"), []string{"If-None-Match", "*"}
+	wantAnswer(t, a.save(t, body, hdr...), http.StatusCreated, "")
+	emails, writes := a.emails(), a.order()
+	if !slices.Equal(emails, []string{"request:" + dotted}) {
+		t.Fatalf("sent %v, want one invitation", emails)
+	}
+	before := a.lookups()
+	wantAnswer(t, a.save(t, body, hdr...), http.StatusNoContent, "")
+	if got := a.lookups(); got != [3]int{before[0] + 1, before[1], before[2]} {
+		t.Errorf("canonical, keys and settings calls went from %v to %v, want one canonical call more", before, got)
+	}
+	wantAnswer(t, a.save(t, titled(body), hdr...), http.StatusPreconditionFailed, "")
+	wantAnswer(t, a.save(t, adding(body, sent(bob)), hdr...), http.StatusPreconditionFailed, "")
+	a.hook(nil, failing(http.StatusInternalServerError, isCanonical))
+	wantAnswer(t, a.save(t, body, hdr...), http.StatusServiceUnavailable, "")
+	if got := a.emails(); !slices.Equal(got, emails) {
+		t.Errorf("sent %v, want nobody told again", got)
+	}
+	if got := a.order(); !slices.Equal(got, writes) {
+		t.Errorf("writes %v, want no more than %v", got, writes)
+	}
+	a.wantGuests(t, dotted)
+	a.wantSettled(t)
+}
+
 // A meeting moved three times: each email says the version Proton then holds,
 // the last one the time it is at.
 func TestInviteSuccessiveMoves(t *testing.T) {

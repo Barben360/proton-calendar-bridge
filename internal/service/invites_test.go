@@ -461,16 +461,6 @@ func TestInviteRefusals(t *testing.T) {
 				return nil, nil
 			})
 		}, req: retitle, status: 412},
-		{name: "the title changed in the web app meanwhile, to this one", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
-			body := titled(a.body(t))
-			var once sync.Once
-			a.hook(nil, func(req *http.Request) (*http.Response, error) {
-				if isLookup(req) {
-					once.Do(func() { a.webGuests(t, body) })
-				}
-				return nil, nil
-			})
-		}, req: retitle, status: 412},
 		{name: "a key packet of the meeting changed", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
 			a.f.UpdateEvent(a.cal, a.proton(t, meetUID)[0].ID, meeting(base, bob))
 		}, req: retitle, status: 403, code: "untrusted-key", noKeys: true},
@@ -502,6 +492,26 @@ func TestInviteRefusals(t *testing.T) {
 			a.wantNothing(t)
 		})
 	}
+}
+
+// The very change a save asks for was made in the web app during its lookups:
+// there is nothing left to write, nor to tell of here.
+func TestInviteDoneInTheWebAppMeanwhile(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{guests: []string{bob}})
+	body := titled(a.body(t))
+	var once sync.Once
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if isLookup(req) {
+			once.Do(func() { a.webGuests(t, body) })
+		}
+		return nil, nil
+	})
+	wantAnswer(t, a.save(t, body), http.StatusNoContent, "")
+	if h := a.wantGuests(t, bob); h.value("SUMMARY") != "Planning v2" {
+		t.Errorf("Proton holds %q, want the web app's change", h.value("SUMMARY"))
+	}
+	a.wantNothing(t)
 }
 
 // Proton asking for a human verification during a lookup is told as such: a

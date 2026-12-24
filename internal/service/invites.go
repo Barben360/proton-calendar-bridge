@@ -108,7 +108,8 @@ func (p WritePlan) needsLookup() bool { return p.Invite != nil || len(p.Unresolv
 //     ones hold up no sync nor write;
 //  3. the plan again, under the lock, on the rows Proton holds now. It must
 //     tell the same guests the same as the plan the lookups were made for,
-//     else ErrPreconditionFailed: the client reads the meeting again;
+//     else ErrPreconditionFailed: the client reads the meeting again. One that
+//     repeats what Proton holds by now is saved already;
 //  4. the guests Proton cannot reach are left out. Nobody left to tell: an
 //     ordinary write;
 //  5. the checks that need the lock (inviteRefused). Up to there nothing is
@@ -154,10 +155,13 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 	if err != nil {
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
+	if in != nil && t.plan.repeats() { // the same save ended meanwhile
+		return PutResult{}, nil
+	}
 	// quiet: canonical addresses only take guests out of the emails, so a
 	// plan that emails somebody now is another one, and its turn was not
 	// taken. An answer or alarms alone: it became someone else's invitation.
-	if !sameTelling(want, t.plan.WritePlan) || quiet && t.plan.Invite != nil || t.plan.Answer != nil || len(t.plan.Personal) > 0 {
+	if t.plan.stale || !sameTelling(want, t.plan.WritePlan) || quiet && t.plan.Invite != nil || t.plan.Answer != nil || len(t.plan.Personal) > 0 {
 		return PutResult{}, preconditionFailed()
 	}
 	title := "" // for the activity, when nobody is left to tell

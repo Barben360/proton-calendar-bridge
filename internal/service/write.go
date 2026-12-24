@@ -732,6 +732,10 @@ func (l *Local) addressOf(a *calendar.Access) gpa.Address {
 type planned struct {
 	WritePlan
 	memberID string
+	// stale: the save's precondition does not hold, and only the canonical
+	// addresses of the guests it adds tell whether it repeats the last one
+	// (Local.repeatedSave). It never runs.
+	stale bool
 }
 
 // withKeys runs fn on the calendar's keys as held now (Access and the
@@ -877,6 +881,9 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
 	switch {
+	case p.stale:
+		w.unlock()
+		return PutResult{}, l.repeatedSave(ctx, calID, name, in, cond, firstPlan{WritePlan: p.WritePlan, w: w, group: st.group})
 	case p.needsLookup():
 		w.unlock() // it waits for its turn and asks Proton, then takes the lock itself
 		return l.invite(ctx, calID, name, in.UID, &in, cond, firstPlan{WritePlan: p.WritePlan, w: w, group: st.group})
@@ -1036,6 +1043,9 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if changed != "" {
 		// Planned first on what the cache holds: a plan that sends parts
 		// is refused before anything of the refresh is stored.
+		if p.stale {
+			return objectState{}, planned{}, preconditionFailed()
+		}
 		if sends(p) {
 			return untrusted()
 		}
@@ -1044,6 +1054,9 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 		}
 		if st, p, err = l.planPut(pre, w, name, in, cond, canonical); err != nil {
 			return objectState{}, planned{}, err
+		}
+		if p.stale {
+			return objectState{}, planned{}, preconditionFailed()
 		}
 		if sends(p) {
 			return untrusted()
@@ -1136,7 +1149,9 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 		return objectState{}, planned{}, storeError(unread, l.keyFile())
 	}
 	if condition != nil && (err != nil || !p.repeats()) {
-		return objectState{}, planned{}, condition
+		if p.stale = err == nil && st.live && canonical == nil && len(p.Unresolved) > 0; !p.stale {
+			return objectState{}, planned{}, condition
+		}
 	}
 	if err != nil {
 		return objectState{}, planned{}, err
@@ -1152,6 +1167,36 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 // would make it a conflict.
 func (p WritePlan) repeats() bool {
 	return p.Guests > 0 && len(p.Ops) == 0 && len(p.Personal) == 0 && p.Answer == nil && !p.needsLookup()
+}
+
+// repeatedSave answers a save whose first plan is stale, called with the
+// calendar's lock released: nil when it repeats what Proton holds, one of its
+// guests named under another spelling, once Proton said that they are one, else
+// ErrPreconditionFailed. It sends and writes nothing.
+func (l *Local) repeatedSave(ctx context.Context, calID, name string, in ical.Incoming, cond Precondition, first firstPlan) error {
+	pre, cancel := l.preSendContext(ctx)
+	defer cancel()
+	var book guestBook
+	var err error
+	if book.canonical, _, err = l.canonicals(pre, first.w.account, first.Unresolved); err != nil {
+		return l.unsent(ctx, pre, calID, err)
+	}
+	w, err := l.beginWrite(pre, calID)
+	if err != nil {
+		return l.unsent(ctx, pre, calID, err)
+	}
+	defer w.unlock()
+	if w.account != first.w.account {
+		return otherAccount()
+	}
+	_, p, err := l.preparePut(ctx, pre, w, name, in, cond, book.canon())
+	switch {
+	case err != nil:
+		return l.unsent(ctx, pre, calID, err)
+	case !p.repeats():
+		return preconditionFailed()
+	}
+	return nil
 }
 
 // storedOtherwise reports the object at name whose cached UID, read as
