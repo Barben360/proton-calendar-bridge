@@ -8,6 +8,7 @@ import (
 	"time"
 
 	gpa "github.com/ProtonMail/go-proton-api"
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
@@ -60,6 +61,7 @@ func inviteDefaults(t *testing.T) Defaults {
 	d := planDefaults(t)
 	d.Answers, d.Invites = true, true
 	d.Organizer = gpa.Address{ID: meAddrID, Email: meEmail, DisplayName: "Me Myself"}
+	d.Addresses = []string{meEmail, aliasEmail}
 	return d
 }
 
@@ -360,7 +362,7 @@ func TestPlanInviteNewMeeting(t *testing.T) {
 	if want := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC); !p.Invite.Ends.Equal(want) {
 		t.Errorf("Ends = %v, want the meeting's end %v", p.Invite.Ends, want)
 	}
-	if want := []string{"bob@x.test", "cat@x.test"}; !slices.Equal(p.Unresolved, want) {
+	if want := []string{"bob@x.test", "cat@x.test", meEmail, aliasEmail}; !slices.Equal(p.Unresolved, want) {
 		t.Errorf("Unresolved = %q, want %q", p.Unresolved, want)
 	}
 	t.Run("a series is one row", func(t *testing.T) {
@@ -494,7 +496,7 @@ func TestPlanInviteFiltersOwnAndDuplicates(t *testing.T) {
 	if got := told(p.Invite); got != "request:Bob.B@gmail.com,bobb@gmail.com" {
 		t.Errorf("without the canonical addresses, told %q", got)
 	}
-	if want := []string{"bob.b@gmail.com", "bobb@gmail.com"}; !slices.Equal(p.Unresolved, want) {
+	if want := []string{"bob.b@gmail.com", "bobb@gmail.com", meEmail, aliasEmail}; !slices.Equal(p.Unresolved, want) {
 		t.Errorf("Unresolved = %q, want %q", p.Unresolved, want)
 	}
 	d.Canonical = noDots
@@ -517,6 +519,49 @@ func TestPlanInviteFiltersOwnAndDuplicates(t *testing.T) {
 		t.Errorf("Attendees = %s, want %s", got, want)
 	}
 
+	// Proton's canonical form of one of the person's addresses is theirs too,
+	// however either is spelt.
+	for _, own := range []string{"mealias@pcb.test", "me.alias+work@pcb.test", "m.e@pcb.test", "ME+x@pcb.test"} {
+		t.Run("the person as "+own, func(t *testing.T) {
+			d := d
+			d.Canonical = func(email string) string {
+				local, domain, _ := strings.Cut(email, "@")
+				local, _, _ = strings.Cut(local, "+")
+				return strings.ReplaceAll(local, ".", "") + "@" + domain
+			}
+			for name, g := range map[string]Group{"new": {UID: planUID}, "a guest added": group(t, seed{id: "row-m", parts: masterParts()})} {
+				p, err := Plan(g, parse(t, cal(append(masterBody(), "ATTENDEE:mailto:bob@x.test", "ATTENDEE:mailto:"+own))), d)
+				if err != nil || told(p.Invite) != "request:bob" {
+					t.Fatalf("%s: told %q, %v; want request:bob", name, told(p.Invite), err)
+				}
+				if got := linesOf(email(t, p.Invite.Groups[0], d), "ATTENDEE"); len(got) != 1 {
+					t.Errorf("%s: the invitation's guests = %q, want bob alone", name, got)
+				}
+			}
+			p, err := Plan(Group{UID: planUID}, parse(t, cal(append(masterBody(), "ATTENDEE:mailto:"+own))), d)
+			if err != nil || p.Invite != nil {
+				t.Errorf("alone: told %q, %v; want nobody", told(p.Invite), err)
+			}
+		})
+	}
+	t.Run("the person's canonical addresses unknown", func(t *testing.T) {
+		bob := parse(t, cal(append(masterBody(), "ATTENDEE:mailto:bob@x.test")))
+		d := d
+		d.Canonical = func(email string) string {
+			if email == aliasEmail {
+				return ""
+			}
+			return email
+		}
+		if p, err := Plan(Group{UID: planUID}, bob, d); err == nil {
+			t.Errorf("one was not asked: told %q, want a fault", told(p.Invite))
+		}
+		d = inviteDefaults(t)
+		d.Addresses = nil
+		if p, err := Plan(Group{UID: planUID}, bob, d); err == nil {
+			t.Errorf("none is given: told %q, want a fault", told(p.Invite))
+		}
+	})
 	t.Run("the person alone", func(t *testing.T) {
 		alone := parse(t, cal(append(masterBody(), organizerLine, "ATTENDEE;ROLE=CHAIR:mailto:"+meEmail)))
 		p, err := Plan(Group{UID: planUID}, alone, d)
@@ -551,6 +596,33 @@ func TestPlanInviteFiltersOwnAndDuplicates(t *testing.T) {
 		o := open(t, onlyUpdate(t, p, "row-m"), &g.Rows[0].StoredRow)
 		if got := linesOf(o.parts[ical.Attendees], "ATTENDEE"); !slices.Equal(got, []string{plain}) {
 			t.Errorf("ATTENDEE lines %q, want %q", got, plain)
+		}
+	})
+	t.Run("one of two stored lines of one token removed", func(t *testing.T) {
+		d := inviteDefaults(t) // no canonical address: the token tells
+		dot, plain := "ATTENDEE;X-PM-TOKEN=tokbob:mailto:bob.b@gmail.com", "ATTENDEE;X-PM-TOKEN=tokbob:mailto:bobb@gmail.com"
+		stored := seed{id: "row-m", parts: organisedParts(masterParts(), dot, plain), attendees: "[" + bobStatus + "]"}.row(t)
+		p, err := Plan(groupOf(t, stored), parse(t, cal(append(masterBody(), organizerLine, "ATTENDEE:mailto:bobb@gmail.com"))), d)
+		if err != nil || p.Invite != nil {
+			t.Fatalf("told %q, %v; want nobody: the guest stays", told(p.Invite), err)
+		}
+		o := open(t, onlyUpdate(t, p, "row-m"), &stored)
+		if got := linesOf(o.parts[ical.Attendees], "ATTENDEE"); !slices.Equal(got, []string{plain}) {
+			t.Errorf("ATTENDEE lines %q, want %q", got, plain)
+		}
+		if got := o.field("Attendees") + o.field("RemovedAttendeeAddresses"); got != "["+bobStatus+"]<absent>" {
+			t.Errorf("Attendees and RemovedAttendeeAddresses = %s, want the guest's answer kept and nobody removed", got)
+		}
+		// Both removed, or the meeting deleted: one email, and no status left.
+		p, err = Plan(groupOf(t, stored), parse(t, cal(append(masterBody(), organizerLine))), d)
+		if err != nil || told(p.Invite) != "cancel:bob.b@gmail.com" {
+			t.Fatalf("both removed: told %q, %v; want one cancellation", told(p.Invite), err)
+		}
+		if o, _ := written(t, p, d, stored); o.field("Attendees") != "[]" {
+			t.Errorf("both removed: Attendees = %s, want []", o.field("Attendees"))
+		}
+		if p, err := PlanDeleteTelling(groupOf(t, stored), d); err != nil || told(p.Invite) != "cancel:bob.b@gmail.com" {
+			t.Errorf("deleted: told %q, %v; want one cancellation", told(p.Invite), err)
 		}
 	})
 	t.Run("an added guest whose canonical address was not asked", func(t *testing.T) {
@@ -641,6 +713,100 @@ func TestPlanInviteOrganizer(t *testing.T) {
 	})
 }
 
+// Every address Own or Keyless takes for the account's is asked for: an
+// address left out could be invited under another spelling.
+func TestAccountAddresses(t *testing.T) {
+	addrs := []gpa.Address{
+		{Email: "Open@pcb.test", Status: gpa.AddressStatusEnabled},
+		{Email: "Locked@pcb.test", Status: gpa.AddressStatusEnabled},
+		{Email: "off@pcb.test", Status: gpa.AddressStatusDisabled},
+	}
+	own := map[string]*crypto.KeyRing{"open@pcb.test": nil, "unlocked.off@pcb.test": nil}
+	got := accountAddresses(addrs, own, "Login@pcb.test", "Alias@alias.test")
+	if want := []string{"alias@alias.test", "locked@pcb.test", "login@pcb.test", "open@pcb.test", "unlocked.off@pcb.test"}; !slices.Equal(got, want) {
+		t.Errorf("addresses %q, want %q", got, want)
+	}
+	if got := accountAddresses(nil, nil, "", ""); len(got) != 0 {
+		t.Errorf("addresses %q, want none", got)
+	}
+}
+
+// An added guest's ROLE: optional is kept, anything else is required (design
+// §7.3), stored, in the emails and as served.
+func TestPlanInviteRole(t *testing.T) {
+	d := inviteDefaults(t)
+	for sent, want := range map[string]string{
+		"": "REQ-PARTICIPANT", ";ROLE=REQ-PARTICIPANT": "REQ-PARTICIPANT", ";ROLE=CHAIR": "REQ-PARTICIPANT", ";ROLE=NON-PARTICIPANT": "REQ-PARTICIPANT",
+		";ROLE=OPT-PARTICIPANT": "OPT-PARTICIPANT", ";ROLE=opt-participant": "OPT-PARTICIPANT",
+	} {
+		t.Run(sent, func(t *testing.T) {
+			p, err := Plan(Group{UID: planUID}, parse(t, cal(append(masterBody(), "ATTENDEE"+sent+":mailto:bob@x.test"))), d)
+			if err != nil || told(p.Invite) != "request:bob" {
+				t.Fatalf("told %q, %v", told(p.Invite), err)
+			}
+			role := func(what string, lines []string) {
+				t.Helper()
+				if len(lines) != 1 || !strings.Contains(lines[0], ";ROLE="+want+";") {
+					t.Errorf("%s %q, want ROLE=%s", what, lines, want)
+				}
+			}
+			role("emailed", linesOf(email(t, p.Invite.Groups[0], d), "ATTENDEE"))
+			o, after := written(t, p, d)
+			role("stored", linesOf(o.parts[ical.Attendees], "ATTENDEE"))
+			served, err := ical.MergeEvent(texts(groupOf(t, after).Rows[0].Event.Parts))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ical.ApplyRow(&served, "", map[string]int{mail.AttendeeToken(planUID, "bob@x.test"): 0})
+			role("served", linesOf(string(served.Bytes()), "ATTENDEE"))
+		})
+	}
+}
+
+// An all-day meeting is over once its day is over everywhere: 12 hours after
+// its end at midnight UTC. A timed one is over at its end.
+func TestPlanInviteOver(t *testing.T) {
+	allDay := map[string]string{startLine: "DTSTART;VALUE=DATE:20261115", endLine: "DTEND;VALUE=DATE:20261116"}
+	parts := organisedParts(masterParts(), bobStored, catStored)
+	for old, line := range allDay {
+		parts[ical.SharedSigned] = strings.Replace(parts[ical.SharedSigned], old, line, 1)
+	}
+	for _, c := range []struct {
+		name string
+		g    Group
+		body []string
+		end  time.Time
+	}{
+		{"all day", group(t, seed{id: "row-m", fullDay: true, parts: parts, attendees: guestStatuses}), with(t, meetingBody(), allDay), time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)},
+		{"timed", group(t, meetingSeed()), meetingBody(), time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)},
+	} {
+		title := parse(t, cal(with(t, c.body, map[string]string{"SUMMARY:Standup": summaryEdit})))
+		for _, at := range []struct {
+			now                    time.Time
+			changed, fresh, delete string
+		}{
+			{c.end.Add(-time.Second), "update:bob,cat:title", "request:bob,cat", "cancel:bob,cat"},
+			{c.end, "nobody", "nobody", "nobody"},
+		} {
+			d := inviteDefaults(t)
+			d.Now = at.now
+			p, err := Plan(c.g, title, d)
+			if err != nil || told(p.Invite) != at.changed {
+				t.Errorf("%s at %v, changed: told %q, %v; want %q", c.name, at.now, told(p.Invite), err, at.changed)
+			}
+			if p.Invite != nil && !p.Invite.Ends.After(at.now) {
+				t.Errorf("%s at %v: Ends = %v, already past: the write still owed would be given up", c.name, at.now, p.Invite.Ends)
+			}
+			if p, err := Plan(Group{UID: planUID}, title, d); err != nil || told(p.Invite) != at.fresh {
+				t.Errorf("%s at %v, new: told %q, %v; want %q", c.name, at.now, told(p.Invite), err, at.fresh)
+			}
+			if p, err := PlanDeleteTelling(c.g, d); err != nil || told(p.Invite) != at.delete {
+				t.Errorf("%s at %v, deleted: told %q, %v; want %q", c.name, at.now, told(p.Invite), err, at.delete)
+			}
+		}
+	}
+}
+
 // Ruling P4: a guest added with SCHEDULE-AGENT=CLIENT or NONE is stored with
 // it, and pcb never emails them, not even later.
 func TestPlanInviteScheduleAgent(t *testing.T) {
@@ -654,7 +820,7 @@ func TestPlanInviteScheduleAgent(t *testing.T) {
 				t.Fatalf("told %q, %v; want nobody", told(p.Invite), err)
 			}
 			// Nobody is emailed, but dan's token still stands on his address.
-			if want := []string{"bob@x.test", "cat@x.test", "dan@x.test"}; !slices.Equal(p.Unresolved, want) {
+			if want := []string{"bob@x.test", "cat@x.test", "dan@x.test", meEmail, aliasEmail}; !slices.Equal(p.Unresolved, want) {
 				t.Errorf("Unresolved = %q, want %q", p.Unresolved, want)
 			}
 			o := open(t, onlyUpdate(t, p, "row-m"), &stored)
@@ -802,6 +968,65 @@ func TestPlanTold(t *testing.T) {
 	lost := parse(t, string(ical.Object(&p.Invite.Body.Master.Comp, nil)))
 	if again, err := PlanTold(group(t, meetingSeed()), lost, d); err == nil {
 		t.Errorf("a guest without a token: ops %s, want a fault", describe(again))
+	}
+}
+
+// An occurrence changed in Proton between the emails and the write is not in
+// the body told: its row stays.
+func TestPlanToldKeepsUnknownOccurrences(t *testing.T) {
+	d := inviteDefaults(t)
+	master := seed{id: "row-m", parts: organisedParts(seriesParts("SEQUENCE:2"), bobStored, catStored), attendees: guestStatuses}
+	x22 := seed{id: "row-x22", rid: rid(22), parts: organisedParts(exceptionParts(22, "SEQUENCE:2"), bobStored, catStored), attendees: guestStatuses}
+	body := with(t, append(seriesBody("SEQUENCE:2"), organizerLine, bobServed, catServed), map[string]string{"SUMMARY:Standup": summaryEdit})
+	p, err := Plan(group(t, master), parse(t, cal(body)), d)
+	if err != nil || told(p.Invite) != "update:bob,cat:title" {
+		t.Fatalf("told %q, %v", told(p.Invite), err)
+	}
+	stored := master.row(t)
+	w, err := PlanTold(groupOf(t, stored, x22.row(t)), p.Invite.Body, d)
+	if err != nil || describe(w) != "[update:row-m]" {
+		t.Fatalf("ops %s, %v; want the series updated and row-x22 kept", describe(w), err)
+	}
+	after := open(t, w.Ops[0], &stored).asStored(t, "row-m")
+	if w, err := PlanTold(groupOf(t, after, x22.row(t)), p.Invite.Body, d); err != nil || len(w.Ops) != 0 {
+		t.Errorf("written already: ops %s, %v; want none", describe(w), err)
+	}
+}
+
+// A guest whose line was respelt in Proton between the emails and the write
+// is still one guest: one status, their answer kept.
+func TestPlanToldOfARespeltGuest(t *testing.T) {
+	stored := seed{id: "row-m", parts: organisedParts(masterParts(), "ATTENDEE;X-PM-TOKEN=tokbob:mailto:bob.b@gmail.com"), attendees: "[" + bobStatus + "]"}.row(t)
+	body := parse(t, cal(append(masterBody(), organizerLine)))
+	body.Master.Comp.Items = append(body.Master.Comp.Items, ical.Item{Prop: ical.Property{Name: "ATTENDEE", Value: "mailto:bobb@gmail.com"}.WithParam("X-PM-TOKEN", "tokbob")})
+	p, err := PlanTold(groupOf(t, stored), body, inviteDefaults(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := open(t, onlyUpdate(t, p, "row-m"), &stored).field("Attendees"); got != "["+bobStatus+"]" {
+		t.Errorf("Attendees = %s, want [%s]", got, bobStatus)
+	}
+}
+
+// A series whose only attendee is the account, and one occurrence of it
+// edited: saved the same with the switch on or off.
+func TestPlanInviteOccurrenceOfOnesOwnSeries(t *testing.T) {
+	self := "ATTENDEE;CN=Me;X-PM-TOKEN=tokme:mailto:" + meEmail
+	sent := "ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:" + meEmail
+	g := group(t, seed{id: "row-m", parts: organisedParts(seriesParts("SEQUENCE:2"), self), attendees: `[{"Token":"tokme","Status":3}]`})
+	in := parse(t, cal(append(seriesBody("SEQUENCE:2"), organizerLine, sent), append(exceptionBody(22, "SEQUENCE:2"), organizerLine, sent)))
+	on := inviteDefaults(t)
+	off := on
+	off.Invites = false
+	for name, d := range map[string]Defaults{"on": on, "off": off} {
+		p, err := Plan(g, in, d)
+		if err != nil || describe(p) != "[create]" || p.Invite != nil {
+			t.Errorf("%s: ops %s, told %q, %v; want the occurrence created", name, describe(p), told(p.Invite), err)
+			continue
+		}
+		if got := linesOf(open(t, p.Ops[0], nil).parts[ical.Attendees], "ATTENDEE"); !slices.Equal(got, []string{self}) {
+			t.Errorf("%s: ATTENDEE lines %q, want the series' %q", name, got, self)
+		}
 	}
 }
 

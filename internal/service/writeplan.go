@@ -245,6 +245,11 @@ type Defaults struct {
 	// the lower-case address stands in (WritePlan.Unresolved). Read with
 	// Invites only, as Organizer.
 	Canonical func(email string) string
+	// Addresses are the account's addresses, those Own and Keyless accept
+	// (Local.accountAddresses): their canonical forms tell the person among
+	// the guests under another spelling. Read with Invites only, and required
+	// then to add a guest.
+	Addresses []string
 	// Organizer is the calendar's address (Access.AddressID): who a meeting's
 	// guests are invited by.
 	Organizer gpa.Address
@@ -285,9 +290,10 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // are empty, so that no caller writes guests nobody told.
 //
 // Unresolved is set when the plan, Ops or Invite, adds a guest without
-// Defaults.Canonical: every guest's address, in lower case. Their canonical
-// forms must be asked and the plan made again with them before anything is
-// sent: the tokens it holds may be wrong.
+// Defaults.Canonical: every guest's address and the account's own
+// (Defaults.Addresses), in lower case. Their canonical forms must be asked
+// and the plan made again with them before anything is sent: the tokens it
+// holds may be wrong.
 type WritePlan struct {
 	Ops      []events.Op
 	Created  bool
@@ -679,7 +685,7 @@ func (pl *planner) mirror(rows []*row, in ical.Incoming) (WritePlan, error) {
 		out.Ops = appendOp(out.Ops, op)
 	}
 	for _, rid := range sortedKeys(exceptions) {
-		if _, kept := in.Exceptions[rid]; !kept {
+		if _, kept := in.Exceptions[rid]; !kept && !pl.keep {
 			out.Ops = append(out.Ops, events.Op{Delete: &events.Delete{ID: exceptions[rid].ID}})
 		}
 	}
@@ -900,6 +906,8 @@ type planner struct {
 	meeting bool
 	// asked: its guests are asked again when it moves, so their answers go.
 	asked bool
+	// keep: an exception row the body leaves out stays (PlanTold).
+	keep bool
 }
 
 func (pl *planner) note(s string) {

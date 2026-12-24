@@ -30,8 +30,9 @@ type InviteWrite struct {
 	// drops) and its SEQUENCE. Zero with Delete.
 	Body   ical.Incoming
 	Delete bool
-	// Ends is the end of the last occurrence, before or after the save,
-	// whichever is later: nobody needs the write after it. Zero for no end.
+	// Ends is when the meeting is over (planner.over), before or after the
+	// save, whichever is later: nobody needs the write after it. Zero for no
+	// end.
 	Ends time.Time
 }
 
@@ -71,6 +72,14 @@ type guest struct {
 // that no later save emails them either.
 func (g guest) silent() bool { return scheduleAgent(g.line) != "" }
 
+// is reports whether g and o are one guest: one canonical address, or one
+// X-PM-TOKEN, which stands on it and tells so when it was not asked.
+func (g guest) is(o guest) bool {
+	token, _ := g.line.Param("X-PM-TOKEN")
+	other, _ := o.line.Param("X-PM-TOKEN")
+	return g.key == o.key || token != "" && token == other
+}
+
 // scheduleAgent is an ATTENDEE's SCHEDULE-AGENT when it is CLIENT or NONE,
 // in upper case, else "".
 func scheduleAgent(p ical.Property) string {
@@ -88,6 +97,9 @@ func scheduleAgent(p ical.Property) string {
 // meeting without rows was deleted meanwhile: refused, never made again. An
 // added guest without X-PM-TOKEN is a fault: Proton would never apply their
 // answer.
+//
+// An exception row the body does not hold stays: it was changed in Proton
+// after the save was planned, and nobody asked for its deletion.
 func PlanTold(current Group, body ical.Incoming, d Defaults) (WritePlan, error) {
 	pl, rows, inv, err := newPlanner(current, body, d)
 	switch {
@@ -107,7 +119,7 @@ func PlanTold(current Group, body ical.Incoming, d Defaults) (WritePlan, error) 
 			}
 		}
 	}
-	pl.meeting, pl.asked = true, true
+	pl.meeting, pl.asked, pl.keep = true, true, true
 	return pl.mirror(rows, body)
 }
 
@@ -130,11 +142,11 @@ func PlanDeleteTelling(current Group, d Defaults) (WritePlan, error) {
 	}
 	pl := planner{d: d}
 	master, exceptions := splitRows(rows)
-	ends := time.Time{}
+	ends, over := time.Time{}, false
 	if master != nil {
-		ends = answerEnds(master, exceptions, time.UTC)
+		ends, over = pl.over(answerEnds(master, exceptions, time.UTC), master.stored)
 	}
-	if pl.over(ends) || !slices.ContainsFunc(rows, func(r *row) bool { return pl.hasGuest(r.stored) }) {
+	if over || !slices.ContainsFunc(rows, func(r *row) bool { return pl.hasGuest(r.stored) }) {
 		return p, nil
 	}
 	if master == nil || len(exceptions) > 0 {
@@ -217,8 +229,7 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 	var changed []string
 	var moved bool
 	seq, hasSeq := sequence(c)
-	ends := lastEnd(c, nil, time.UTC)
-	over := pl.over(ends)
+	ends, over := pl.over(lastEnd(c, nil, time.UTC), c)
 	if master != nil {
 		rows, stored = []*row{master}, pl.storedGuests(master)
 		if pl.hasGuest(master.stored) && !sameExclusions(master.stored, c) {
@@ -231,8 +242,8 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 			seq++
 		}
 		hasSeq = hasSeq || has || seq > 0
-		was := answerEnds(master, nil, time.UTC)
-		over = over && pl.over(was)
+		was, wasOver := pl.over(answerEnds(master, nil, time.UTC), master.stored)
+		over = over && wasOver
 		if was.IsZero() || !ends.IsZero() && was.After(ends) {
 			ends = was
 		}
@@ -242,6 +253,11 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 		return WritePlan{}, err
 	}
 	stay, added := split(guests)
+	if len(added) > 0 {
+		if err := pl.knowsSelf(); err != nil {
+			return WritePlan{}, err
+		}
+	}
 
 	// The organizer's line: as stored while nothing the guests know changes.
 	var organizer *ical.Property
@@ -264,8 +280,8 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 
 	var out WritePlan
 	if pl.d.Canonical == nil && len(added) > 0 {
-		for _, g := range slices.Concat(stored, added) {
-			if email := strings.ToLower(g.email); !pl.self(g.email) && !slices.Contains(out.Unresolved, email) {
+		for _, email := range slices.Concat(addresses(stored), addresses(added), pl.d.Addresses) {
+			if email = strings.ToLower(email); !slices.Contains(out.Unresolved, email) {
 				out.Unresolved = append(out.Unresolved, email)
 			}
 		}
@@ -275,7 +291,7 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 	if !over {
 		// One who stays under another spelling is not told they are out.
 		gone := slices.DeleteFunc(pl.emailed(removed), func(g guest) bool {
-			return slices.ContainsFunc(guests, func(o guest) bool { return o.key == g.key })
+			return slices.ContainsFunc(guests, g.is)
 		})
 		if len(gone) > 0 { // of the meeting as they know it
 			was, _ := sequence(master.stored)
@@ -332,9 +348,19 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 	return out, nil
 }
 
-// over reports whether a meeting whose last occurrence ends at ends (zero:
-// no end) is over: changing or deleting it then tells nobody (design §7.2).
-func (pl *planner) over(ends time.Time) bool { return !ends.IsZero() && !ends.After(pl.d.Now) }
+// over is when the meeting c, whose last occurrence ends at ends (zero: no
+// end), is over, and whether it is: changing or deleting it then tells
+// nobody (design §7.2). An all-day one, whose end is read at midnight UTC,
+// is over 12 hours later, when its day is over everywhere.
+func (pl *planner) over(ends time.Time, c ical.Component) (time.Time, bool) {
+	if ends.IsZero() {
+		return ends, false
+	}
+	if start, ok := c.Get("DTSTART"); ok && len(strings.TrimSpace(start.Value)) == len(time.DateOnly)-2 {
+		ends = ends.Add(12 * time.Hour)
+	}
+	return ends, !ends.After(pl.d.Now)
+}
 
 // visibleChanges are ical.VisibleChanges of c over r's stored event,
 // normalised as c is (sameButAlarms): a rule another client stored in a form
@@ -391,10 +417,29 @@ func (pl *planner) canonical(email string) (key string, ok bool) {
 	return email, false
 }
 
-// self reports whether email is the account's own, in any spelling.
+// self reports whether email is the account's own, in any spelling: Proton
+// canonicalises the account's addresses as it does a guest's.
 func (pl *planner) self(email string) bool {
 	key, _ := pl.canonical(email)
-	return pl.mine(email) || pl.mine(key)
+	return pl.mine(email) || pl.mine(key) || slices.ContainsFunc(pl.d.Addresses, func(own string) bool {
+		k, _ := pl.canonical(own)
+		return k == key
+	})
+}
+
+// knowsSelf is a fault when an added guest could be the account itself under
+// another spelling: its addresses, or the canonical form of one, are not
+// known.
+func (pl *planner) knowsSelf() error {
+	if len(pl.d.Addresses) == 0 {
+		return errors.New("planning a write: the account's addresses are unknown")
+	}
+	for _, own := range pl.d.Addresses {
+		if _, known := pl.canonical(own); !known {
+			return errors.New("planning a write: the canonical form of an address of the account is unknown")
+		}
+	}
+	return nil
 }
 
 // hasGuest reports whether c has an ATTENDEE besides the account.
@@ -405,7 +450,7 @@ func (pl *planner) hasGuest(c ical.Component) bool {
 }
 
 // withoutSelf is in without the account's own ATTENDEE lines, but for those
-// the rows hold.
+// the rows hold: a new exception's are its series'.
 func (pl *planner) withoutSelf(master *row, exceptions map[int64]*row, in ical.Incoming) ical.Incoming {
 	strip := func(we ical.WriteEvent, r *row) ical.WriteEvent {
 		kept := we.Comp.Items[:0:0]
@@ -429,7 +474,11 @@ func (pl *planner) withoutSelf(master *row, exceptions map[int64]*row, in ical.I
 	}
 	all := make(map[int64]ical.WriteEvent, len(in.Exceptions))
 	for rid, we := range in.Exceptions {
-		all[rid] = strip(we, exceptions[rid])
+		r := exceptions[rid]
+		if r == nil {
+			r = master
+		}
+		all[rid] = strip(we, r)
 	}
 	in.Exceptions = all
 	return in
@@ -491,14 +540,19 @@ func (pl *planner) guestsAfter(stored []guest, c ical.Component, uid string) (gu
 	return guests, removed, nil
 }
 
-// addedLine is the ATTENDEE line of a guest the client added as p.
+// addedLine is the ATTENDEE line of a guest the client added as p: optional
+// when it says so, else required.
 func addedLine(p ical.Property, email, token string) ical.Property {
 	name, _ := p.Param("CN")
 	if strings.TrimSpace(name) == "" {
 		name = email
 	}
+	role, _ := p.Param("ROLE")
+	if role = strings.ToUpper(strings.TrimSpace(role)); role != "OPT-PARTICIPANT" {
+		role = "REQ-PARTICIPANT"
+	}
 	out := ical.Property{Name: "ATTENDEE", Value: "mailto:" + email}.
-		WithParam("CN", paramValue(name)).WithParam("ROLE", "REQ-PARTICIPANT").WithParam("RSVP", "TRUE").WithParam("X-PM-TOKEN", token)
+		WithParam("CN", paramValue(name)).WithParam("ROLE", role).WithParam("RSVP", "TRUE").WithParam("X-PM-TOKEN", token)
 	if agent := scheduleAgent(p); agent != "" {
 		out = out.WithParam("SCHEDULE-AGENT", agent)
 	}
@@ -554,7 +608,7 @@ func split(guests []guest) (stay, added []guest) {
 func (pl *planner) emailed(guests []guest) []guest {
 	var out []guest
 	for _, g := range guests {
-		if !g.silent() && !pl.self(g.email) && !slices.ContainsFunc(out, func(o guest) bool { return o.key == g.key }) {
+		if !g.silent() && !pl.self(g.email) && !slices.ContainsFunc(out, g.is) {
 			out = append(out, g)
 		}
 	}
@@ -643,19 +697,24 @@ func newStatuses(c ical.Component) events.AttendeeList {
 // parts: the statuses, from the row's list (the guests removed left out, the
 // added ones not answered yet, every answer back to none when the meeting
 // moves and its guests are asked again: planner.asked), and the addresses of
-// the guests removed.
+// the guests removed. One of whom a line stays, known by its token, is not
+// removed.
 func (pl *planner) guestFields(r *row, c ical.Component, list events.AttendeeList) (events.AttendeeList, []string) {
 	var removed []string
-	gone := map[string]bool{}
+	stays, gone := map[string]bool{}, map[string]bool{}
+	for _, a := range newStatuses(c) {
+		stays[a.Token] = true
+	}
 	for _, p := range r.stored.Props() {
 		email := calAddress(p.Value)
 		if !strings.EqualFold(p.Name, "ATTENDEE") {
 			continue
 		}
-		if _, stays := attendeeLine(c, email); stays {
+		token, hasToken := p.Param("X-PM-TOKEN")
+		if _, kept := attendeeLine(c, email); kept || token != "" && stays[token] {
 			continue
 		}
-		if token, ok := p.Param("X-PM-TOKEN"); ok {
+		if hasToken {
 			gone[token] = true
 		}
 		if !pl.self(email) {
@@ -678,5 +737,10 @@ func (pl *planner) guestFields(r *row, c ical.Component, list events.AttendeeLis
 		_, stored := attendeeLine(r.stored, calAddress(it.Prop.Value))
 		return stored
 	})
-	return append(out, newStatuses(added)...), removed
+	for _, a := range newStatuses(added) {
+		if !slices.ContainsFunc(out, func(o events.Attendee) bool { return o.Token == a.Token }) {
+			out = append(out, a)
+		}
+	}
+	return out, removed
 }

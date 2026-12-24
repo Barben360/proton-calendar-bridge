@@ -1072,10 +1072,10 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	}
 	own := l.ownFor(in.UID) // before l.plan: it takes the keys' lock itself
 	rec, _ := l.aliasFor(in.UID)
-	keyless := l.keylessAddresses()
+	keyless, addresses := l.keylessAddresses(), l.accountAddresses(rec.Alias)
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(pre, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Organizer = keyless, rec.Alias, l.addressOf(a)
+		d.Keyless, d.Alias, d.Addresses, d.Organizer = keyless, rec.Alias, addresses, l.addressOf(a)
 		return Plan(g, in, d)
 	})
 	if err == nil {
