@@ -327,6 +327,8 @@ func TestInviteSwitchedOffDuringTheEmails(t *testing.T) {
 				if late {
 					// The journal is being written: the switch must wait for it, and
 					// may not take the one it can read for the last.
+					waits := make(chan struct{}, 1)
+					a.svc.OnForgetWait(func() { waits <- struct{}{} })
 					a.svc.SetInviteFault(func(log store.InviteLog) error {
 						if len(log.NotTold) > 0 {
 							once.Do(func() {
@@ -334,7 +336,7 @@ func TestInviteSwitchedOffDuringTheEmails(t *testing.T) {
 								select {
 								case err := <-forgotten:
 									forgotten <- err
-								case <-time.After(200 * time.Millisecond):
+								case <-waits: // for the lock, which this write holds
 								}
 							})
 						}

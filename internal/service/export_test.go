@@ -93,6 +93,10 @@ func (l *Local) SetInviteRecords(d time.Duration) { l.records = d }
 // says so.
 func (l *Local) ForgetNotTold(ctx context.Context) error { return l.dropNotTold(ctx) }
 
+// OnForgetWait makes fn run when ForgetNotTold is about to take the lock of the
+// invitations' journal. Set it while neither it nor the worker runs.
+func (l *Local) OnForgetWait(fn func()) { l.dropHook = fn }
+
 // HasAlias reports whether the event uid has an alias record.
 func (l *Local) HasAlias(uid string) bool {
 	_, ok := l.aliasFor(uid)

@@ -162,6 +162,7 @@ type Local struct {
 	inviteFault   func(store.InviteLog) error            // fails a write of the invitations' journal, given what it would hold
 	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one
 	defaultsHook  func(Defaults)                         // sees what each write is planned with
+	dropHook      func()                                 // sees dropNotTold about to wait for the invitations' journal
 	tellHook      func(telling)                          // sees what a save is about to tell a meeting's guests
 	budgetHook    func(stage string, spend func())       // may end the budget of a step of a meeting's save
 	answerTick    func(d time.Duration) <-chan time.Time // replaces answerLoop's timer

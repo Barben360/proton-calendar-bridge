@@ -330,6 +330,9 @@ func (l *Local) dropNotTold(ctx context.Context) error {
 	if log, err := l.invites.Load(); err == nil && len(log.NotTold) == 0 && len(log.Runs) == 0 {
 		return nil
 	}
+	if l.dropHook != nil {
+		l.dropHook()
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
 	defer cancel()
 	err := l.invites.Update(ctx, func(log *store.InviteLog) error {
