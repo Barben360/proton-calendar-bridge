@@ -146,7 +146,7 @@ func eventsOf(raw []byte) ([]ical.Component, error) {
 // (takeUp, notCalled). Nothing was decided then, whether or not an email had
 // left, and the run stays at its step with its next try.
 func (l *Local) runInvite(ctx context.Context, w *write, run *store.InviteRun, p InviteWrite, book guestBook) error {
-	ctx = WithAccountURL(context.WithoutCancel(ctx))
+	ctx = l.withRecordBudget(WithAccountURL(context.WithoutCancel(ctx)))
 	again, err := l.takeUp(ctx, w, run)
 	if err != nil {
 		l.postponeRun(ctx, run, run.Step)
@@ -257,10 +257,10 @@ func notCalled(e store.InviteEmail) bool {
 }
 
 // updateInvites runs fn on the journal, even when ctx is cancelled, within
-// answersLogTimeout, and only during Serve, as updateAnswers.
+// recordContext, and only during Serve, as updateAnswers.
 func (l *Local) updateInvites(ctx context.Context, fn func(*store.InviteLog) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
-	defer cancel()
+	ctx, done := recordContext(ctx)
+	defer done()
 	return l.onWriter(func(*cache.Cache, *served) error {
 		err := l.invites.Update(ctx, func(log *store.InviteLog) error {
 			if err := fn(log); err != nil || l.inviteFault == nil {

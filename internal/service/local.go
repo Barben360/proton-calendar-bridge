@@ -152,6 +152,7 @@ type Local struct {
 	// Tests only: a write's pre-send budget when set (preSendBudget
 	// otherwise), and a failure injected at a write's cache steps (fault).
 	preSend       time.Duration
+	records       time.Duration // what the records of a save that emails guests may take together (inviteRecords)
 	answerSend    time.Duration // the send budget of an answer, or of a save's emails, when set (sendBudget, inviteSend otherwise)
 	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
 	writeFault    func(stage string) error
@@ -234,6 +235,7 @@ func NewLocal(o Options) (*Local, error) {
 		clients: access.NewStore(o.Dirs.State, o.Now),
 		limiter: o.Limiter,
 
+		records:       inviteRecords,
 		answerMu:      make(chan struct{}, 1),
 		answerSettled: make(chan struct{}),
 		answerDone:    map[string]*store.ActivityEntry{},

@@ -159,16 +159,15 @@ const (
 // preparation, each in pre-send budgets; its create, sent and read back, and
 // read again when the cache could not store it; its emails (inviteSend) and the
 // read back of one cut short, or the delete of its draft; then its row read
-// again and deleted. Around them the records of the run, each of which may wait
-// for its file's lock (answersLogTimeout): prepared, created, composed, drafted,
-// sending, the outcome, not sent, the end, and the activity.
+// again and deleted. Around them the records of the run, in its journal and the
+// activity, share one budget, however many its emails (inviteRecords).
 //
-// The others take less: a change, whose three emails at most make fifteen records,
-// has no create, and its write is a preparation and a write's two budgets; deleting
-// an invitation that is declined first is two preparations, the email and its
-// read back, the status write, then a delete's three budgets.
+// The others take less: a change without a create, whose write is a preparation
+// and a write's two budgets; deleting an invitation that is declined first is
+// two preparations, the email and its read back, the status write, then a
+// delete's three budgets.
 const MaxWriteDuration = (3+lookupBudgets)*preSendBudget + (sendBudget + 2*readBackTimeout) +
-	(inviteSend + readBackTimeout) + (readBackTimeout + sendBudget + readBackTimeout) + 9*answersLogTimeout
+	(inviteSend + readBackTimeout) + (readBackTimeout + sendBudget + readBackTimeout) + inviteRecords
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}

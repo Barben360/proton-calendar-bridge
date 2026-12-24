@@ -9,12 +9,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/filelock"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
@@ -1000,4 +1002,28 @@ func (a *inviteRig) compatToken(t *testing.T) string {
 	token := a.served(t, t.Context(), a.cal).token
 	a.record(t, func(l *store.InviteLog) { *l = log })
 	return token
+}
+
+// The records of a save share a budget (ruling R29): past it, one that must wait
+// for the journal's lock fails at once, and the save with it.
+func TestInviteRecordsShareABudget(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{guests: []string{bob}})
+	body := titled(a.body(t))
+	a.svc.SetInviteRecords(0)
+	unlock, err := filelock.Lock(context.Background(), filepath.Join(a.dirs.State, "invites.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	rec := a.save(t, body)
+	spent := time.Since(start)
+	unlock()
+	if rec.Code < 500 || spent >= 10*time.Second { // a record's own limit
+		t.Errorf("answered %d after %s, want a failure without a wait", rec.Code, spent)
+	}
+	a.wantNothing(t)
+	// A free file is written whatever is left.
+	wantAnswer(t, a.save(t, body), http.StatusNoContent, "")
+	a.wantSettled(t)
 }

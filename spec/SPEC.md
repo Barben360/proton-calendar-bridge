@@ -1214,8 +1214,9 @@ so no sealed session was exercised there; the live step 7 did: a sealed session 
   invites on (§9), runs up to 570 s: 120 s before its first write (its two
   preparations and its turn, 20 s each, and its guests' lookups, 60 s), 120 s for its
   create (60 + twice 30), 120 s for its emails (90, and 30 to read back the one cut
-  short), 120 s to delete it again when none left (30 + 60 + 30), and 9 records of its
-  journal, 10 s each. All are longer than the listener's 60 s write timeout: PUT and
+  short), 120 s to delete it again when none left (30 + 60 + 30), and 90 s for the
+  records of its journal and the activity, whatever the number of emails (each waits
+  for its file at most 10 s, and no longer than what is left of the 90). All are longer than the listener's 60 s write timeout: PUT and
   DELETE extend their response's write deadline to 610 s, so a write that landed
   delivers its answer (M4-R42) [verified: `TestSlowWriteStillDeliversItsAnswer`].
 - Read-your-writes: the written rows are in the cache before the answer, and a

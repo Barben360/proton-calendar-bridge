@@ -120,6 +120,7 @@ func (p WritePlan) needsLookup() bool { return p.Invite != nil || len(p.Unresolv
 //
 // Lock order: the turn, then the calendar's lock, as Local.answer.
 func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.Incoming, cond Precondition, first firstPlan) (PutResult, error) {
+	ctx = l.withRecordBudget(ctx)
 	quiet := first.Invite == nil
 	if !quiet {
 		unlock, err := l.inviteTurn(ctx, calID, uid, first.w.account)

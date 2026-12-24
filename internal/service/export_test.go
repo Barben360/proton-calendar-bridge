@@ -85,6 +85,10 @@ func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
 // write. Set it while no save runs.
 func (l *Local) SetInviteFault(fn func(store.InviteLog) error) { l.inviteFault = fn }
 
+// SetInviteRecords sets how long the records of a save that emails guests may
+// take together. Set it while no save runs.
+func (l *Local) SetInviteRecords(d time.Duration) { l.records = d }
+
 // ForgetNotTold is what turning the invites switch off does, once state.json
 // says so.
 func (l *Local) ForgetNotTold(ctx context.Context) error { return l.dropNotTold(ctx) }
