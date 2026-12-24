@@ -278,7 +278,12 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 	}
 	body.Master = &we
 
-	var out WritePlan
+	out := WritePlan{Added: addresses(added), Removed: len(removed)}
+	for _, g := range guests {
+		if !pl.self(g.email) {
+			out.Guests++
+		}
+	}
 	if pl.d.Canonical == nil && len(added) > 0 {
 		for _, email := range slices.Concat(addresses(stored), addresses(added), pl.d.Addresses) {
 			if email = strings.ToLower(email); !slices.Contains(out.Unresolved, email) {

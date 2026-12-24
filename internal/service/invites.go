@@ -10,7 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
+	"github.com/Barben360/proton-calendar-bridge/internal/report"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
@@ -48,7 +51,10 @@ const (
 
 // guestBook is what Proton said of a save's guests, by lower-case address.
 type guestBook struct {
-	canonical   map[string]string         // nil: not asked (WritePlan.Unresolved was empty)
+	// canonical, its keys lower-case as WritePlan.Unresolved gives them, is the
+	// canonical form of each: an address Proton refuses stands for itself. nil:
+	// not asked (Unresolved was empty).
+	canonical   map[string]string
 	recipients  map[string]mail.Recipient // how the email to each is sealed
 	unreachable map[string]bool           // those Proton cannot send to
 }
@@ -197,7 +203,7 @@ func (l *Local) refuseTelling(t telling) error {
 // planned for, the invites switch is on, and no earlier save of the meeting is
 // unsettled.
 func (l *Local) inviteTurn(ctx context.Context, calID, uid, account string) (func(), error) {
-	pre, cancel := l.preSendContext(ctx)
+	pre, cancel := l.inviteBudget(ctx, "turn", l.preSendBudget())
 	defer cancel()
 	unlock, err := l.lockAnswers(pre)
 	switch {
@@ -223,6 +229,21 @@ func (l *Local) inviteTurn(ctx context.Context, calID, uid, account string) (fun
 		return nil, err
 	}
 	return unlock, nil
+}
+
+// inviteBudget is budgetContext for the step stage of a save, which a test may
+// end when it wants (budgetHook).
+func (l *Local) inviteBudget(ctx context.Context, stage string, budget time.Duration) (context.Context, func()) {
+	pre, cancel := budgetContext(ctx, budget)
+	if l.budgetHook == nil {
+		return pre, cancel
+	}
+	pre, spend := context.WithCancelCause(pre)
+	l.budgetHook(stage, func() { spend(errPreSendSpent) })
+	return pre, func() {
+		spend(nil)
+		cancel()
+	}
 }
 
 // invitesStillOn is ErrPreconditionFailed once the invites switch is off, or
@@ -260,15 +281,27 @@ func (l *Local) inviteUnsettled(calID, uid string) error {
 // rows with those addresses), how each email is sealed. The save is refused
 // when it has too many guests, before their keys are asked, or adds one
 // Proton cannot send to.
+//
+// It is refused over the rate too, before anything is asked, so that a looping
+// client costs no lookup. The guests Proton cannot reach are not known then,
+// and count; inviteRefused has the last word. A plan that removes a guest and
+// adds one waits for their canonical addresses: they may be the same.
 func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.Incoming, first firstPlan) (want WritePlan, book guestBook, err error) {
 	budget := lookupBudgets * l.preSendBudget()
-	look, cancel := budgetContext(ctx, budget)
+	look, cancel := l.inviteBudget(ctx, "lookups", budget)
 	defer cancel()
 	defer func() { err = l.unsentWithin(ctx, look, budget, calID, err) }()
 
 	want = first.WritePlan
+	maybeSame := len(first.Unresolved) > 0 && first.Removed > 0
+	if !maybeSame {
+		if err := l.inviteRate(first.Invite); err != nil {
+			return want, book, err
+		}
+	}
 	if len(first.Unresolved) > 0 {
-		if book.canonical, err = l.canonicals(look, first.w.account, first.Unresolved); err != nil {
+		var refused []string
+		if book.canonical, refused, err = l.canonicals(look, first.w.account, first.Unresolved); err != nil {
 			return want, book, err
 		}
 		again, err := l.planWith(look, first.w, uid, first.group, true, true, book.canon(), func(g Group, d Defaults) (WritePlan, error) {
@@ -278,8 +311,18 @@ func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.In
 			return want, book, err
 		}
 		want = again.WritePlan
+		if err := guestsLost(slices.DeleteFunc(slices.Clone(want.Added), func(email string) bool {
+			return !slices.Contains(refused, strings.ToLower(email))
+		})); err != nil {
+			return want, book, err
+		}
+		if maybeSame {
+			if err := l.inviteRate(want.Invite); err != nil {
+				return want, book, err
+			}
+		}
 	}
-	if want.Invite == nil {
+	if want.Invite == nil && len(want.Added) == 0 {
 		return want, book, nil
 	}
 	limit := 0
@@ -290,13 +333,21 @@ func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.In
 	if err != nil {
 		return want, book, err
 	}
-	if err := tooManyGuests(want.Invite, limit, l.ownFor(uid)); err != nil {
+	if err := tooManyGuests(want, limit); err != nil || want.Invite == nil {
 		return want, book, err
 	}
 	if book.recipients, book.unreachable, err = l.recipients(look, first.w.account, want.Invite.emailed()); err != nil {
 		return want, book, err
 	}
-	return want, book, guestsLost(want.Invite, book.unreachable)
+	var lost []string
+	for _, g := range want.Invite.Groups {
+		for _, email := range g.To {
+			if g.Kind == mail.KindInvitation && book.unreachable[strings.ToLower(email)] {
+				lost = append(lost, email)
+			}
+		}
+	}
+	return want, book, guestsLost(lost)
 }
 
 // lookUp runs op, which changes nothing at Proton, on the session of account.
@@ -309,28 +360,34 @@ func (l *Local) lookUp(ctx context.Context, account string, op func(context.Cont
 	return l.fail(err)
 }
 
-// canonicals is Proton's canonical form of each of emails, by the address as
-// given.
-func (l *Local) canonicals(ctx context.Context, account string, emails []string) (map[string]string, error) {
-	out := make(map[string]string, len(emails))
+// canonicals is Proton's canonical form of each of emails, given in lower
+// case, by that address. One Proton refuses is among refused, and stands for
+// itself: a guest already stored, or an address of the account's own, must not
+// stop every save of the meeting.
+func (l *Local) canonicals(ctx context.Context, account string, emails []string) (out map[string]string, refused []string, err error) {
+	out = make(map[string]string, len(emails))
 	for batch := range slices.Chunk(emails, canonicalBatch) {
 		err := l.lookUp(ctx, account, func(ctx context.Context, c *api.Client) error {
-			got, err := mail.CanonicalEmails(ctx, c, batch)
-			for email, canonical := range got {
-				out[email] = canonical
+			got, none, err := mail.CanonicalEmails(ctx, c, batch)
+			maps.Copy(out, got)
+			for _, email := range none {
+				out[email] = email
 			}
+			refused = append(refused, none...)
 			return err
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return out, nil
+	return out, refused, nil
 }
 
 // recipients is how an email to each of emails (in lower case) is sealed,
 // lookupsAtOnce lookups at a time, and those Proton cannot send to. Any other
-// failure ends the lookups.
+// failure ends the lookups. So does a panic in one, raised again here
+// (report.Carried): on a goroutine of its own it would end pcb, past the guards
+// of the goroutine that saves.
 func (l *Local) recipients(ctx context.Context, account string, emails []string) (found map[string]mail.Recipient, unreachable map[string]bool, err error) {
 	err = l.lookUp(ctx, account, func(ctx context.Context, c *api.Client) error {
 		found, unreachable = map[string]mail.Recipient{}, map[string]bool{} // again on a renewed session
@@ -340,10 +397,22 @@ func (l *Local) recipients(ctx context.Context, account string, emails []string)
 			mu     sync.Mutex
 			wg     sync.WaitGroup
 			failed error
+			bug    *report.Carried
 			next   = make(chan string)
 		)
 		for range min(lookupsAtOnce, len(emails)) {
 			wg.Go(func() {
+				defer func() {
+					if v := recover(); v != nil {
+						stack := debug.Stack()
+						mu.Lock()
+						defer mu.Unlock()
+						if bug == nil {
+							bug = &report.Carried{Value: v, Stack: stack}
+						}
+						cancel()
+					}
+				}()
 				for email := range next {
 					rcp, err := mail.LookupRecipient(look, c, email)
 					mu.Lock()
@@ -368,6 +437,9 @@ func (l *Local) recipients(ctx context.Context, account string, emails []string)
 		}
 		close(next)
 		wg.Wait()
+		if bug != nil {
+			panic(bug)
+		}
 		if failed != nil {
 			return failed
 		}
@@ -437,21 +509,21 @@ func sameTelling(want, now WritePlan) bool {
 	})
 }
 
-// tooManyGuests is RefuseTooManyGuests when the meeting i writes, or one of
-// its emails, has more guests than limit, the account's own (own) aside, or
-// when its emails alone pass a day's recipients, which no wait would mend.
-func tooManyGuests(i *InviteWrite, limit int, own func(string) bool) error {
+// tooManyGuests is RefuseTooManyGuests when p adds guests to a meeting that
+// then has more than limit, whoever emails them, when one of its emails has
+// more, or when its emails alone pass a day's recipients, which no wait would
+// mend. A save that adds nobody may keep a meeting over the limit: it may be
+// bringing it under.
+func tooManyGuests(p WritePlan, limit int) error {
 	guests, recipients := 0, 0
-	if i.Body.Master != nil {
-		for _, p := range i.Body.Master.Comp.Props() {
-			if strings.EqualFold(p.Name, "ATTENDEE") && !own(calAddress(p.Value)) {
-				guests++
-			}
-		}
+	if len(p.Added) > 0 {
+		guests = p.Guests
 	}
-	for _, g := range i.Groups {
-		guests = max(guests, len(g.To))
-		recipients += len(g.To)
+	if p.Invite != nil {
+		for _, g := range p.Invite.Groups {
+			guests = max(guests, len(g.To))
+			recipients += len(g.To)
+		}
 	}
 	switch {
 	case guests > limit:
@@ -462,17 +534,10 @@ func tooManyGuests(i *InviteWrite, limit int, own func(string) bool) error {
 	return nil
 }
 
-// guestsLost is RefuseGuestUnreachable when i adds guests of unreachable: a
-// calendar app cannot ask whether to go on without them. It names them all.
-func guestsLost(i *InviteWrite, unreachable map[string]bool) error {
-	var lost []string
-	for _, g := range i.Groups {
-		for _, email := range g.To {
-			if g.Kind == mail.KindInvitation && unreachable[strings.ToLower(email)] {
-				lost = append(lost, email)
-			}
-		}
-	}
+// guestsLost is RefuseGuestUnreachable for the added guests lost, whom Proton
+// cannot send to: a calendar app cannot ask whether to go on without them. It
+// names them all; nil when there are none.
+func guestsLost(lost []string) error {
 	if len(lost) == 0 {
 		return nil
 	}
@@ -500,15 +565,24 @@ func (l *Local) inviteRefused(ctx context.Context, t telling) error {
 	if from.Status != gpa.AddressStatusEnabled {
 		return inviteRefusal(RefuseInvitesAddress, "the calendar's address is not active, so Proton sends nothing from it", "enable the address in the Proton account's settings")
 	}
+	return l.inviteRate(t.plan.Invite)
+}
+
+// inviteRate is RefuseTooManyInvitations when the account may not send i's
+// emails yet; i is nil when there are none.
+func (l *Local) inviteRate(i *InviteWrite) error {
+	if i == nil {
+		return nil
+	}
 	log, err := l.invites.Load()
 	if err != nil {
 		return storeError(err, l.keyFile())
 	}
 	recipients := 0
-	for _, g := range t.plan.Invite.Groups {
+	for _, g := range i.Groups {
 		recipients += len(g.To)
 	}
-	if wait := inviteWait(log.Sent, l.o.Now(), len(t.plan.Invite.Groups), recipients); wait > 0 {
+	if wait := inviteWait(log.Sent, l.o.Now(), len(i.Groups), recipients); wait > 0 {
 		return answerFailed(&WriteRefusal{Code: RefuseTooManyInvitations, Status: http.StatusTooManyRequests, RetryAfter: wait,
 			Reason: "too many invitation emails within the hour or the day"}, "retry in "+wait.Round(time.Second).String())
 	}

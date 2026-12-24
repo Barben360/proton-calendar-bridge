@@ -534,7 +534,7 @@ func recordPanics(h http.Handler, log *slog.Logger) http.Handler {
 		defer func() {
 			if v := recover(); v != nil {
 				if err, ok := v.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
-					stack := debug.Stack()
+					v, stack := report.Origin(v, debug.Stack())
 					log.Error("request handler panicked", "type", fmt.Sprintf("%T", v), "frame", report.PanicSite(stack))
 					func() {
 						defer func() { _ = recover() }() // a panic of the reporting stays here

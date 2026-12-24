@@ -200,9 +200,12 @@ func OrganizerInvite(ctx context.Context, s *session.Session, rec *record.Record
 		to = append(to, mail.Addressee{Email: gu.Email, Recipient: rcp})
 		emails = append(emails, gu.Email)
 	}
-	canon, err := mail.CanonicalEmails(ctx, g.c, emails)
+	canon, refused, err := mail.CanonicalEmails(ctx, g.c, emails)
 	if err != nil {
 		return res, err
+	}
+	if len(refused) > 0 {
+		return res, errors.New("reading canonical addresses: Proton refuses a guest's address")
 	}
 	res.CanonicalDiffers = map[string]bool{}
 	for _, gu := range o.Guests {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +208,24 @@ func TestHandlerPanicLoggedWithoutARecorder(t *testing.T) {
 				t.Errorf("recovered %v, want http.ErrAbortHandler", v)
 			}
 		}()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	}()
+	checkPanicLogged(t, logs.String(), "daemon_test.panickingHandler")
+}
+
+// A panic raised again for another goroutine is logged as where it happened,
+// with its own type.
+func TestHandlerCarriedPanicNamesItsOrigin(t *testing.T) {
+	report.Uninstall()
+	carried := &report.Carried{Value: marker}
+	func() {
+		defer func() { _, carried.Stack = recover(), debug.Stack() }()
+		panickingHandler(nil, nil)
+	}()
+	var logs syncBuffer
+	h := daemon.RecordPanics(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(carried) }), slog.New(slog.NewJSONHandler(&logs, nil)))
+	func() {
+		defer func() { _ = recover() }()
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
 	}()
 	checkPanicLogged(t, logs.String(), "daemon_test.panickingHandler")

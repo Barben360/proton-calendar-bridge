@@ -7,7 +7,9 @@ package service_test
 // (wantTold), where the emails will leave.
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -60,7 +62,6 @@ type inviteOptions struct {
 	guests []string // of the stored meeting; none: no meeting is stored
 	start  int64    // of the stored meeting; 0: base
 	seed   func(f *protontest.Fake, cal string)
-	budget time.Duration // the pre-send budget; 0: production's
 }
 
 // inviteRig is an answerRig on the meeting, with the invites switch on.
@@ -94,9 +95,6 @@ func newInviteRig(t *testing.T, o inviteOptions) *inviteRig {
 		}
 	})
 	r.svc.UnpacedCalls()
-	if o.budget > 0 {
-		r.svc.SetPreSendBudget(o.budget)
-	}
 	a := &inviteRig{answerRig: startAnswerRig(t, r)}
 	a.uid = meetUID
 	a.svc.OnTell(func(emails, skipped []string, recipients map[string]mail.Recipient) {
@@ -188,6 +186,27 @@ func newMeeting(guests ...string) string {
 	return adding(string(newEvent(meetUID, "Planning")), lines...)
 }
 
+// crowd is n guests.
+func crowd(n int) []string {
+	var out []string
+	for i := range n {
+		out = append(out, "g"+strconv.Itoa(i)+"@example.org")
+	}
+	return out
+}
+
+// keyless makes Proton hold email as an address of its own without a key.
+func keyless(email string) func(*http.Request) (*http.Response, error) {
+	return func(req *http.Request) (*http.Response, error) {
+		if !isLookup(req) || req.URL.Query().Get("Email") != email {
+			return nil, nil
+		}
+		res := protonSays(req, http.StatusOK, 1000)
+		res.Body = io.NopCloser(strings.NewReader(`{"Code":1000,"RecipientType":1,"Keys":[]}`))
+		return res, nil
+	}
+}
+
 func (a *inviteRig) save(t *testing.T, body string, hdr ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	return a.putDAV(t, []byte(body), hdr...)
@@ -277,13 +296,6 @@ func (a *inviteRig) webGuests(t *testing.T, body string) {
 // wait it asks for, and nothing sent, written or left in the journal.
 func TestInviteRefusals(t *testing.T) {
 	t.Parallel()
-	crowd := func(n int) []string {
-		var out []string
-		for i := range n {
-			out = append(out, "g"+strconv.Itoa(i)+"@example.org")
-		}
-		return out
-	}
 	unsettled := func(next time.Duration) func(*testing.T, *inviteRig) {
 		return func(t *testing.T, a *inviteRig) {
 			now := a.clk.Now()
@@ -313,6 +325,7 @@ func TestInviteRefusals(t *testing.T) {
 		retry  string   // Retry-After; "" for none
 		reason []string // what the answer tells the person
 		noKeys bool     // refused before any guest's keys are asked
+		free   bool     // refused before anything is asked of Proton
 	}{
 		{name: "a guest added whom Proton cannot reach", o: inviteOptions{guests: []string{bob}},
 			prep: func(_ *testing.T, a *inviteRig) { a.f.SetUnreachable(dan) }, req: add(dan),
@@ -325,6 +338,32 @@ func TestInviteRefusals(t *testing.T) {
 			req: add(dan), status: 403, code: "too-many-guests", reason: []string{"2"}, noKeys: true},
 		{name: "more guests than a day's emails", o: inviteOptions{Options: protontest.Options{RecipientLimit: 1000}}, req: create(crowd(301)...),
 			status: 403, code: "too-many-guests", reason: []string{"300"}, noKeys: true},
+		{name: "one more guest than 130, over the limit already", o: inviteOptions{guests: crowd(130)}, req: add(dan),
+			status: 403, code: "too-many-guests", reason: []string{"100"}, noKeys: true},
+		{name: "a new title for 129 guests, one of 130 removed", o: inviteOptions{guests: crowd(130)},
+			req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
+				return a.save(t, titled(dropping(t, a.body(t), "g0@example.org")))
+			}, status: 403, code: "too-many-guests", reason: []string{"100"}, noKeys: true},
+		{name: "150 guests of a new meeting whom the app emails", req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
+			var lines []string
+			for _, g := range crowd(150) {
+				lines = append(lines, sent(g, "SCHEDULE-AGENT=CLIENT"))
+			}
+			return a.save(t, adding(newMeeting(), lines...))
+		}, status: 403, code: "too-many-guests", reason: []string{"100"}, noKeys: true},
+		{name: "a guest added whose address Proton refuses", o: inviteOptions{guests: []string{bob}},
+			prep: func(_ *testing.T, a *inviteRig) { a.f.SetCanonicalCode(dan, 2001) }, req: add(dan),
+			status: 403, code: "guest-unreachable", reason: []string{dan}, noKeys: true},
+		{name: "one whom the app emails, whose address Proton refuses", o: inviteOptions{guests: []string{bob}},
+			prep: func(_ *testing.T, a *inviteRig) { a.f.SetCanonicalCode(dan, 2001) },
+			req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
+				return a.save(t, adding(a.body(t), sent(dan, "SCHEDULE-AGENT=CLIENT")))
+			}, status: 403, code: "guest-unreachable", reason: []string{dan}, noKeys: true},
+		{name: "a guest added whose canonical address is not in the answer", o: inviteOptions{guests: []string{bob}},
+			prep: func(_ *testing.T, a *inviteRig) { a.f.SetCanonicalCode(dan, 0) }, req: add(dan), status: 503, retry: "30", noKeys: true},
+		{name: "a Proton guest added who has no key", o: inviteOptions{guests: []string{bob}},
+			prep: func(_ *testing.T, a *inviteRig) { a.hook(nil, keyless(dan)) }, req: add(dan),
+			status: 403, code: "guest-unreachable", reason: []string{dan}},
 		{name: "a meeting of another calendar", o: inviteOptions{seed: func(f *protontest.Fake, _ string) {
 			f.AddEvent(f.AddCalendar(f.Username, protontest.Calendar{Name: "Home"}), meeting(base, bob))
 		}}, req: create(bob), status: 403, code: "invites-move"},
@@ -333,7 +372,27 @@ func TestInviteRefusals(t *testing.T) {
 		{name: "30 emails within the hour", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
 			a.counted(t, 1, 1, a.clk.Now().Add(-20*time.Minute))
 			a.counted(t, 29, 1, a.clk.Now().Add(-10*time.Minute))
+		}, req: retitle, status: 429, code: "too-many-invitations", retry: "2400", free: true},
+		{name: "30 emails within the hour, a guest added", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
+			a.counted(t, 30, 1, a.clk.Now().Add(-20*time.Minute))
+		}, req: add(dan), status: 429, code: "too-many-invitations", retry: "2400", free: true},
+		{name: "30 emails within the hour, a guest replaced", o: inviteOptions{guests: []string{bob, cat}}, prep: func(t *testing.T, a *inviteRig) {
+			a.counted(t, 30, 1, a.clk.Now().Add(-20*time.Minute))
+		}, req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
+			return a.save(t, adding(dropping(t, a.body(t), bob), sent(dan)))
+		}, status: 429, code: "too-many-invitations", retry: "2400", noKeys: true},
+		{name: "30 emails within the hour, counted during the lookups", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
+			var once sync.Once
+			a.hook(nil, func(req *http.Request) (*http.Response, error) {
+				if isLookup(req) {
+					once.Do(func() { a.counted(t, 30, 1, a.clk.Now().Add(-20*time.Minute)) })
+				}
+				return nil, nil
+			})
 		}, req: retitle, status: 429, code: "too-many-invitations", retry: "2400"},
+		{name: "300 recipients within the day, by a second", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
+			a.counted(t, 1, 300, a.clk.Now().Add(-24*time.Hour+time.Second))
+		}, req: retitle, status: 429, code: "too-many-invitations", retry: "1", free: true},
 		{name: "29 emails within the hour, two more", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
 			a.counted(t, 28, 1, a.clk.Now().Add(-10*time.Minute))
 			a.counted(t, 1, 1, a.clk.Now().Add(-20*time.Minute))
@@ -423,8 +482,8 @@ func TestInviteRefusals(t *testing.T) {
 			for _, want := range tc.reason {
 				contains(t, "the reason", rec.Body.Bytes(), want)
 			}
-			if got := a.lookups(); tc.noKeys && got[1] != before[1] {
-				t.Errorf("%d keys were read, want none", got[1]-before[1])
+			if got := a.lookups(); tc.noKeys && got[1] != before[1] || tc.free && got != before {
+				t.Errorf("canonical, keys and settings calls went from %v to %v, want no keys read (nothing at all: %v)", before, got, tc.free)
 			}
 			if len(a.told) != 0 {
 				t.Errorf("about to tell %v", a.told)
@@ -472,6 +531,23 @@ func TestInviteWithinTheLimits(t *testing.T) {
 			a.counted(t, 20, 1, a.clk.Now().Add(-time.Hour))
 			a.counted(t, 29, 1, a.clk.Now().Add(-59*time.Minute))
 		}, req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder { return a.save(t, titled(a.body(t))) }, emails: []string{"update:" + bob}},
+		{name: "300 recipients a day ago", o: inviteOptions{guests: []string{bob}}, prep: func(t *testing.T, a *inviteRig) {
+			a.counted(t, 1, 300, a.clk.Now().Add(-24*time.Hour))
+		}, req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder { return a.save(t, titled(a.body(t))) }, emails: []string{"update:" + bob}},
+		{name: "one guest removed of 130, over the limit", o: inviteOptions{guests: crowd(130)},
+			req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
+				return a.save(t, dropping(t, a.body(t), "g7@example.org"))
+			}, emails: []string{"cancel:g7@example.org"}},
+		{name: "a stored guest whose address Proton refuses", o: inviteOptions{guests: []string{bob, cat}},
+			prep: func(_ *testing.T, a *inviteRig) { a.f.SetCanonicalCode(bob, 2001) },
+			req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
+				return a.save(t, adding(titled(a.body(t)), sent(dan)))
+			}, emails: []string{"update:" + bob + "," + cat, "request:" + dan}},
+		{name: "an address of the account's own that Proton refuses", o: inviteOptions{guests: []string{bob}},
+			prep: func(_ *testing.T, a *inviteRig) { a.f.SetCanonicalCode(answerMe, 2001) },
+			req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
+				return a.save(t, adding(a.body(t), sent(dan)))
+			}, emails: []string{"request:" + dan}},
 		{name: "298 recipients today, two guests", o: inviteOptions{guests: []string{bob, cat}}, prep: func(t *testing.T, a *inviteRig) {
 			a.counted(t, 1, 298, a.clk.Now().Add(-23*time.Hour))
 		}, req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder { return a.save(t, titled(a.body(t))) }, emails: []string{"update:" + bob + "," + cat}},
@@ -518,6 +594,8 @@ func TestInviteRespeltGuestIsNotRefused(t *testing.T) {
 	t.Run("nothing else changed", func(t *testing.T) {
 		t.Parallel()
 		a := newInviteRig(t, inviteOptions{guests: []string{dotted, bob}})
+		// The rate is spent: nobody is told, so it does not matter.
+		a.counted(t, 30, 1, a.clk.Now())
 		// The first save of a row pcb did not write writes it as pcb does.
 		wantAnswer(t, a.save(t, a.body(t)), http.StatusNoContent, "")
 		written := a.order()
@@ -576,25 +654,30 @@ func TestInviteUnreachableGuestWhoStays(t *testing.T) {
 				}
 			}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			a := newInviteRig(t, inviteOptions{guests: tc.guests})
-			a.f.SetUnreachable(bob)
-			rec := tc.req(t, a)
-			if tc.emails != nil {
-				a.wantTold(t, rec, tc.emails...)
-				if len(a.skipped) != 1 || !slices.Equal(a.skipped[0], []string{bob}) {
-					t.Errorf("skipped %v, want %s", a.skipped, bob)
+		for how, lost := range map[string]func(*inviteRig){
+			"Proton refuses their address":    func(a *inviteRig) { a.f.SetUnreachable(bob) },
+			"their Proton address has no key": func(a *inviteRig) { a.hook(nil, keyless(bob)) },
+		} {
+			t.Run(tc.name+"/"+how, func(t *testing.T) {
+				t.Parallel()
+				a := newInviteRig(t, inviteOptions{guests: tc.guests})
+				lost(a)
+				rec := tc.req(t, a)
+				if tc.emails != nil {
+					a.wantTold(t, rec, tc.emails...)
+					if len(a.skipped) != 1 || !slices.Equal(a.skipped[0], []string{bob}) {
+						t.Errorf("skipped %v, want %s", a.skipped, bob)
+					}
+					return
 				}
-				return
-			}
-			wantAnswer(t, rec, http.StatusNoContent, "")
-			if len(a.told) != 0 || !slices.Equal(a.order(), []string{"sync"}) {
-				t.Errorf("about to tell %v, writes %v; want one write alone", a.told, a.order())
-			}
-			a.wantNobodyTold(t)
-			tc.check(t, a)
-		})
+				wantAnswer(t, rec, http.StatusNoContent, "")
+				if len(a.told) != 0 || !slices.Equal(a.order(), []string{"sync"}) {
+					t.Errorf("about to tell %v, writes %v; want one write alone", a.told, a.order())
+				}
+				a.wantNobodyTold(t)
+				tc.check(t, a)
+			})
+		}
 	}
 }
 
@@ -633,7 +716,7 @@ func TestInviteUnreachableNeverLogged(t *testing.T) {
 
 // A guest added whom nobody emails (the app emails them itself, or the
 // meeting is over) is an ordinary write, but for the canonical address their
-// token stands on: no keys are read, no turn is waited for, nothing counts in
+// token stands on and the limit of guests: no keys are read, no turn is waited for, nothing counts in
 // the rate, and the guest is stored.
 func TestInviteQuietGuestIsStored(t *testing.T) {
 	t.Parallel()
@@ -671,8 +754,8 @@ func TestInviteQuietGuestIsStored(t *testing.T) {
 				url = caldavURL("", answerID, a.cal, "chosen.ics")
 			}
 			wantAnswer(t, a.do(t.Context(), http.MethodPut, url, []byte(body)), tc.status, "")
-			if got := a.lookups(); got != [3]int{before[0] + 1, before[1], before[2]} {
-				t.Errorf("canonical, keys and settings calls went from %v to %v, want one canonical call more", before, got)
+			if got := a.lookups(); got != [3]int{before[0] + 1, before[1], before[2] + 1} {
+				t.Errorf("canonical, keys and settings calls went from %v to %v, want one canonical and one settings call more", before, got)
 			}
 			if o := a.order(); !slices.Equal(o, []string{"sync"}) || len(a.told) != 0 {
 				t.Errorf("writes %v, about to tell %v; want one sync and nobody", o, a.told)
@@ -908,6 +991,13 @@ func TestInviteChangedWhileWaitingItsTurn(t *testing.T) {
 			var before [3]int
 			rec := run(func() { tc.change(t, a); before = a.lookups() })
 			wantAnswer(t, rec, tc.status, "")
+			retry := ""
+			if tc.status == http.StatusServiceUnavailable {
+				retry = "30"
+			}
+			if got := rec.Header().Get("Retry-After"); got != retry {
+				t.Errorf("Retry-After %q, want %q", got, retry)
+			}
 			if got := a.lookups(); got != before {
 				t.Errorf("canonical, keys and settings calls went from %v to %v, want none more", before, got)
 			}
@@ -920,7 +1010,12 @@ func TestInviteChangedWhileWaitingItsTurn(t *testing.T) {
 // told to come back, and one that comes back passes.
 func TestInviteTurnTaken503(t *testing.T) {
 	t.Parallel()
-	a := newInviteRig(t, inviteOptions{guests: []string{bob}, budget: time.Second})
+	a := newInviteRig(t, inviteOptions{guests: []string{bob}})
+	a.svc.OnInviteBudget(func(stage string, spend func()) {
+		if stage == "turn" {
+			spend()
+		}
+	})
 	release, err := a.svc.HoldAnswers(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -933,6 +1028,7 @@ func TestInviteTurnTaken503(t *testing.T) {
 		t.Errorf("Retry-After %q, want 30", got)
 	}
 	a.wantNothing(t)
+	a.svc.OnInviteBudget(nil)
 	a.wantTold(t, a.save(t, body), "update:"+bob)
 }
 
@@ -982,11 +1078,13 @@ func TestInviteCutShortLeavesNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			o := inviteOptions{guests: []string{bob}}
-			if !tc.hangsUp {
-				o.budget = 700 * time.Millisecond
-			}
-			a := newInviteRig(t, o)
+			a := newInviteRig(t, inviteOptions{guests: []string{bob}})
+			var spend func() // ends the lookups' budget
+			a.svc.OnInviteBudget(func(stage string, end func()) {
+				if stage == "lookups" {
+					spend = end
+				}
+			})
 			body := adding(a.body(t), sent(dan))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -999,6 +1097,8 @@ func TestInviteCutShortLeavesNothing(t *testing.T) {
 				once.Do(func() { close(reached) })
 				if tc.hangsUp {
 					cancel()
+				} else {
+					spend()
 				}
 				<-req.Context().Done()
 				return nil, req.Context().Err()
@@ -1007,6 +1107,9 @@ func TestInviteCutShortLeavesNothing(t *testing.T) {
 			await(t, reached, "the lookup")
 			if !tc.hangsUp {
 				wantAnswer(t, rec, http.StatusServiceUnavailable, "")
+				if got := rec.Header().Get("Retry-After"); got != "30" {
+					t.Errorf("Retry-After %q, want 30", got)
+				}
 			}
 			a.wantNothing(t)
 			a.hook(nil, nil)
@@ -1026,4 +1129,119 @@ func TestInviteCutShortLeavesNothing(t *testing.T) {
 		}
 		a.wantNothing(t)
 	})
+}
+
+// The first lookup that fails ends the others, and the save is told of that
+// failure: neither of the lookups it cut short nor of a guest Proton cannot
+// reach.
+func TestInviteFirstFailedLookupEndsTheOthers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status, code int
+		retry        string
+	}{
+		{http.StatusInternalServerError, 0, "30"},
+		{http.StatusTooManyRequests, 2028, "300"}, // told from the others by its wait
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			t.Parallel()
+			a := newInviteRig(t, inviteOptions{})
+			guests := crowd(30)
+			a.f.SetUnreachable(guests[0])
+			var (
+				mu    sync.Mutex
+				asked = map[string]bool{}
+				held  int
+				full  = make(chan struct{})
+			)
+			a.hook(nil, func(req *http.Request) (*http.Response, error) {
+				if !isLookup(req) {
+					return nil, nil
+				}
+				email := req.URL.Query().Get("Email")
+				mu.Lock()
+				asked[email] = true
+				mu.Unlock()
+				switch email {
+				case guests[0]:
+					return nil, nil
+				case guests[1]: // fails once the seven others wait for an answer
+					select {
+					case <-full:
+					case <-time.After(waitLimit):
+					}
+					res := protonSays(req, tc.status, tc.code)
+					res.Header.Set("Retry-After", tc.retry)
+					return res, nil
+				}
+				mu.Lock()
+				if held++; held == 7 {
+					close(full)
+				}
+				mu.Unlock()
+				select {
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				case <-time.After(waitLimit):
+					t.Errorf("the lookup of %s was not cut short", email)
+					return nil, nil
+				}
+			})
+			rec := a.save(t, newMeeting(guests...))
+			wantAnswer(t, rec, http.StatusServiceUnavailable, "")
+			if got := rec.Header().Get("Retry-After"); got != tc.retry {
+				t.Errorf("Retry-After %q, want the failed lookup's %q", got, tc.retry)
+			}
+			if len(asked) != 9 {
+				t.Errorf("%d guests looked up, want 9: none once one failed", len(asked))
+			}
+			a.wantNothing(t)
+		})
+	}
+}
+
+// lookupPanics is a bug in a lookup. Its text must reach no log.
+func lookupPanics() { panic("about " + dan) }
+
+// A panic in a lookup, which runs on a goroutine of its own, reaches the
+// guards of the goroutine that saves, with the stack of where it happened:
+// pcb goes on, and the account's turn and the calendar's lock are free.
+func TestInviteLookupPanicReachesTheGuards(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{guests: []string{bob, cat}})
+	body := titled(a.body(t))
+	cut := make(chan struct{})
+	a.hook(nil, func(req *http.Request) (*http.Response, error) {
+		if !isLookup(req) {
+			return nil, nil
+		}
+		if req.URL.Query().Get("Email") == bob {
+			lookupPanics()
+		}
+		select {
+		case <-req.Context().Done():
+			close(cut)
+			return nil, req.Context().Err()
+		case <-time.After(waitLimit):
+			return nil, nil
+		}
+	})
+	var log bytes.Buffer
+	err := service.ServeGuarded(slog.New(slog.NewTextHandler(&log, nil)), "a save", func() error {
+		a.save(t, body)
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "internal error in a save") {
+		t.Fatalf("the save = %v, want its panic", err)
+	}
+	for _, want := range []string{"panic_type=string", "service_test.lookupPanics"} {
+		contains(t, "the log", log.Bytes(), want)
+	}
+	if strings.Contains(log.String(), dan) {
+		t.Errorf("the log holds the panic's text:\n%s", log.String())
+	}
+	await(t, cut, "the end of the other lookup")
+	a.wantNothing(t)
+	a.hook(nil, nil)
+	a.wantTold(t, a.save(t, body), "update:"+bob+","+cat)
 }

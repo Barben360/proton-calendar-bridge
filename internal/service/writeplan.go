@@ -330,6 +330,11 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // (Defaults.Addresses), in lower case. Their canonical forms must be asked
 // and the plan made again with them before anything is sent: the tokens it
 // holds may be wrong.
+//
+// Guests is how many guests the meeting has once written, with
+// Defaults.Invites and whatever is told, the account aside; Added are the
+// addresses, as the client wrote them, of those the write adds, and Removed
+// how many stored ones it leaves out.
 type WritePlan struct {
 	Ops      []events.Op
 	Created  bool
@@ -339,6 +344,9 @@ type WritePlan struct {
 
 	Invite     *InviteWrite
 	Unresolved []string
+	Guests     int
+	Added      []string
+	Removed    int
 }
 
 // PersonalWrite is one row's new alarms, written alone (events.PutPersonal)
