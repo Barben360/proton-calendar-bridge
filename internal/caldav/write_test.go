@@ -1324,6 +1324,9 @@ func TestScheduleAgentEchoNotStored(t *testing.T) {
 func TestPutInvitationFailureStatuses(t *testing.T) {
 	t.Parallel()
 	const uid = "org-7f3a@example.org"
+	// The rig runs on the real clock, and nobody is emailed about a meeting that
+	// is over.
+	start := time.Now().Add(24 * time.Hour).Unix()
 	isSend := func(req *http.Request) bool {
 		id, ok := strings.CutPrefix(req.URL.Path, "/mail/v4/messages/")
 		return ok && req.Method == http.MethodPost && !strings.Contains(id, "/")
@@ -1363,8 +1366,8 @@ func TestPutInvitationFailureStatuses(t *testing.T) {
 			var cal string
 			r := newServingRig(t, func(f *protontest.Fake) {
 				cal = f.AddCalendar(f.Username, protontest.Calendar{Name: "Work"})
-				f.AddEvent(cal, protontest.Event{UID: uid, Start: base, End: base + 3600, Color: green,
-					Card: card(uid, "Planning", base, "ORGANIZER;CN=Me:mailto:pcbfake@proton.local",
+				f.AddEvent(cal, protontest.Event{UID: uid, Start: start, End: start + 3600, Color: green,
+					Card: card(uid, "Planning", start, "ORGANIZER;CN=Me:mailto:pcbfake@proton.local",
 						"ATTENDEE;PARTSTAT=NEEDS-ACTION;X-PM-TOKEN=ta:mailto:a@example.org")})
 			})
 			if err := store.UpdateState(r.dirs.State, func(s *store.State) error { s.Answers, s.Invites = true, true; return nil }); err != nil {
