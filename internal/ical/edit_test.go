@@ -1090,6 +1090,47 @@ func TestRecurrenceIDAndExdates(t *testing.T) {
 	}
 }
 
+// An EXDATE by its day names that day's occurrence of a timed series, whose clock
+// and zone it takes; one of an all-day series stays a day.
+func TestTimedExdates(t *testing.T) {
+	event := func(lines ...string) Component {
+		ev := Component{Name: "VEVENT"}
+		for _, l := range lines {
+			p, ok := splitLine(l)
+			if !ok {
+				t.Fatalf("line %q", l)
+			}
+			ev.add(p)
+		}
+		return ev
+	}
+	const rule = "RRULE:FREQ=WEEKLY"
+	paris := "DTSTART;TZID=Europe/Paris:20261019T100000"
+	for _, tt := range []struct {
+		name       string
+		start, was string
+		want       string
+	}{
+		{"in the series' zone", paris, "EXDATE;VALUE=DATE:20261026,20261102", "EXDATE;TZID=Europe/Paris:20261026T100000,20261102T100000"},
+		{"in UTC", "DTSTART:20261019T080000Z", "exdate;value=date:20261026", "exdate:20261026T080000Z"},
+		{"a time", paris, "EXDATE:20261026T090000Z", "EXDATE:20261026T090000Z"},
+		{"all-day", "DTSTART;VALUE=DATE:20261019", "EXDATE;VALUE=DATE:20261026", "EXDATE;VALUE=DATE:20261026"},
+	} {
+		in := event("UID:u", tt.start, rule, tt.was)
+		before := string(in.Bytes())
+		got := TimedExdates(in)
+		if want := string(event("UID:u", tt.start, rule, tt.want).Bytes()); string(got.Bytes()) != want {
+			t.Errorf("%s:\n%s\nwant\n%s", tt.name, got.Bytes(), want)
+		}
+		if string(in.Bytes()) != before {
+			t.Errorf("%s: the event given was changed", tt.name)
+		}
+		if out := string(WithoutExdates(in).Bytes()); out != string(event("UID:u", tt.start, rule).Bytes()) || string(in.Bytes()) != before {
+			t.Errorf("%s: without its EXDATEs\n%s", tt.name, out)
+		}
+	}
+}
+
 // OccurrenceAt and Excludes name an occurrence by Unix seconds, midnight
 // UTC for a DATE.
 func TestOccurrenceAt(t *testing.T) {
