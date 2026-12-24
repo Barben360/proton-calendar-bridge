@@ -895,23 +895,33 @@ func unsettled(e store.InviteEmail) bool {
 // recordInvited makes the write of run, whose emails are over, and ends it. A
 // write that fails, or an email whose outcome is not known, keeps it.
 func (l *Local) recordInvited(ctx context.Context, w *write, run *store.InviteRun, book guestBook) {
-	err := l.writeInvited(ctx, w, run, book)
-	over := errors.Is(err, errMeetingGone)
-	if err != nil {
-		w.log.Warn("the guests of a meeting were told, and the change is not in Proton", "calendar", w.calID,
-			"cause", inviteCause(err), "error", unclassified(err), "over", over)
-		if (!run.Unrecorded || over) && ctx.Err() == nil { // said once, whatever the number of tries
-			l.noteInvites(ctx, w.calID, l.inviteEntry(run.Title, store.ActivityInvitationNotRecorded, nil, inviteCause(err)))
-			run.Unrecorded = true
-		}
-	}
-	switch {
+	switch err := l.writeInvited(ctx, w, run, book); {
 	case err == nil:
 		l.endWritten(ctx, w, run, nil)
-	case over:
+	case errors.Is(err, errMeetingGone):
+		l.sayUnrecorded(ctx, run, err)
 		l.endRun(ctx, w, run)
 	default:
-		l.postponeRun(ctx, run, store.InviteStepTold, err)
+		l.notRecorded(ctx, run, err)
+	}
+}
+
+// notRecorded keeps run, whose emails are over and whose write failed for err.
+func (l *Local) notRecorded(ctx context.Context, run *store.InviteRun, err error) {
+	l.sayUnrecorded(ctx, run, err)
+	l.postponeRun(ctx, run, store.InviteStepTold, err)
+}
+
+// sayUnrecorded tells the log and the activity that Proton does not hold what the
+// guests of run were told, for err: once, whatever the number of tries, and at
+// its end.
+func (l *Local) sayUnrecorded(ctx context.Context, run *store.InviteRun, err error) {
+	over := errors.Is(err, errMeetingGone)
+	l.serveLog().Warn("the guests of a meeting were told, and the change is not in Proton", "calendar", run.CalendarID,
+		"cause", inviteCause(err), "error", unclassified(err), "over", over)
+	if (!run.Unrecorded || over) && ctx.Err() == nil {
+		l.noteInvites(ctx, run.CalendarID, l.inviteEntry(run.Title, store.ActivityInvitationNotRecorded, nil, inviteCause(err)))
+		run.Unrecorded = true
 	}
 }
 
@@ -936,10 +946,12 @@ func (l *Local) endRun(ctx context.Context, w *write, run *store.InviteRun) {
 // Proton holds them now: nobody is told anything, the guests dropped
 // are left out, and an answer given since they were told stays. nil when Proton
 // holds it, already or from now on; errMeetingGone when there is nothing to
-// write it to. book is runInvite's. The calendar's lock is held (w).
+// write it to. book is runInvite's: what it needs of the guests is in it, looked up
+// before (lookUpGuests, lookUpAgain), as a crowd would outlast the budget here. The
+// calendar's lock is held (w).
 func (l *Local) writeInvited(ctx context.Context, w *write, run *store.InviteRun, book guestBook) error {
 	ctx = WithAccountURL(ctx)
-	pre, cancel := l.preSendContext(ctx)
+	pre, cancel := l.inviteBudget(ctx, "write", l.preSendBudget())
 	defer cancel()
 	g, p, err := l.planInvited(pre, w, run, &book)
 	if err == nil && len(p.Ops) > 0 {

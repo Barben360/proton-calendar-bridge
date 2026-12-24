@@ -334,8 +334,9 @@ func (l *Local) OnTell(fn func(emails, skipped []string, recipients map[string]m
 }
 
 // OnInviteBudget gives fn, as a meeting's save starts to wait for its turn
-// ("turn") or its guests' lookups ("lookups"), what ends that step's budget at
-// once. Set it while no write runs.
+// ("turn"), its guests' lookups ("lookups") or what comes before the Sync call of
+// the write its emails announced ("write"), what ends that step's budget at once.
+// Set it while no write runs.
 func (l *Local) OnInviteBudget(fn func(stage string, spend func())) { l.budgetHook = fn }
 
 // SettleAnswer ends the unfinished answer id, as its background steps do.

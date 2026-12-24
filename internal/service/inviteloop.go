@@ -144,9 +144,15 @@ func (l *Local) runByID(id string) *store.InviteRun {
 // lock is taken here, as a save does.
 func (l *Local) resumeInvite(ctx context.Context, run *store.InviteRun) error {
 	// Serve's account, still the one logged in: else its journal is not this one.
-	if err := l.onWriter(func(*cache.Cache, *served) error { return nil }); err != nil {
+	account := ""
+	if err := l.onWriter(func(_ *cache.Cache, s *served) error { account = s.account; return nil }); err != nil {
 		return err
 	}
+	book, err := l.lookUpAgain(ctx, account, run)
+	if err != nil && run.Step == store.InviteStepTold {
+		l.notRecorded(ctx, run, err)
+		return err
+	} // else its emails are tried all the same: they know what a failed lookup means
 	pre, cancel := l.preSendContext(ctx)
 	defer cancel()
 	w, err := l.beginWrite(pre, run.CalendarID)
@@ -157,7 +163,29 @@ func (l *Local) resumeInvite(ctx context.Context, run *store.InviteRun) error {
 		return err
 	}
 	defer w.unlock()
-	return l.runInvite(ctx, w, run, InviteWrite{}, guestBook{})
+	return l.runInvite(ctx, w, run, InviteWrite{}, book)
+}
+
+// lookUpAgain is lookUpGuests for run, left in the journal: how the emails still to
+// be sent are sealed, and the keys its write gives. Like it, it has a budget of its
+// own, and comes before the calendar's lock is taken (ruling R46). What it found
+// comes with an error too.
+func (l *Local) lookUpAgain(ctx context.Context, account string, run *store.InviteRun) (book guestBook, err error) {
+	if run.Step != store.InviteStepTold && (run.Step != store.InviteStepSending || !mayBeOut(run)) {
+		return book, nil
+	}
+	budget := lookupBudgets * l.preSendBudget()
+	look, cancel := l.inviteBudget(ctx, "lookups", budget)
+	defer cancel()
+	var emails []string
+	for _, e := range run.Emails {
+		dropped := e.Kind == store.InviteEmailInvitation && e.Outcome == store.InviteOutcomeNotSent
+		if run.Step == store.InviteStepSending && notCalled(e) || run.Body != nil && needsKeys(run, e) && !dropped {
+			emails = append(emails, e.To...)
+		}
+	}
+	err = l.completeBook(look, account, emails, &book)
+	return book, l.unsentWithin(ctx, look, budget, run.CalendarID, err)
 }
 
 // errCalendarGone is why a run ends whose calendar the account no longer has.
@@ -255,7 +283,7 @@ func triesAnew(r *store.InviteRun) { r.Attempts, r.Refused, r.Unreached = 0, 0, 
 func unreached(ctx context.Context, err error) bool {
 	switch {
 	case err == nil, ctx.Err() != nil, errors.Is(err, mail.ErrUnsentYet), errors.Is(err, errKeysGone), errors.Is(err, api.ErrNotSent),
-		errors.Is(err, ErrCalendarPending), errors.Is(err, ErrNotServing), errors.Is(err, ErrWriteNotSent),
+		errors.Is(err, ErrCalendarPending), errors.Is(err, ErrNotServing),
 		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return true
 	case errors.Is(err, ErrHumanVerification):
@@ -271,9 +299,10 @@ func lastTry(ctx context.Context, run *store.InviteRun, err error) bool {
 }
 
 // postponeRun keeps run at step, to be taken up after the backoff, or gives it up
-// (giveUpRun): cause is why it could not go on, nil when nothing was tried. When
-// ctx has ended pcb is stopping: the try does not count, and the next start goes
-// on.
+// (giveUpRun): cause is why it could not go on, nil when nothing was tried. Once
+// its meeting is over it is given up, whatever the cause: nobody needs it any more.
+// When ctx has ended pcb is stopping: the try does not count, and the next start
+// goes on.
 func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step store.InviteStep, cause error) {
 	last := false
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
@@ -284,6 +313,7 @@ func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step stor
 		if ctx.Err() != nil {
 			return
 		}
+		last = !r.Ends.IsZero() && r.Over(l.o.Now())
 		r.NextTry = l.o.Now().Add(answerBackoff(r.Attempts + r.Unreached))
 		if unreached(ctx, cause) {
 			r.Unreached++
@@ -294,7 +324,7 @@ func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step stor
 		if step == store.InviteStepTold && errors.As(cause, &refused) {
 			r.Refused++
 		}
-		last = r.Attempts >= giveUpTries || r.Refused >= giveUpRefusals || !r.Ends.IsZero() && r.Over(l.o.Now())
+		last = last || r.Attempts >= giveUpTries || r.Refused >= giveUpRefusals
 	})
 	if err != nil {
 		l.serveLog().Warn("the next try of a meeting's save could not be recorded", "calendar", run.CalendarID, "step", step)
