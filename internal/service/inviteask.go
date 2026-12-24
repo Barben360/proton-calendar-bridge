@@ -5,10 +5,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
@@ -21,6 +25,8 @@ type inviteAsks struct {
 	mu  sync.Mutex
 	at  map[string]time.Time // when each was last asked for
 	due map[string]bool      // those not tried since
+	// passed is when a pass last got through to Proton.
+	passed time.Time
 }
 
 // add asks for the run id at now, and reports whether it did: not when it was
@@ -55,24 +61,70 @@ func (a *inviteAsks) take(id string) bool {
 }
 
 // askInvite makes inviteLoop try the run id now, whatever its next try, which stays
-// as it is; force: although it was asked for a moment ago.
+// as it is: such a try uses up none of the run's (postponeRun). force: although it
+// was asked for a moment ago.
 func (l *Local) askInvite(id string, force bool) {
 	if l.inviteAsks.add(id, l.o.Now(), force) {
 		l.wakeInvites()
 	}
 }
 
-// askedKey marks the context of a try that was only asked for.
-type askedKey struct{}
+// inviteTry is one try of a run by inviteLoop, or by the save that makes it.
+type inviteTry struct {
+	asked  bool // only asked for (askInvite): its next scheduled try is not due
+	passed bool // a pass got through to Proton since the last scheduled try
+	// answered: Proton answered something since the run is at its step.
+	answered atomic.Bool
+}
 
-// askedFor reports whether ctx is of a try that was only asked for: it neither
-// counts nor changes when the next one is, so that asking uses up no try.
-func askedFor(ctx context.Context) bool { return ctx.Value(askedKey{}) != nil }
+type inviteTryKey struct{}
 
-// retryOffline has inviteLoop take up the runs of log whose last try did not reach
-// Proton, now that a pass got through to it, and those that are due: the timer
-// stands still while the machine sleeps.
+// withTry is ctx for a try of a run, which notes in t what Proton answers.
+func withTry(ctx context.Context, t *inviteTry) context.Context {
+	return api.WithAnswers(context.WithValue(ctx, inviteTryKey{}, t), func() { t.answered.Store(true) })
+}
+
+// tryOf is the try ctx is of, a blank one when it is of none.
+func tryOf(ctx context.Context) *inviteTry {
+	if t, ok := ctx.Value(inviteTryKey{}).(*inviteTry); ok {
+		return t
+	}
+	return &inviteTry{}
+}
+
+// failed is what err, which ended the try on ctx, says of the run (ruling R52).
+// counts: against it (giveUpTries); not when Proton answered nothing, unless a
+// pass got through since the last scheduled one, as then only this call hangs.
+// offline: it was cut short, so the next pass that gets through has it tried again.
+func (t *inviteTry) failed(ctx context.Context, err error) (counts, offline bool) {
+	switch {
+	case err == nil, ctx.Err() != nil, errors.Is(err, mail.ErrUnsentYet):
+		return false, false
+	case errors.Is(err, ErrHumanVerification):
+		return true, false
+	case errors.Is(err, errKeysGone), errors.Is(err, ErrCalendarPending), errors.Is(err, ErrNotServing), errorClass(err) == classSession:
+		return false, true // pcb had no session or no keys to ask with
+	case errors.Is(err, ErrWriteNotSent), unreached(ctx, err):
+		return t.answered.Load() || t.passed, true
+	}
+	return true, false
+}
+
+// passedSince reports whether a pass got through to Proton since the last scheduled
+// try of r: those a pass asks for come right after it.
+func (a *inviteAsks) passedSince(r *store.InviteRun) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.passed.After(r.Tried)
+}
+
+// retryOffline has inviteLoop take up the runs of log whose last try was cut short
+// of an answer of Proton's, now that a pass got through to it, and those that are
+// due: the timer stands still while the machine sleeps.
 func (l *Local) retryOffline(log store.InviteLog) {
+	l.inviteAsks.mu.Lock()
+	l.inviteAsks.passed = l.o.Now()
+	l.inviteAsks.mu.Unlock()
 	for _, r := range log.Runs {
 		switch {
 		case !r.GivenUp.IsZero():

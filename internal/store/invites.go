@@ -145,12 +145,14 @@ type InviteRun struct {
 	Started, NextTry, Ends time.Time // Ends zero: no end
 	// Attempts is how many tries of the step failed for a reason another try may
 	// meet again, Refused those of them whose write was refused for good, and
-	// Unreached how many did not reach Proton: the next one waits longer after
-	// each, and the first two are bounded.
+	// Unreached how many Proton answered nothing of, or that say nothing against the
+	// run: the next one waits longer after each, and the first two are bounded.
 	Attempts, Refused, Unreached int
-	// Offline: the last try did not reach Proton, so another is made as soon as it
-	// can be reached.
+	// Offline: the last try was cut short of an answer of Proton's, so another is
+	// made as soon as a pass gets through to it. Tried is when the last scheduled
+	// one ended: a pass since then shows that Proton can be reached.
 	Offline bool
+	Tried   time.Time
 	// Unrecorded: the activity says that the guests were told of what Proton does
 	// not hold.
 	Unrecorded bool

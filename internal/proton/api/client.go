@@ -395,6 +395,16 @@ func (c *Client) refresh(ctx context.Context, stale Tokens) error {
 	return nil
 }
 
+// answersKey is the context key of WithAnswers.
+type answersKey struct{}
+
+// WithAnswers returns ctx for requests that call answered each time Proton answers
+// one, whatever it says: what a caller sees may be the end of its own time only.
+// answered may be called from several goroutines at once.
+func WithAnswers(ctx context.Context, answered func()) context.Context {
+	return context.WithValue(ctx, answersKey{}, answered)
+}
+
 // send makes one HTTP round trip. Its transport errors are TransportError's:
 // without the URL, and a net.Error whatever their cause.
 func (c *Client) send(ctx context.Context, method, target string, payload []byte, ctype string, t Tokens) (int, http.Header, []byte, error) {
@@ -424,6 +434,9 @@ func (c *Client) send(ctx context.Context, method, target string, payload []byte
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
+	if answered, ok := ctx.Value(answersKey{}).(func()); ok {
+		answered()
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("read response: %w", err)

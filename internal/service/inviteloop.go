@@ -100,7 +100,7 @@ func (l *Local) settleInvites(ctx context.Context, all bool) {
 
 // settleInvite is settleInvites for the run id, read again once it has the
 // account's turn: the save that had it may have ended or postponed it. A try that
-// was only asked for changes nothing to the schedule (askedFor).
+// was only asked for changes nothing to the schedule (inviteTry).
 func (l *Local) settleInvite(ctx context.Context, id string, all bool) {
 	unlock, err := l.lockAnswers(ctx)
 	if err != nil {
@@ -112,12 +112,11 @@ func (l *Local) settleInvite(ctx context.Context, id string, all bool) {
 	if run == nil {
 		return
 	}
-	if !all && l.o.Now().Before(run.NextTry) {
-		if !asked {
-			return
-		}
-		ctx = context.WithValue(ctx, askedKey{}, true)
+	due := all || !l.o.Now().Before(run.NextTry)
+	if !due && !asked {
+		return
 	}
+	ctx = withTry(ctx, &inviteTry{asked: !due, passed: l.inviteAsks.passedSince(run)})
 	err = serveGuarded(l.serveLog(), "an unfinished save of a meeting", func() error { return l.resumeInvite(ctx, run) })
 	if err == nil || ctx.Err() != nil {
 		return
@@ -175,8 +174,8 @@ func (l *Local) resumeInvite(ctx context.Context, run *store.InviteRun) error {
 
 // lookUpAgain is lookUpGuests for run, left in the journal: how the emails still to
 // be sent are sealed, and the keys its write gives. Like it, it has a budget of its
-// own, and comes before the calendar's lock is taken (ruling R46). What it found
-// comes with an error too.
+// own, and comes before the calendar's lock is taken (ruling R46). With an error,
+// book says nothing.
 func (l *Local) lookUpAgain(ctx context.Context, account string, run *store.InviteRun) (book guestBook, err error) {
 	if run.Step != store.InviteStepTold && (run.Step != store.InviteStepSending || !mayBeOut(run)) {
 		return book, nil
@@ -283,10 +282,11 @@ func (l *Local) leaveOutLost(ctx context.Context, account string, run *store.Inv
 // triesAnew forgets the failed tries of r: it goes on to another step.
 func triesAnew(r *store.InviteRun) { r.Attempts, r.Refused, r.Unreached, r.Offline = 0, 0, 0, false }
 
-// unreached reports whether err, of a try of a run, says nothing against it, so
-// that the try does not count: Proton was not reached (offline, no session, no
-// keys, pcb stopping, the calendar busy), or answered that the email may still
-// leave. Not so what a person must give: a permission, a human verification.
+// unreached reports whether err, of a call of a run's, says nothing against it:
+// Proton was not reached (offline, no session, no keys, pcb stopping, the calendar
+// busy), or answered that the email may still leave. Not so what a person must
+// give: a permission, a human verification. Whether the try counts is
+// inviteTry.failed's to say.
 func unreached(ctx context.Context, err error) bool {
 	switch {
 	case err == nil, ctx.Err() != nil, errors.Is(err, mail.ErrUnsentYet), errors.Is(err, errKeysGone), errors.Is(err, api.ErrNotSent),
@@ -302,16 +302,20 @@ func unreached(ctx context.Context, err error) bool {
 
 // lastTry reports whether err, of a try of run, makes it the last (giveUpTries).
 func lastTry(ctx context.Context, run *store.InviteRun, err error) bool {
-	return !unreached(ctx, err) && run.Attempts >= giveUpTries-1 && !askedFor(ctx)
+	t := tryOf(ctx)
+	counts, _ := t.failed(ctx, err)
+	return counts && !t.asked && run.Attempts >= giveUpTries-1
 }
 
 // postponeRun keeps run at step, to be taken up after the backoff, or gives it up
 // (giveUpRun): cause is why it could not go on, nil when nothing was tried. Once
 // its meeting is over it is given up, whatever the cause: nobody needs it any more.
 // When ctx has ended pcb is stopping: the try does not count, and the next start
-// goes on. Nor does one that was only asked for (askedFor).
+// goes on. Nor does one that was only asked for, or that Proton answered nothing of
+// (inviteTry.failed).
 func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step store.InviteStep, cause error) {
-	last := false
+	last, t := false, tryOf(ctx)
+	counts, offline := t.failed(ctx, cause)
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
 		again := r.Step == step
 		if !again {
@@ -321,14 +325,14 @@ func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step stor
 		if ctx.Err() != nil {
 			return
 		}
-		away := unreached(ctx, cause)
-		r.Offline = away && cause != nil && !errors.Is(cause, mail.ErrUnsentYet)
+		r.Offline = offline
 		last = !r.Ends.IsZero() && r.Over(l.o.Now())
-		if again && askedFor(ctx) {
+		if again && t.asked {
 			return
 		}
+		r.Tried = l.o.Now()
 		r.NextTry = l.o.Now().Add(answerBackoff(r.Attempts + r.Unreached))
-		if away {
+		if !counts {
 			r.Unreached++
 			return
 		}

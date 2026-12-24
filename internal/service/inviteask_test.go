@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Barben360/proton-calendar-bridge/internal/service"
 )
 
 // refusedForNow is a save of the meeting refused as in flight: its Retry-After.
@@ -77,6 +79,152 @@ func TestInviteBackOnline(t *testing.T) {
 	}
 	a.wantSettled(t)
 	wantAnswer(t, a.save(t, title3(t, a.body(t))), http.StatusNoContent, "")
+}
+
+// hanging has the first email of a's next save leave, and from then on each request
+// of a save's that is names wait for an answer until the budget it is made in ends:
+// no real time passes. Set it while no write runs; a.hook(nil, nil) ends it.
+func (a *inviteRig) hanging(is func(*http.Request) bool) {
+	var mu sync.Mutex
+	var spend func()
+	left := false
+	a.svc.OnInviteBudget(func(_ string, end func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		spend = end
+	})
+	a.hook(func(_ *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		left = true
+		return send()
+	}, func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		hangs, end := left && is(req), spend
+		mu.Unlock()
+		if !hangs {
+			return nil, nil
+		}
+		end()
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+}
+
+func anyRequest(*http.Request) bool { return true }
+
+// Ruling R52: a try that Proton answered nothing of does not count, though it was
+// its budget that ended it, and the next pass that gets through has the save
+// finished at once.
+func TestInviteBackOnlineAfterAHang(t *testing.T) {
+	t.Parallel()
+	a := looping(t, inviteOptions{guests: []string{bob}, start: base + 30*24*3600})
+	a.hanging(anyRequest)
+	wantAnswer(t, a.save(t, titled(a.body(t))), http.StatusNoContent, "")
+	if got := a.waited(t, 4); !slices.Equal(got, schedule(4)) {
+		t.Fatalf("the worker waited %v, want %v", got, schedule(4))
+	}
+	if r := a.runs(t).Runs[0]; r.Attempts != 0 || !r.Offline {
+		t.Errorf("%d tries counted, offline %t; want none, offline", r.Attempts, r.Offline)
+	}
+	a.hook(nil, nil)
+	a.s.next(t, false)
+	if d := a.rests(t); d != 0 {
+		t.Errorf("the worker waits %s once a pass got through, want the save finished", d)
+	}
+	a.wantSettled(t)
+	if got := a.emails(); len(got) != 1 {
+		t.Errorf("sent %v, want one email", got)
+	}
+}
+
+// More than a day without an answer of Proton's gives up nothing.
+func TestInviteLongHangGivesUpNothing(t *testing.T) {
+	t.Parallel()
+	a := looping(t, inviteOptions{guests: []string{bob}, start: base + 30*24*3600})
+	a.hanging(anyRequest)
+	wantAnswer(t, a.save(t, titled(a.body(t))), http.StatusNoContent, "")
+	if got, want := a.waited(t, service.GiveUpTries+10), schedule(service.GiveUpTries+10); !slices.Equal(got, want) {
+		t.Errorf("the worker waited %d times, want %d", len(got), len(want))
+	}
+	if r := a.runs(t).Runs; len(r) != 1 || !r[0].GivenUp.IsZero() || r[0].Attempts != 0 {
+		t.Errorf("the journal holds %+v, want the save in progress and no try counted", r)
+	}
+}
+
+// Passes get through and only the save's own call hangs: each scheduled try after
+// a pass counts, so that the save ends some day. Those a pass asks for do not.
+func TestInviteOnlyItsCallHangs(t *testing.T) {
+	t.Parallel()
+	a := looping(t, inviteOptions{guests: []string{bob}, start: base + 30*24*3600})
+	a.hanging(a.isReadBack)
+	wantAnswer(t, a.save(t, titled(a.body(t))), http.StatusNoContent, "") // no pass before this try: not counted
+	d, n := a.rests(t), 0
+	for ; d != 0 && n < 2*service.GiveUpTries; n++ {
+		if r := a.runs(t).Runs; len(r) != 1 || r[0].Attempts != n {
+			t.Fatalf("after %d scheduled tries the journal holds %+v, want them counted", n, r)
+		}
+		a.clk.advance(time.Second)
+		a.s.next(t, false)
+		d = a.later(t, a.rests(t))
+	}
+	if n != service.GiveUpTries {
+		t.Errorf("given up after %d scheduled tries, want %d", n, service.GiveUpTries)
+	}
+	if r := a.runs(t).Runs; len(r) != 1 || r[0].GivenUp.IsZero() {
+		t.Errorf("the journal holds %+v, want the save given up", r)
+	}
+}
+
+// Proton answered some of the try before its budget ended: it counts, and the save
+// is tried again after the next pass all the same.
+func TestInviteCutShortAfterAnAnswer(t *testing.T) {
+	t.Parallel()
+	a := looping(t, inviteOptions{guests: []string{bob}, start: base + 30*24*3600})
+	a.answersThenHangs()
+	wantAnswer(t, a.save(t, titled(a.body(t))), http.StatusNoContent, "")
+	if got := a.waited(t, 4); !slices.Equal(got, schedule(4)) {
+		t.Fatalf("the worker waited %v, want %v", got, schedule(4))
+	}
+	if r := a.runs(t).Runs[0]; r.Attempts != 4 {
+		t.Errorf("%d tries counted, want 4", r.Attempts)
+	}
+	a.hook(nil, nil)
+	a.s.next(t, false)
+	if d := a.rests(t); d != 0 {
+		t.Errorf("the worker waits %s once a pass got through, want the save finished", d)
+	}
+	a.wantSettled(t)
+}
+
+// answersThenHangs is hanging for the reads of the meeting's rows, but the first of
+// each try is answered with a server error.
+func (a *inviteRig) answersThenHangs() {
+	var mu sync.Mutex
+	reads := 0
+	a.hanging(func(req *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !a.isReadBack(req) {
+			return false
+		}
+		reads++
+		return reads%2 == 0
+	})
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	hangs := a.on
+	a.on = func(req *http.Request) (*http.Response, error) {
+		res, err := hangs(req)
+		if res == nil && err == nil && a.isReadBack(req) {
+			mu.Lock()
+			defer mu.Unlock()
+			if reads%2 == 1 {
+				return protonSays(req, http.StatusServiceUnavailable, 0), nil
+			}
+		}
+		return res, err
+	}
 }
 
 // A pass takes up no save that Proton answered, nor asks for one more try of it.

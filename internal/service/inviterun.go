@@ -163,6 +163,9 @@ func (l *Local) runInvite(ctx context.Context, w *write, run *store.InviteRun, p
 	if run.Step == "" {
 		ctx = context.WithoutCancel(ctx)
 	}
+	if ctx.Value(inviteTryKey{}) == nil {
+		ctx = withTry(ctx, &inviteTry{}) // a save's
+	}
 	ctx = l.withRecordBudget(WithAccountURL(ctx))
 	if run.Step == store.InviteStepPrepared || run.Step == store.InviteStepCreated {
 		return l.nothingSent(ctx, w, run, mail.Result{Cause: errInterrupted})
@@ -292,8 +295,13 @@ var errRunGone = errors.New("the save is no longer in progress")
 // of the log too. On an error the journal is left as it was, and run is changed
 // all the same: it is what happened. What became of its guests is counted by
 // the write of the journal that succeeds, this one or a later (countOutcomes,
-// keepCancelled).
+// keepCancelled). At another step, a try starts anew (inviteTry.answered).
 func (l *Local) advanceRun(ctx context.Context, run *store.InviteRun, fn func(*store.InviteRun, *store.InviteLog)) error {
+	defer func(step store.InviteStep) {
+		if run.Step != step {
+			tryOf(ctx).answered.Store(false)
+		}
+	}(run.Step)
 	var next store.InviteRun
 	err := l.updateInvites(ctx, func(log *store.InviteLog) error {
 		i := slices.IndexFunc(log.Runs, func(x store.InviteRun) bool { return x.ID == run.ID })

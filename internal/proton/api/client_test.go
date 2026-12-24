@@ -1101,3 +1101,27 @@ func TestGetIntoBytesStillReportsAnError(t *testing.T) {
 		t.Fatalf("err = %v, got = %x", err, got)
 	}
 }
+
+// Every answer of Proton's is told, a failure too, and nothing else is.
+func TestWithAnswersTellsEachAnswer(t *testing.T) {
+	calls, down := 0, false
+	c, _ := newClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		switch calls++; {
+		case down:
+			panic(http.ErrAbortHandler) // the connection is cut, unanswered
+		case calls == 1:
+			reply(w, 503, `{"Code":0}`)
+		default:
+			reply(w, 200, `{"Code":1000}`)
+		}
+	}, api.Options{})
+	answers := 0
+	ctx := api.WithAnswers(t.Context(), func() { answers++ })
+	if err := c.Get(ctx, "/x", nil, nil); err != nil || answers != 2 {
+		t.Errorf("%d answers told, %v; want the 503 and the 200", answers, err)
+	}
+	down = true
+	if err := c.Put(ctx, "/x", nil, nil); err == nil || answers != 2 {
+		t.Errorf("%d answers told, %v; want none of a cut connection", answers-2, err)
+	}
+}

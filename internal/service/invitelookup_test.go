@@ -102,16 +102,12 @@ func TestInviteCrowdIsWritten(t *testing.T) {
 	wantAnswer(t, a.save(t, title3(t, a.body(t))), http.StatusNoContent, "") // a first save to them all lands too
 }
 
-// A write whose preparation always outlasts its budget is given up as any other
-// that fails (ruling R46).
+// A write whose preparation always outlasts its budget, though Proton answers, is
+// given up as any other that fails (rulings R46 and R52).
 func TestInviteWriteNeverPreparedIsGivenUp(t *testing.T) {
 	t.Parallel()
 	a := looping(t, inviteOptions{guests: []string{bob}, start: base + 30*24*3600})
-	a.svc.OnInviteBudget(func(stage string, end func()) {
-		if stage == "write" {
-			end()
-		}
-	})
+	a.answersThenHangs()
 	wantAnswer(t, a.save(t, titled(a.body(t))), http.StatusNoContent, "")
 	if got, want := a.waited(t, service.GiveUpTries+3), schedule(service.GiveUpTries-1); !slices.Equal(got, want) {
 		t.Errorf("the worker waited %d times, want %d", len(got), len(want))
