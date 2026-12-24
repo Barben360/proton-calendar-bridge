@@ -330,6 +330,13 @@ func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step stor
 		if again && t.asked {
 			return
 		}
+		if !t.lost {
+			// It asked for no draft, so the next try may, whoever asks for it: this
+			// computer may be offline each time the schedule is due.
+			for i := range r.Emails {
+				r.Emails[i].Unanswered = false
+			}
+		}
 		r.Tried = l.o.Now()
 		r.NextTry = l.o.Now().Add(answerBackoff(r.Attempts + r.Unreached))
 		if !counts {

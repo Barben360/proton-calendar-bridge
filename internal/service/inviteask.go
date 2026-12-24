@@ -73,6 +73,7 @@ func (l *Local) askInvite(id string, force bool) {
 type inviteTry struct {
 	asked  bool // only asked for (askInvite): its next scheduled try is not due
 	passed bool // a pass got through to Proton since the last scheduled try
+	lost   bool // it asked for a draft, and Proton did not say whether it made it
 	// answered: Proton answered something since the run is at its step.
 	answered atomic.Bool
 }

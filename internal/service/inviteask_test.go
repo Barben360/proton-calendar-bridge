@@ -378,3 +378,55 @@ func TestInviteSwitchOffKeepsTheSchedule(t *testing.T) {
 	}
 	a.wantSettled(t)
 }
+
+// A scheduled try that ends before it asks for the draft Proton did not answer
+// leaves it to the next one, asked for or not: a computer that is offline whenever
+// the schedule is due would never send the email.
+func TestInviteLostDraftThenOffline(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}, start: base + 30*24*3600})
+	a.dies(t, adding(titled(dropping(t, a.body(t), bob)), sent(dora)), 1, isDraft)
+	a.stop(t)
+	var drafts atomic.Int32
+	lost := func(req *http.Request) (*http.Response, error) {
+		if isDraft(req) {
+			drafts.Add(1)
+			return nil, errReset
+		}
+		return nil, nil
+	}
+	offline := func(*http.Request) (*http.Response, error) { return nil, errReset }
+	pass := func() {
+		a.clk.advance(5 * time.Second)
+		a.s.next(t, false)
+	}
+	a.restarted(t, func() { a.hook(nil, lost) })
+	d := a.rests(t)
+	a.hook(nil, offline)
+	a.later(t, d)
+	a.hook(nil, lost)
+	pass()
+	a.rests(t)
+	if n := drafts.Load(); n != 2 {
+		t.Fatalf("%d drafts asked for, want one at the start and one once back online", n)
+	}
+	pass() // that one is lost too: the schedule's again
+	d = a.rests(t)
+	if n := drafts.Load(); n != 2 {
+		t.Errorf("%d drafts asked for, want none before the next scheduled try", n)
+	}
+	a.hook(nil, offline)
+	a.later(t, d)
+	a.hook(nil, nil)
+	pass()
+	if d := a.rests(t); d != 0 {
+		t.Errorf("the worker waits %s once a pass got through, want the save finished", d)
+	}
+	a.wantSettled(t)
+	if got, want := a.emails(), []string{"cancel:" + bob, "update:" + cat, "request:" + dora}; !slices.Equal(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+	if h := a.wantGuests(t, cat, dora); h.value("SUMMARY") != "Planning v2" {
+		t.Errorf("Proton holds %q, want the save", h.value("SUMMARY"))
+	}
+}

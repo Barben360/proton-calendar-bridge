@@ -745,7 +745,7 @@ func (l *Local) settleEmail(ctx, send context.Context, account string, run *stor
 			}
 			if draftUnanswered(res) {
 				run.Unanswered++ // recorded with the next try (postponeRun)
-				run.Emails[i].Unanswered = true
+				run.Emails[i].Unanswered, tryOf(ctx).lost = true, true
 			}
 			return res, res.Cause
 		}
