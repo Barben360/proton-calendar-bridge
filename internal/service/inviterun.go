@@ -375,8 +375,7 @@ func mergeTold(told []store.LastTold) []store.LastTold {
 	var out []store.LastTold
 	for _, d := range told {
 		i := slices.IndexFunc(out, func(o store.LastTold) bool {
-			return o.Run == d.Run && o.UID == d.UID && (o.RecurrenceID == nil) == (d.RecurrenceID == nil) &&
-				(o.RecurrenceID == nil || *o.RecurrenceID == *d.RecurrenceID)
+			return o.Run == d.Run && o.UID == d.UID && o.GivenUp == d.GivenUp && sameDate(o.RecurrenceID, d.RecurrenceID)
 		})
 		if i < 0 {
 			out = append(out, d)
@@ -404,34 +403,6 @@ func (l *Local) keepTold(ctx context.Context, w *write, told []store.LastTold) {
 	if err != nil {
 		w.log.Warn("the version of a date its guests were told could not be recorded: they may not get its next change", "calendar", w.calID)
 	}
-}
-
-// newerThan is the SEQUENCE a new meeting uid starts at, one more than that of
-// its last cancellation; 0 when none is kept. dates is the same of each date told
-// of that has no row any more (Defaults.LeastDates), and series the highest told
-// of the series itself above its row (Defaults.ToldSeries). A journal that cannot be
-// opened says of none: a meeting with guests is refused then (inviteUnsettled).
-func (l *Local) newerThan(uid string) (seq, series int, dates map[int64]int) {
-	log, err := l.invites.Load()
-	if err != nil {
-		return 0, 0, nil
-	}
-	dates = map[int64]int{}
-	for _, d := range log.LastTold {
-		switch {
-		case d.UID != uid || d.Over(l.o.Now()):
-		case d.RecurrenceID == nil:
-			series = max(series, d.Sequence)
-		default:
-			dates[*d.RecurrenceID] = max(dates[*d.RecurrenceID], d.Sequence+1)
-		}
-	}
-	for _, c := range log.Cancelled {
-		if c.UID == uid && !c.Over(l.o.Now()) {
-			seq = max(seq, c.Sequence+1)
-		}
-	}
-	return seq, series, dates
 }
 
 // inviteEntry is an activity entry of the meeting called title about guests.
@@ -958,7 +929,7 @@ func (l *Local) endRun(ctx context.Context, w *write, run *store.InviteRun) {
 	if err := l.removeRun(ctx, run); err != nil {
 		w.log.Warn("a meeting's save that is over could not be dropped from the journal", "calendar", w.calID)
 	}
-	l.forgetNotTold(ctx, w, run.UID)
+	l.forgetNotTold(ctx, w, run.UID, run)
 }
 
 // writeInvited writes run's Body, or deletes its meeting, over the rows as

@@ -240,7 +240,14 @@ func keptDates(list []*seriesDate) []ical.Component {
 // they are out.
 func (pl *planner) tellsBare(list []*seriesDate, known, invited []guest, gone bool) {
 	tells := gone || len(invited) > 0 || slices.ContainsFunc(list, (*seriesDate).told)
-	series := len(invited) > 0 || tells && slices.ContainsFunc(known, pl.missed) // an email of the series goes
+	var apart []*seriesDate
+	for _, o := range list {
+		if o.told() {
+			apart = append(apart, o)
+		}
+	}
+	// Whether an email of the series goes.
+	series := len(invited) > 0 || tells && slices.ContainsFunc(known, func(g guest) bool { return pl.behind(g, apart) })
 	for _, o := range list {
 		if o.unsaid && !o.restored && (series || len(o.changed) > 0) {
 			o.give()
@@ -443,7 +450,7 @@ func (pl *planner) deleteDates(p WritePlan, rows []*row, exceptions map[int64]*r
 			return WritePlan{}, err
 		}
 		seq, _ := sequence(r.stored)
-		seq = max(seq+1, pl.d.LeastSequence, pl.d.LeastDates[rid])
+		seq = max(seq+1, pl.d.LeastSequence, pl.d.LeastDates[rid], pl.d.AboveSeries, pl.d.AboveDates[rid])
 		out.Groups = append(out.Groups, InviteGroup{Kind: mail.KindCancel, To: addresses(to), RecurrenceID: new(rid), Ends: ends,
 			Events: []ical.Component{meetingOf(r.stored, organizer, guests, seq)}})
 		if ends.After(out.Ends) {
@@ -474,13 +481,17 @@ func (pl *planner) dateOver(c ical.Component) (time.Time, bool) {
 // series' new one (Proton refuses a lower one). What is told of it is newer than
 // what its guests were last told (planner.dateFloor), and than a cancellation of
 // the whole meeting; a row made for it while they are told nothing is as new as
-// that: they hold no other number.
-func (pl *planner) dateSequence(o *seriesDate, own, least int, fresh bool) {
+// that: they hold no other number. said: an email of the series goes, which says it
+// above what a save given up told of it.
+func (pl *planner) dateSequence(o *seriesDate, own, least int, fresh, said bool) {
 	switch {
 	case o.told():
 		least = max(least, pl.d.LeastSequence, pl.dateFloor(o, own))
 	case o.row == nil:
 		least = max(least, pl.d.LeastDates[o.rid]-1)
+	}
+	if said && !o.over {
+		least = max(least, pl.d.AboveDates[o.rid])
 	}
 	switch {
 	case o.row != nil:
@@ -495,12 +506,12 @@ func (pl *planner) dateSequence(o *seriesDate, own, least int, fresh bool) {
 }
 
 // dateFloor is the lowest SEQUENCE of what is next said of o: above the last one
-// its guests were told, when the journal knows it (Defaults.LeastDates). An
-// occurrence brought back may have been cancelled without the journal knowing (in
-// the web app, or before pcb emailed anybody): one above own, the series' as
-// stored, as far as can be told.
+// its guests were told, when the journal knows it (Defaults.LeastDates, and what
+// the saves given up told). An occurrence brought back may have been cancelled
+// without the journal knowing (in the web app, or before pcb emailed anybody): one
+// above own, the series' as stored, as far as can be told.
 func (pl *planner) dateFloor(o *seriesDate, own int) int {
-	least := pl.d.LeastDates[o.rid]
+	least := max(pl.d.LeastDates[o.rid], pl.d.AboveDates[o.rid], pl.d.AboveSeries)
 	if o.restored && !o.over {
 		least = max(least, own+2)
 	}
@@ -560,7 +571,9 @@ func (pl *planner) keptAbove(own int) int {
 
 // newest is the lowest SEQUENCE of what is said of a meeting as a whole, a new one
 // or its deletion, for whoever was told anything of it.
-func (pl *planner) newest() int { return max(pl.keptAbove(0), highest(pl.d.LeastDates)) }
+func (pl *planner) newest() int {
+	return max(pl.keptAbove(0), highest(pl.d.LeastDates), pl.d.AboveSeries, highest(pl.d.AboveDates))
+}
 
 // datesTold are the dates of list the save leaves without a row of their own that
 // the guests know, or are now told of, by a SEQUENCE above seq, the series':

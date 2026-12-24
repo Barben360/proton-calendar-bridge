@@ -7,11 +7,9 @@ package service
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/Barben360/proton-calendar-bridge/internal/ical"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
@@ -307,24 +305,21 @@ func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step stor
 }
 
 // giveUpRun stops trying run, for cause: the activity says so, and it stays in
-// the journal, marked, for Health to show, until its meeting is saved again
-// (forgetNotTold) or over. What its guests may know stays a floor of the next
-// save's SEQUENCEs, its own rows' included, which Proton does not hold. With
-// invites off, or once the meeting is over, nothing is left to say: it ends.
+// the journal, marked, for Health to show, until its guests hold what Proton does
+// (recordGivenUp, reviewGivenUp) or the meeting is over. With invites off, or once
+// the meeting is over, nothing is left to say: it ends.
 func (l *Local) giveUpRun(ctx context.Context, run *store.InviteRun, cause error) {
 	l.serveLog().Warn("pcb stops trying to finish the save of a meeting with guests", "calendar", run.CalendarID, "step", run.Step,
 		"cause", inviteCause(cause), "attempts", run.Attempts, "refused", run.Refused)
 	l.noteInvites(ctx, run.CalendarID, l.leftEntry(run, inviteCause(cause)+"; pcb stopped trying"))
-	over := l.o.Now()
+	now := l.o.Now()
+	ev, _ := l.seenNow(context.WithoutCancel(ctx), run.CalendarID, run.UID) // at worst not known until a pass
 	err := l.updateInvites(ctx, func(log *store.InviteLog) error {
-		i := slices.IndexFunc(log.Runs, func(x store.InviteRun) bool { return x.ID == run.ID })
-		if i < 0 {
+		r := recordGivenUp(log, run.ID, ev, now)
+		if r == nil {
 			return errRunGone
 		}
-		r := &log.Runs[i]
-		r.GivenUp, r.LastTold = over, append(slices.Clone(r.LastTold), toldBy(r)...)
-		keepCancelled(r, log)
-		if r.Over(over) || l.invitesOff() {
+		if r.Over(now) || l.invitesOff() || len(r.Reached) == 0 && mayBeOut(r) { // the last: they hold what Proton does
 			endRuns(log, func(x store.InviteRun) bool { return x.ID == run.ID })
 		}
 		return nil
@@ -332,31 +327,6 @@ func (l *Local) giveUpRun(ctx context.Context, run *store.InviteRun, cause error
 	if err != nil {
 		l.serveLog().Warn("that the save of a meeting was given up could not be recorded", "calendar", run.CalendarID)
 	}
-}
-
-// toldBy are the SEQUENCEs of the rows run would have written, which its emails
-// say: a write that is never made leaves no row to say them.
-func toldBy(run *store.InviteRun) (told []store.LastTold) {
-	body, err := ical.ParseJournalled(run.Body)
-	if run.Body == nil || err != nil {
-		return nil
-	}
-	until := run.Ends
-	if until.IsZero() {
-		until = run.Started.AddDate(1, 0, 0)
-	}
-	keep := func(c ical.Component, rid *int64) {
-		if seq, _ := sequence(c); seq > 0 {
-			told = append(told, store.LastTold{Run: run.ID, UID: run.UID, RecurrenceID: rid, Sequence: seq, Until: until})
-		}
-	}
-	if body.Master != nil {
-		keep(body.Master.Comp, nil)
-	}
-	for rid, we := range body.Exceptions {
-		keep(we.Comp, &rid)
-	}
-	return told
 }
 
 // leftEntry is the activity entry of run, which ends or is given up for detail:

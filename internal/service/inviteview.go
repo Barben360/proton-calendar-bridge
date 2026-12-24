@@ -37,8 +37,21 @@ const StageNotTold = "not-told"
 
 // inviteState is what run left in the journal says of its guests, and of which:
 // StageNotTold when no email left, which only matters once it is given up. "": it
-// is over but for its record.
+// is over but for its record. Of one given up, the guests are those nothing told
+// since (InviteRun.Reached).
 func inviteState(run *store.InviteRun) (state string, guests []string) {
+	if len(run.Reached) > 0 {
+		state = StageNotRecorded
+		for _, g := range run.Reached {
+			if g.Maybe {
+				state = StageOutcomeUnknown
+			}
+			if !containsFold(guests, g.Email) {
+				guests = append(guests, g.Email)
+			}
+		}
+		return state, guests
+	}
 	var may, told, all []string
 	for _, e := range run.Emails {
 		all = append(all, e.To...)

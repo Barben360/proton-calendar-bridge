@@ -193,7 +193,7 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 		if err := l.execute(ctx, w, uid, t.state.group, t.plan, in == nil); err != nil {
 			return PutResult{}, err
 		}
-		l.forgetNotTold(ctx, w, uid)
+		l.forgetNotTold(ctx, w, uid, nil)
 		if detail == unwrittenDetail {
 			w.log.Warn("a meeting was deleted without telling its guests: pcb could not write their email", "calendar", calID)
 		}

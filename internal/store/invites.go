@@ -152,9 +152,13 @@ type InviteRun struct {
 	// not hold.
 	Unrecorded bool
 	// GivenUp is when pcb stopped trying: the run is kept for what it says, holds
-	// up no other save of its meeting, and ends with the next one that lands or
-	// with the meeting (Over). Zero: it is in progress.
+	// up no other save of its meeting, and ends once none of Reached is left (none
+	// from the start: with the next save that lands) or with the meeting (Over).
+	// A meeting has one such run. Zero: it is in progress.
 	GivenUp time.Time
+	Reached []Reached
+	// Seen is NotTold.Seen for a run given up that reached nobody.
+	Seen string
 	// Unanswered is how many drafts the run, taken up, asked for without Proton
 	// saying whether it made them: each may be left in Proton Mail.
 	Unanswered int
@@ -171,9 +175,20 @@ type NotTold struct {
 	Added       bool
 	Since, Ends time.Time // Ends zero: no end
 	// Seen is a digest of what the guests see of the meeting, or of the
-	// occurrence, as Proton held it once the run was over; "": not known yet.
-	// Another one was told them by whoever wrote it.
+	// occurrence, as Proton held it once the run was over, after the version of
+	// that digest; "", or another version: not known yet. Another one was told them
+	// by whoever wrote it.
 	Seen string
+}
+
+// Reached is a guest whom an email of a save given up reached, or may have: what
+// they hold of the meeting, or of the occurrence, is not what Proton holds.
+type Reached struct {
+	Email        string
+	RecurrenceID *int64 // the occurrence they were told about; nil: the series, or the single meeting
+	Maybe        bool   // whether the email left is not known
+	Off          bool   // they are not on the meeting, as Proton held it with Seen
+	Seen         string // as NotTold.Seen
 }
 
 // Cancelled is a meeting deleted with a cancellation that may have left: made
@@ -196,7 +211,11 @@ type LastTold struct {
 	UID          string
 	RecurrenceID *int64 // nil: the series
 	Sequence     int
-	Until        time.Time // once the date, or the series, is over
+	// GivenUp: an email of a save given up says so, to guests who stay: they hold
+	// something else than Proton under that number, so whatever is said next is
+	// above it.
+	GivenUp bool
+	Until   time.Time // once the date, or the series, is over
 }
 
 // SentCount is the recipients of one email sent, kept for the rate.

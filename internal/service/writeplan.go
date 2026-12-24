@@ -308,6 +308,15 @@ type Defaults struct {
 	// invited at again, and what a later email of the series is above. Read with
 	// Invites only.
 	ToldSeries int
+	// AboveSeries and AboveDates are the lowest SEQUENCE of whatever is next said
+	// of the series, and of each date of it by RECURRENCE-ID, after saves given up:
+	// guests who stay hold something else than Proton under the one before. Unlike
+	// ToldSeries, every email is above it. Read with Invites only.
+	AboveSeries int
+	AboveDates  map[int64]int
+	// Reached are the guests whom a save given up reached: any save or delete that
+	// emails somebody emails them too. Read with Invites only.
+	Reached []store.Reached
 	// Statuses are the guests' answers when they were told, by answerKey
 	// (InviteWrite.Statuses): one that changed since is to the new time, and
 	// PlanTold keeps it. nil: none was given since.
@@ -375,7 +384,7 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // Guests is how many guests the meeting has once written, with
 // Defaults.Invites and whatever is told, the account aside; Added are the
 // addresses, as the client wrote them, of those the write adds, and Removed
-// how many stored ones it leaves out.
+// how many it leaves out: stored ones, and those a save given up invited.
 type WritePlan struct {
 	Ops      []events.Op
 	Created  bool

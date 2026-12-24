@@ -75,16 +75,17 @@ func TestInvitesRoundTrip(t *testing.T) {
 			}},
 			Body: []byte("the object"), New: true, Sequence: 4, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
 			Known: []string{"row-0"}, Stubs: [][]byte{[]byte(`{"SharedKeyPacket":"cGFja2V0"}`)}, Deleted: []string{"row-2"}, Cancelled: []byte("BEGIN:VCALENDAR"), Filled: true,
-			LastTold: []store.LastTold{{Run: "r1", UID: "uid-1", RecurrenceID: &rid, Sequence: 3, Until: at(10)}},
+			LastTold: []store.LastTold{{Run: "r1", UID: "uid-1", RecurrenceID: &rid, Sequence: 3, GivenUp: true, Until: at(10)}},
 			Created:  []store.InviteRow{{ID: "row-1", ETag: "v1"}},
-			Started:  at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Refused: 1, Unreached: 3, Unanswered: 1, Unrecorded: true, GivenUp: at(3),
+			Started:  at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Refused: 1, Unreached: 3, Unanswered: 1, Unrecorded: true, GivenUp: at(3), Seen: "a digest",
+			Reached: []store.Reached{{Email: "reached@example.test", RecurrenceID: &rid, Maybe: true, Off: true, Seen: "a digest"}},
 		}},
 		NotTold: []store.NotTold{{
 			CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test",
 			RecurrenceID: &rid, Added: true, Since: at(5), Ends: at(6), Seen: "a digest",
 		}},
 		Cancelled: []store.Cancelled{{Run: "r0", UID: "uid-3", Sequence: 5, Until: at(8)}},
-		LastTold:  []store.LastTold{{Run: "r0", UID: "uid-3", RecurrenceID: &rid, Sequence: 6, Until: at(11)}},
+		LastTold:  []store.LastTold{{Run: "r0", UID: "uid-3", RecurrenceID: &rid, Sequence: 6, GivenUp: true, Until: at(11)}},
 		Sent:      []store.SentCount{{At: at(-7), Recipients: 3}},
 	}
 	noZeroField(t, "InviteLog", reflect.ValueOf(want))

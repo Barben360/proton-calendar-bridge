@@ -403,6 +403,8 @@ type write struct {
 	typ            calendar.Type // the cached type, for the gate
 	log            *slog.Logger
 	unlock         func()
+	// unstored: the last write landed, and the cache does not hold it (execute).
+	unstored bool
 }
 
 // onWriter runs fn on Serve's cache handle, held so that Serve does not
@@ -784,13 +786,14 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 			notTold = append(notTold, n.Email)
 		}
 	}
-	least, toldSeries, dates := 0, 0, map[int64]int(nil)
+	var kept store.InviteLog // unread, it says nothing (inviteUnsettled)
 	if invites {
-		least, toldSeries, dates = l.newerThan(uid)
+		kept, _ = l.invites.Load()
 	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold, d.LeastSequence, d.ToldSeries, d.LeastDates = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold, least, toldSeries, dates
+		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold
+		d.setTold(kept, w.calID, uid, d.Now)
 		if l.defaultsHook != nil {
 			l.defaultsHook(d)
 		}
@@ -902,7 +905,7 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	if err := l.execute(ctx, w, in.UID, st.group, p, false); err != nil {
 		return PutResult{}, err
 	}
-	l.forgetNotTold(ctx, w, in.UID)
+	l.forgetNotTold(ctx, w, in.UID, nil)
 	return PutResult{Created: p.Created}, nil
 }
 
@@ -1264,7 +1267,7 @@ func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Preco
 	if err := l.execute(ctx, w, uid, st.group, p, true); err != nil {
 		return false, err
 	}
-	l.forgetNotTold(ctx, w, uid)
+	l.forgetNotTold(ctx, w, uid, nil)
 	if p.Untold != nil {
 		cause, detail := "its parts are not proven to be the account's", untoldDetail
 		if p.Untold.TooMany {
@@ -1453,6 +1456,7 @@ func (l *Local) execute(ctx context.Context, w *write, uid string, before cache.
 			// write created at first sight, ruling M4-R37's residual).
 			w.log.Warn("a write landed but the cache could not store it; the next sync pass will", "calendar", w.calID)
 		}
+		w.unstored = stored != nil
 		return nil
 	case stored != nil:
 		return stored
