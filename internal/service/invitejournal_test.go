@@ -374,7 +374,7 @@ func TestInviteSwitchedOffDuringTheEmails(t *testing.T) {
 // and a new one as pcb made it: nobody is told of a meeting that is gone.
 func TestInviteTakenUpWithoutItsMeeting(t *testing.T) {
 	t.Parallel()
-	retitle := func(t *testing.T, a *inviteRig) { a.webTitle(t, "Mine now") }
+	retitle := func(t *testing.T, a *inviteRig) { a.webTitle(t) }
 	gone := func(t *testing.T, a *inviteRig) { a.f.DeleteEvent(a.cal, a.proton(t, meetUID)[0].ID) }
 	for _, tc := range []struct {
 		name   string
@@ -457,7 +457,7 @@ func TestInviteUndoKeepsAnEditedMeeting(t *testing.T) {
 			}
 			a.hook(nil, nil)
 			if tc.edit {
-				a.webTitle(t, "Mine now")
+				a.webTitle(t)
 			}
 			a.clk.advance(mail.SendGrace + time.Second)
 			wantRefusalCode(t, a.takeUp(t), service.RefuseInvitationNotSent)
@@ -493,7 +493,7 @@ func TestInviteKeptMeetingIsSaidFirst(t *testing.T) {
 	a.hook(answersTo(map[int]sendFunc{0: unsent}), nil)
 	wantAnswer(t, a.save(t, newMeeting(bob)), http.StatusGatewayTimeout, "invitation-outcome-unknown")
 	a.hook(nil, nil)
-	a.webTitle(t, "Mine now")
+	a.webTitle(t)
 	a.clk.advance(mail.SendGrace + time.Second)
 	died := false
 	a.svc.SetInviteFault(func(log store.InviteLog) error {
@@ -515,10 +515,10 @@ func TestInviteKeptMeetingIsSaidFirst(t *testing.T) {
 	}
 }
 
-// webTitle renames the meeting in Proton's web app.
-func (a *inviteRig) webTitle(t *testing.T, title string) {
+// webTitle renames the meeting to "Mine now" in Proton's web app.
+func (a *inviteRig) webTitle(t *testing.T) {
 	t.Helper()
-	body := strings.Replace(string(newEvent(meetUID, title)), "SUMMARY:", "ORGANIZER:mailto:"+answerMe+"\r\nSUMMARY:", 1)
+	body := strings.Replace(string(newEvent(meetUID, "Mine now")), "SUMMARY:", "ORGANIZER:mailto:"+answerMe+"\r\nSUMMARY:", 1)
 	a.webPut(t, meetUID, []byte(body))
 }
 
@@ -838,7 +838,7 @@ func TestInviteUnconfirmedCreate(t *testing.T) {
 				created = true
 			case created && !edited && a.isReadBack(req):
 				edited = true
-				a.webTitle(t, "Mine now")
+				a.webTitle(t)
 			}
 			return nil, nil
 		})
