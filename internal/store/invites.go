@@ -148,6 +148,9 @@ type InviteRun struct {
 	// Unreached how many did not reach Proton: the next one waits longer after
 	// each, and the first two are bounded.
 	Attempts, Refused, Unreached int
+	// Offline: the last try did not reach Proton, so another is made as soon as it
+	// can be reached.
+	Offline bool
 	// Unrecorded: the activity says that the guests were told of what Proton does
 	// not hold.
 	Unrecorded bool

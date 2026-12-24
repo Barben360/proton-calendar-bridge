@@ -1494,7 +1494,7 @@ writes (PUT, DELETE) since M4.
   | 502 `pcb:invitation-not-sent` | the first email did not leave: a meeting, or an occurrence's row, made for it is deleted again, unless somebody changed it meanwhile (it then stays, without its guests) |
   | 504 `pcb:invitation-outcome-unknown` | the first email may have left, or pcb could not record that it did not: nothing more is sent or written until pcb knows, or gives up, and the save stays in the journal |
   | 429 `pcb:too-many-invitations` | 30 emails to guests within the hour, or 300 recipients within the day, would be passed (kept in the journal); `Retry-After` until the save fits |
-  | 503 `pcb:invitation-in-flight` | the meeting's last save is not finished, or the account's turn to send did not come within 20 s; `Retry-After` until that save's next try, at least 30 s |
+  | 503 `pcb:invitation-in-flight` | the meeting's last save is not finished, or the account's turn to send did not come within 20 s; that save is tried once more at once, at most every 30 s; `Retry-After` 30 s |
 
   Once an email left, the save is a success whatever becomes of the others and of the write. A save under an old ETag whose
   content Proton holds already is a 204: its client had given up waiting. `pcb:invitation-in-flight` is the one answer that

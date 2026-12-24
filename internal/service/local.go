@@ -92,6 +92,7 @@ type Local struct {
 	answerAsked   sync.Map                // the intents (by ID) to try now, whatever their next try (askAnswer)
 	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
 	inviteFirst   sync.Map                // the IDs of the runs a save is making now (Health lists none of them)
+	inviteAsks    inviteAsks              // the runs to try now, whatever their next try
 	inviteWake    chan struct{}           // a save left a run, or the switch went off: inviteLoop looks again (capacity 1)
 	mgr           *gpa.Manager
 

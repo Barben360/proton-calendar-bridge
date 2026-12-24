@@ -74,8 +74,8 @@ func (l *Local) nextInvite() time.Duration {
 	return answerBackoff(0)
 }
 
-// settleInvites takes each run that is due (all: every one, as when the switch is
-// off) as far as it goes. Each has a turn of its own, so that a save waits for one
+// settleInvites takes each run that is due or asked for (askInvite; all: every
+// one) as far as it goes. Each has a turn of its own, so that a save waits for one
 // at most, and one that fails or makes pcb panic holds up no other. It returns
 // early when ctx ends (Serve stops): the run in progress stops at its next step.
 func (l *Local) settleInvites(ctx context.Context, all bool) {
@@ -84,7 +84,6 @@ func (l *Local) settleInvites(ctx context.Context, all bool) {
 		return // nextInvite says so
 	}
 	if len(log.Runs)+len(log.NotTold) > 0 && l.invitesOff() {
-		all = true
 		if err := l.dropNotTold(ctx); err != nil { // the switch could not (Hub.SetInvites)
 			l.serveLog().Warn("the invites switch is off but the guests not told could not be forgotten", "error_class", errorClass(err))
 		}
@@ -93,23 +92,31 @@ func (l *Local) settleInvites(ctx context.Context, all bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		if r.GivenUp.IsZero() && (all || !l.o.Now().Before(r.NextTry)) {
+		if r.GivenUp.IsZero() && (all || l.inviteAsks.has(r.ID) || !l.o.Now().Before(r.NextTry)) {
 			l.settleInvite(ctx, r.ID, all)
 		}
 	}
 }
 
 // settleInvite is settleInvites for the run id, read again once it has the
-// account's turn: the save that had it may have ended or postponed it.
+// account's turn: the save that had it may have ended or postponed it. A try that
+// was only asked for changes nothing to the schedule (askedFor).
 func (l *Local) settleInvite(ctx context.Context, id string, all bool) {
 	unlock, err := l.lockAnswers(ctx)
 	if err != nil {
 		return
 	}
 	defer unlock()
+	asked := l.inviteAsks.take(id)
 	run := l.runByID(id)
-	if run == nil || !all && l.o.Now().Before(run.NextTry) {
+	if run == nil {
 		return
+	}
+	if !all && l.o.Now().Before(run.NextTry) {
+		if !asked {
+			return
+		}
+		ctx = context.WithValue(ctx, askedKey{}, true)
 	}
 	err = serveGuarded(l.serveLog(), "an unfinished save of a meeting", func() error { return l.resumeInvite(ctx, run) })
 	if err == nil || ctx.Err() != nil {
@@ -274,7 +281,7 @@ func (l *Local) leaveOutLost(ctx context.Context, account string, run *store.Inv
 }
 
 // triesAnew forgets the failed tries of r: it goes on to another step.
-func triesAnew(r *store.InviteRun) { r.Attempts, r.Refused, r.Unreached = 0, 0, 0 }
+func triesAnew(r *store.InviteRun) { r.Attempts, r.Refused, r.Unreached, r.Offline = 0, 0, 0, false }
 
 // unreached reports whether err, of a try of a run, says nothing against it, so
 // that the try does not count: Proton was not reached (offline, no session, no
@@ -295,27 +302,33 @@ func unreached(ctx context.Context, err error) bool {
 
 // lastTry reports whether err, of a try of run, makes it the last (giveUpTries).
 func lastTry(ctx context.Context, run *store.InviteRun, err error) bool {
-	return !unreached(ctx, err) && run.Attempts >= giveUpTries-1
+	return !unreached(ctx, err) && run.Attempts >= giveUpTries-1 && !askedFor(ctx)
 }
 
 // postponeRun keeps run at step, to be taken up after the backoff, or gives it up
 // (giveUpRun): cause is why it could not go on, nil when nothing was tried. Once
 // its meeting is over it is given up, whatever the cause: nobody needs it any more.
 // When ctx has ended pcb is stopping: the try does not count, and the next start
-// goes on.
+// goes on. Nor does one that was only asked for (askedFor).
 func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step store.InviteStep, cause error) {
 	last := false
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
-		if r.Step != step {
+		again := r.Step == step
+		if !again {
 			triesAnew(r)
 		}
 		r.Step = step
 		if ctx.Err() != nil {
 			return
 		}
+		away := unreached(ctx, cause)
+		r.Offline = away && cause != nil && !errors.Is(cause, mail.ErrUnsentYet)
 		last = !r.Ends.IsZero() && r.Over(l.o.Now())
+		if again && askedFor(ctx) {
+			return
+		}
 		r.NextTry = l.o.Now().Add(answerBackoff(r.Attempts + r.Unreached))
-		if unreached(ctx, cause) {
+		if away {
 			r.Unreached++
 			return
 		}

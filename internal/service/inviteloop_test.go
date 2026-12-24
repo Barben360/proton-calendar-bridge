@@ -797,7 +797,11 @@ func TestInviteSwitchOffFinishesWhatLeft(t *testing.T) {
 		a.rests(t)
 		setInvites(t, a.env, true, false)
 		a.svc.WakeInvites()
-		if d := a.rests(t); d != 0 {
+		d := a.rests(t)
+		if d != 30*time.Second {
+			t.Errorf("the worker waits %s, want the save's own wait", d)
+		}
+		if d = a.later(t, d); d != 0 {
 			t.Errorf("the worker waits %s, want the save finished", d)
 		}
 		a.wantSettled(t)

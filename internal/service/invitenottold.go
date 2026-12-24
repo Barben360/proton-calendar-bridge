@@ -83,7 +83,8 @@ func (l *Local) forgetNotTold(ctx context.Context, w *write, uid string, by *sto
 
 // reviewInvites settles, once a pass that returned res has read what changed, who
 // is still not told of each calendar of the journal, and whom the saves given up
-// reached (reviewCalendar).
+// reached (reviewCalendar); and has inviteLoop finish at once what only waited for
+// Proton to be reached (retryOffline).
 func (l *Local) reviewInvites(ctx context.Context, account string, res SyncResult) {
 	log, err := l.invites.Load()
 	if err != nil {
@@ -107,6 +108,9 @@ func (l *Local) reviewInvites(ctx context.Context, account string, res SyncResul
 		if !r.GivenUp.IsZero() {
 			review(r.CalendarID)
 		}
+	}
+	if len(res.Calendars) == 0 || anySynced(res) {
+		l.retryOffline(log)
 	}
 }
 
@@ -319,14 +323,26 @@ func (l *Local) invitesOff() bool {
 // that one writes of its guests before is dropped here, under the journal's
 // lock, and it adds nobody after (countOutcomes).
 func (l *Local) dropNotTold(ctx context.Context) error {
+	givenUp := func(r store.InviteRun) bool { return !r.GivenUp.IsZero() }
 	if log, err := l.invites.Load(); err == nil && len(log.NotTold) == 0 && len(log.Runs) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
 	defer cancel()
-	return l.invites.Update(ctx, func(log *store.InviteLog) error {
+	err := l.invites.Update(ctx, func(log *store.InviteLog) error {
+		if len(log.NotTold) == 0 && !slices.ContainsFunc(log.Runs, givenUp) {
+			return errNothingToDrop
+		}
 		log.NotTold = nil
-		endRuns(log, func(r store.InviteRun) bool { return !r.GivenUp.IsZero() })
+		endRuns(log, givenUp)
 		return nil
 	})
+	if errors.Is(err, errNothingToDrop) {
+		return nil
+	}
+	return err
 }
+
+// errNothingToDrop leaves the journal unwritten: a save in progress may add to it,
+// so only its lock tells (dropNotTold).
+var errNothingToDrop = errors.New("nobody to forget")

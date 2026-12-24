@@ -266,7 +266,7 @@ func (l *Local) inviteTurn(ctx context.Context, calID, uid, account string) (fun
 	case err != nil && ctx.Err() != nil:
 		return nil, l.fail(ctx.Err()) // the caller hung up
 	case err != nil:
-		return nil, invitationInFlight(0)
+		return nil, invitationInFlight()
 	}
 	err = l.onWriter(func(_ *cache.Cache, s *served) error {
 		if s.account != account {
@@ -321,8 +321,9 @@ func (l *Local) invitesStillOn() error {
 // inviteUnsettled is RefuseInvitationInFlight while an earlier save of the
 // meeting uid is in the journal: an email whose outcome is not known, or a
 // write still owed, which would undo any other save, whoever makes it and
-// whatever the switches say by then. One given up owes nothing any more. unread
-// is why the journal cannot tell.
+// whatever the switches say by then. One given up owes nothing any more. The
+// refusal has it tried once more (askInvite), so the client is told to come back
+// soon. unread is why the journal cannot tell.
 func (l *Local) inviteUnsettled(calID, uid string) (unread, err error) {
 	log, err := l.invites.Load()
 	if err != nil {
@@ -330,7 +331,8 @@ func (l *Local) inviteUnsettled(calID, uid string) (unread, err error) {
 	}
 	for _, r := range log.Runs {
 		if r.CalendarID == calID && r.UID == uid && r.GivenUp.IsZero() {
-			return nil, invitationInFlight(r.NextTry.Sub(l.o.Now()))
+			l.askInvite(r.ID, false)
+			return nil, invitationInFlight()
 		}
 	}
 	return nil, nil
@@ -737,11 +739,11 @@ func inviteRefusal(code, reason, hint string) error {
 	return writeFail(exitcode.Usage, &WriteRefusal{Code: code, Status: http.StatusForbidden, Reason: reason}, hint)
 }
 
-// invitationInFlight refuses a save while the meeting's last one is unsettled,
-// next being the time until its next try, or while the account sends another
-// email (0). It asks for the first wait of the backoff at least.
-func invitationInFlight(next time.Duration) error {
-	wait := max(answerBackoff(0), next)
+// invitationInFlight refuses a save while the meeting's last one is unsettled, or
+// while the account sends another email. The client may come back once the first can
+// be asked for again: it is tried at once otherwise (askInvite).
+func invitationInFlight() error {
+	const wait = askInviteAgain
 	return answerFailed(&WriteRefusal{Code: RefuseInvitationInFlight, Status: http.StatusServiceUnavailable, RetryAfter: wait,
 		Reason: "an earlier email to guests or organizers is not finished yet"}, "retry in "+wait.Round(time.Second).String())
 }

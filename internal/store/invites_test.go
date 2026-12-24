@@ -77,7 +77,7 @@ func TestInvitesRoundTrip(t *testing.T) {
 			Known: []string{"row-0"}, Stubs: [][]byte{[]byte(`{"SharedKeyPacket":"cGFja2V0"}`)}, Deleted: []string{"row-2"}, Cancelled: []byte("BEGIN:VCALENDAR"), Filled: true,
 			LastTold: []store.LastTold{{Run: "r1", UID: "uid-1", RecurrenceID: &rid, Sequence: 3, GivenUp: true, Until: at(10)}},
 			Created:  []store.InviteRow{{ID: "row-1", ETag: "v1"}},
-			Started:  at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Refused: 1, Unreached: 3, Unanswered: 1, Unrecorded: true, GivenUp: at(3), Seen: "a digest",
+			Started:  at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Refused: 1, Unreached: 3, Unanswered: 1, Unrecorded: true, GivenUp: at(3), Offline: true, Seen: "a digest",
 			Reached: []store.Reached{{Email: "reached@example.test", RecurrenceID: &rid, Maybe: true, Off: true, Seen: "a digest"}},
 		}},
 		NotTold: []store.NotTold{{
