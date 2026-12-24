@@ -368,16 +368,45 @@ func (pl *planner) organised(rows []*row, in ical.Incoming) (WritePlan, error) {
 //
 // SEQUENCE is pcb's, whatever the client sent: the stored one, one more when
 // the time, the all-day or the rule changes, and more when the guests were told
-// more (toldOfDates, keptAbove). It rises only with an email of the series to every
+// more (the table below). It rises only with an email of the series to every
 // guest who stays (ruling R34): Proton's web app drops an answer to any other
 // SEQUENCE than the row's. So one removed is told so by a higher one when they know
 // a date by a higher one, which the row does not take and the journal keeps
 // (Defaults.ToldSeries); and somebody added while it keeps one is invited at it,
-// with an update to the others. Whatever is said next is above what a save given up
-// told (Defaults.AboveSeries, ruling R47), and whoever that save reached is told
-// with anybody else: one on the meeting by an update, another by a CANCEL (R48).
-// A new meeting's is the client's, or planner.newest.
+// with an update to the others. Whoever a save given up reached is told with
+// anybody else: one on the meeting by an update, another by a CANCEL.
 // A stored guest keeps their line; the organizer is the calendar's address.
+//
+// The SEQUENCE of each kind of email is the highest of its floors: a calendar
+// drops what is older than what it holds.
+//
+//	REQUEST, a new meeting  The client's; newest: above all that is kept of the UID,
+//	                        as whoever was told any of it may be invited again.
+//	REQUEST, who stays      The stored one, one more when the meeting moves;
+//	                        toldOfDates: above each date it speaks for, whose row it
+//	                        deletes or whose number is kept (LeastDates); keptAbove:
+//	                        above a cancellation of the meeting (LeastSequence) or a
+//	                        guest's (ToldSeries), who may be back; aboveGivenUp: above
+//	                        what a save given up told.
+//	REQUEST, who is added   As for who stays, but at ToldSeries, not above: only they
+//	                        may know it. Without toldOfDates when no email goes to
+//	                        those who stay: nobody else knows those dates.
+//	CANCEL, who is off      The stored one, as leaving moves nothing; toldOfDates and
+//	                        aboveGivenUp, of every date, as it cancels them all;
+//	                        LeastSequence. Not ToldSeries, told to others.
+//	REQUEST or CANCEL of    Its row's, or its series' when it has none, one more when
+//	one date, and its event it moves or goes; never under its series'; dateFloor:
+//	in a series' email      above what is kept of it (LeastDates, AboveDates,
+//	(dateSequence)          AboveSeries); LeastSequence. One nothing is told of: as
+//	                        what is kept of it when its row is new (LeastDates), and
+//	                        above AboveDates with an email of the series.
+//	CANCEL of the meeting   One above every row of it; newest.
+//	(PlanDeleteTelling)
+//	CANCEL of dates alone   One above the date's row; LeastSequence, LeastDates,
+//	(deleteDates)           AboveSeries and AboveDates.
+//
+// LeastDates, LeastSequence, AboveSeries and AboveDates are one above the number
+// told, ToldSeries is that number.
 func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incoming) (WritePlan, error) {
 	c, err := pl.prepared(*in.Master)
 	if err != nil {
