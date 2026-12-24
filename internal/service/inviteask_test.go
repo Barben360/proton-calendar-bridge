@@ -388,23 +388,27 @@ func TestInviteLostDraftThenOffline(t *testing.T) {
 	a.dies(t, adding(titled(dropping(t, a.body(t), bob)), sent(dora)), 1, isDraft)
 	a.stop(t)
 	var drafts atomic.Int32
-	lost := func(req *http.Request) (*http.Response, error) {
-		if isDraft(req) {
-			drafts.Add(1)
-			return nil, errReset
-		}
-		return nil, nil
+	loseDrafts := func() {
+		a.hook(nil, func(req *http.Request) (*http.Response, error) {
+			if isDraft(req) {
+				drafts.Add(1)
+				return nil, errReset
+			}
+			return nil, nil
+		})
 	}
-	offline := func(*http.Request) (*http.Response, error) { return nil, errReset }
+	offline := func() {
+		a.hook(nil, func(*http.Request) (*http.Response, error) { return nil, errReset })
+	}
 	pass := func() {
 		a.clk.advance(5 * time.Second)
 		a.s.next(t, false)
 	}
-	a.restarted(t, func() { a.hook(nil, lost) })
+	a.restarted(t, loseDrafts)
 	d := a.rests(t)
-	a.hook(nil, offline)
+	offline()
 	a.later(t, d)
-	a.hook(nil, lost)
+	loseDrafts()
 	pass()
 	a.rests(t)
 	if n := drafts.Load(); n != 2 {
@@ -415,7 +419,7 @@ func TestInviteLostDraftThenOffline(t *testing.T) {
 	if n := drafts.Load(); n != 2 {
 		t.Errorf("%d drafts asked for, want none before the next scheduled try", n)
 	}
-	a.hook(nil, offline)
+	offline()
 	a.later(t, d)
 	a.hook(nil, nil)
 	pass()
