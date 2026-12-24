@@ -1051,6 +1051,45 @@ func TestApplyEditAlarmsAloneKeepsSequence(t *testing.T) {
 	}
 }
 
+// RecurrenceID and Exdates give the seconds an exception row is kept under.
+func TestRecurrenceIDAndExdates(t *testing.T) {
+	event := func(lines ...string) Component {
+		ev := Component{Name: "VEVENT"}
+		for _, l := range lines {
+			p, ok := splitLine(l)
+			if !ok {
+				t.Fatalf("line %q", l)
+			}
+			ev.add(p)
+		}
+		return ev
+	}
+	at := func(m time.Month, d, h int) int64 { return time.Date(2026, m, d, h, 0, 0, 0, time.UTC).Unix() }
+	for _, tt := range []struct {
+		line string
+		want int64
+	}{
+		{"RECURRENCE-ID;TZID=Europe/Paris:20261019T100000", at(10, 19, 8)},
+		{"RECURRENCE-ID;TZID=Europe/Paris:20261026T100000", at(10, 26, 9)}, // the clocks changed
+		{"RECURRENCE-ID:20261019T080000Z", at(10, 19, 8)},
+		{"RECURRENCE-ID;VALUE=DATE:20261019", at(10, 19, 0)},
+	} {
+		if got, ok := RecurrenceID(event("UID:u", tt.line)); !ok || got != tt.want {
+			t.Errorf("%s: %d, %t; want %d", tt.line, got, ok, tt.want)
+		}
+	}
+	if _, ok := RecurrenceID(event("UID:u")); ok {
+		t.Error("a series has a RECURRENCE-ID")
+	}
+	got := Exdates(event("EXDATE;TZID=Europe/Paris:20261026T100000,20261019T100000", "exdate:20261019T080000Z,never", "EXDATE;VALUE=DATE:20261102"))
+	if want := []int64{at(10, 19, 8), at(10, 26, 9), at(11, 2, 0)}; !slices.Equal(got, want) {
+		t.Errorf("Exdates = %d, want %d", got, want)
+	}
+	if got := Exdates(event("UID:u")); len(got) != 0 {
+		t.Errorf("Exdates without a line = %d", got)
+	}
+}
+
 // OccurrenceAt and Excludes name an occurrence by Unix seconds, midnight
 // UTC for a DATE.
 func TestOccurrenceAt(t *testing.T) {

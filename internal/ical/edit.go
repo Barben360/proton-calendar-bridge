@@ -452,6 +452,41 @@ func OccurrenceAt(master Component, rid int64) (Component, bool) {
 // OccurrenceAt's).
 func Excludes(master Component, rid int64) bool { return hasExdate(master, ridOf(master, rid)) }
 
+// RecurrenceID is c's RECURRENCE-ID as Incoming.Exceptions keys it (Unix
+// seconds, midnight UTC for a DATE); ok is false when it has none, or none
+// that can be read.
+func RecurrenceID(c Component) (rid int64, ok bool) {
+	t, ok := overrideRID(&c)
+	return ridAt(t), ok
+}
+
+// Exdates are the occurrences c's EXDATEs name, as RecurrenceID gives them,
+// each once, in order. A value that cannot be read is left out.
+func Exdates(c Component) []int64 {
+	var out []int64
+	for _, p := range c.Props() {
+		if !strings.EqualFold(p.Name, "EXDATE") {
+			continue
+		}
+		for v := range strings.SplitSeq(p.Value, ",") {
+			if t, err := decodeTime(p, v); err == nil {
+				out = append(out, ridAt(t))
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// ridAt is ridOf's inverse.
+func ridAt(t Time) int64 {
+	if t.Date != "" {
+		day, _ := time.Parse(time.DateOnly, t.Date)
+		return day.Unix()
+	}
+	return t.At.Unix()
+}
+
 // ridOf is rid in the value type of master's DTSTART: a date or an
 // instant.
 func ridOf(master Component, rid int64) Time {
