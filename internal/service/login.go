@@ -484,6 +484,8 @@ func (l *Local) needsCaptcha(ctx context.Context, ce *auth.CaptchaError, last st
 			CalDAV:      cur.CalDAV,
 			MCP:         cur.MCP,
 			MCPReadOnly: cur.MCPReadOnly,
+			Answers:     cur.Answers,
+			Aliases:     cur.Aliases,
 			Created:     createdOr(cur, now),
 		}
 	})
@@ -495,7 +497,7 @@ func (l *Local) needsCaptcha(ctx context.Context, ce *auth.CaptchaError, last st
 
 // writeLogin writes the state.json a login ends with, built by next from
 // the file as it is now, under state.lock (ruling R19): what the login does
-// not own (the adapter switches, the creation time, the address a relogin
+// not own (the account's switches, the creation time, the address a relogin
 // keeps) is read there, not from last, the state the login began with, so
 // a switch made meanwhile is kept. The secrets generation mirror is the
 // file's. A state.json that can no longer be read is replaced as is, built
@@ -802,7 +804,8 @@ func (l *Local) seal(ctx context.Context, pl *pendingLogin, keyPass []byte, now 
 		st := store.State{
 			AccountID: acc.ID, Phase: store.PhaseReady, Unattended: pl.unattended,
 			LastLogin: now, LastRelogin: pl.last.LastRelogin,
-			Address: loginAddress(cur, pl.username, pl.relogin), CalDAV: cur.CalDAV, MCP: cur.MCP, MCPReadOnly: cur.MCPReadOnly, Created: createdOr(cur, now),
+			Address: loginAddress(cur, pl.username, pl.relogin), CalDAV: cur.CalDAV, MCP: cur.MCP, MCPReadOnly: cur.MCPReadOnly,
+			Answers: cur.Answers, Aliases: cur.Aliases, Created: createdOr(cur, now),
 		}
 		if pl.relogin {
 			st.LastLogin, st.LastRelogin = pl.last.LastLogin, now
