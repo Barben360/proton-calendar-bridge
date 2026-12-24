@@ -700,3 +700,29 @@ func notifications(list []Notification, trigger string) []any {
 	}
 	return out
 }
+
+// DisableAddress disables username's address email, as its owner does in the
+// Proton web app: Proton lists it with its keys and sends nothing from it.
+// The account is changed, so the backend is not reused after this test.
+func (f *Fake) DisableAddress(username, email string) {
+	f.t.Helper()
+	f.pool.spoil()
+	tok := f.Login(f.t, username)
+	m := gpa.New(gpa.WithHostURL(f.backend.GetHostURL()), gpa.WithAppVersion(appVersion), gpa.WithRetryCount(0))
+	defer m.Close()
+	c := m.NewClient(tok.UID, tok.AccessToken, tok.RefreshToken)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	addrs, err := c.GetAddresses(ctx)
+	if err != nil {
+		f.t.Fatalf("protontest: list addresses: %v", err)
+	}
+	i := slices.IndexFunc(addrs, func(a gpa.Address) bool { return a.Email == email })
+	if i < 0 {
+		f.t.Fatalf("protontest: %q has no address %s", username, email)
+	}
+	if err := c.DisableAddress(ctx, addrs[i].ID); err != nil {
+		f.t.Fatalf("protontest: disable address: %v", err)
+	}
+}

@@ -10,6 +10,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -106,16 +107,48 @@ const (
 	// RefuseAliasNoReply: there is no address to reply to that hides the
 	// account's from the organizer.
 	RefuseAliasNoReply = "pcb:alias-no-reply"
+	// The failures of a save that emails a meeting's guests (design
+	// 2026-12-20-invites §6 to §8, invites.go). Those of status 403, 429 and
+	// 503 come before anything is sent or written.
+	//
+	// RefuseGuestUnreachable (403): Proton cannot send to a guest who was
+	// added; the reason names them.
+	RefuseGuestUnreachable = "pcb:guest-unreachable"
+	// RefuseTooManyGuests (403): more guests than the account's mail setting
+	// RecipientLimit, or than pcb emails in a day.
+	RefuseTooManyGuests = "pcb:too-many-guests"
+	// RefuseInvitesMove (403): a new meeting whose UID another calendar of the
+	// account holds: moving it would cancel it and invite everyone again.
+	RefuseInvitesMove = "pcb:invites-move"
+	// RefuseInvitesAddress (403): the calendar's address is not active, so
+	// Proton sends nothing from it.
+	RefuseInvitesAddress = "pcb:invites-address"
+	// RefuseInvitationNotSent (502): the first email did not leave; nothing
+	// was written.
+	RefuseInvitationNotSent = "pcb:invitation-not-sent"
+	// RefuseInvitationOutcomeUnknown (504): the first email may have left;
+	// nothing more is sent or written until pcb knows.
+	RefuseInvitationOutcomeUnknown = "pcb:invitation-outcome-unknown"
+	// RefuseInvitationInFlight (503): the meeting's last save is not finished,
+	// or the account's sending turn did not come within the pre-send budget.
+	// RetryAfter is until that save's next try.
+	RefuseInvitationInFlight = "pcb:invitation-in-flight"
+	// RefuseTooManyInvitations (429): beyond maxInviteEmails an hour or
+	// maxInviteRecipients a day. RetryAfter is until this save fits.
+	RefuseTooManyInvitations = "pcb:too-many-invitations"
 )
 
 // WriteRefusal is a write the bridge refuses (CalDAV 403), or an answer to
 // an invitation that failed (its own Status). Code is a pcb precondition
 // name (the Refuse* constants, or "pcb:" + an ical refusal code). Reason is
 // short and fixed: it names rules and properties, never event content,
-// Proton's text or key material.
+// Proton's text or key material. RefuseGuestUnreachable's alone names an
+// address, for the client only: LogReason then says the same without it, and
+// is what Error gives and what a log must hold (Loggable).
 type WriteRefusal struct {
-	Code   string
-	Reason string
+	Code      string
+	Reason    string
+	LogReason string
 	// Status is the HTTP status CalDAV answers; 0 is 403.
 	Status int
 	// RetryAfter is how long to wait before trying again; 0 says nothing.
@@ -125,7 +158,10 @@ type WriteRefusal struct {
 	Final bool
 }
 
-func (r *WriteRefusal) Error() string { return "write refused (" + r.Code + "): " + r.Reason }
+func (r *WriteRefusal) Error() string { return "write refused (" + r.Code + "): " + r.Loggable() }
+
+// Loggable is the reason as a log may hold it: LogReason, else Reason.
+func (r *WriteRefusal) Loggable() string { return cmp.Or(r.LogReason, r.Reason) }
 
 func refused(code, reason string) *WriteRefusal { return &WriteRefusal{Code: code, Reason: reason} }
 

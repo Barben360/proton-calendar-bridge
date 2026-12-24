@@ -159,7 +159,9 @@ const (
 // the calendar's lock, the refresh), each within preSendBudget, its upgrade
 // and email within sendBudget, the read of a send cut short or the delete of
 // its draft, then the status write, each within readBackTimeout; then a
-// delete's three budgets.
+// delete's three budgets. A meeting's save, up to its first email, takes
+// less: its preparation, its turn, its guests' lookups (lookupBudgets) and its
+// second preparation, then a write's budgets when nobody is left to tell.
 const MaxWriteDuration = 2*preSendBudget + sendBudget + 2*readBackTimeout + (preSendBudget + sendBudget + readBackTimeout)
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
@@ -720,16 +722,6 @@ func (l *Local) addressOf(a *calendar.Access) gpa.Address {
 	return gpa.Address{}
 }
 
-// refuseTelling refuses a plan pcb cannot run yet, before anything is sent
-// or written: one that tells guests (Invite), or adds some whose canonical
-// addresses must be asked first (Unresolved).
-func refuseTelling(p WritePlan) error {
-	if p.Invite == nil && len(p.Unresolved) == 0 {
-		return nil
-	}
-	return refusal(&WriteRefusal{Code: RefuseAttendeeChange, Reason: "pcb cannot tell a meeting's guests yet", Status: 503})
-}
-
 // planned is a plan and what sending it needs.
 type planned struct {
 	WritePlan
@@ -767,6 +759,23 @@ func (l *Local) plan(w *write, g cache.Group, fn func(Group, *calendar.Access) (
 		return nil
 	})
 	return out, err
+}
+
+// planWith is plan for a write of the event uid, whose rows are g: fn gets its
+// Defaults, under the switches answers and invites, with canonical as
+// Defaults.Canonical.
+func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Group, answers, invites bool, canonical func(string) string, fn func(Group, Defaults) (WritePlan, error)) (planned, error) {
+	own := l.ownFor(uid) // before l.plan: it takes the keys' lock itself
+	rec, _ := l.aliasFor(uid)
+	keyless, addresses := l.keylessAddresses(), l.accountAddresses(rec.Alias)
+	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
+		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)
+		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical = keyless, rec.Alias, addresses, l.addressOf(a), canonical
+		if l.defaultsHook != nil {
+			l.defaultsHook(d)
+		}
+		return fn(g, d)
+	})
 }
 
 // etagNow is the object's ETag under the calendar's keys as held now, as
@@ -847,11 +856,14 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
 	defer w.unlock()
-	st, p, err := l.preparePut(ctx, pre, w, name, in, cond)
+	st, p, err := l.preparePut(ctx, pre, w, name, in, cond, nil)
 	if err != nil {
 		return PutResult{}, l.unsent(ctx, pre, calID, err)
 	}
 	switch {
+	case p.needsLookup():
+		w.unlock() // it waits for its turn and asks Proton, then takes the lock itself
+		return l.invite(ctx, calID, name, in.UID, &in, cond, firstPlan{WritePlan: p.WritePlan, w: w, group: st.group})
 	case p.Answer != nil: // with its alarm changes, if any
 		return PutResult{}, l.executeAnswer(ctx, w, in.UID, p)
 	case len(p.Personal) > 0:
@@ -907,8 +919,13 @@ var errPreSendSpent = errors.New("the write's pre-send budget is spent")
 // once a wait it predicts to pass a deadline, which would end the
 // preparation before its budget did, with another cause.
 func (l *Local) preSendContext(ctx context.Context) (context.Context, func()) {
+	return budgetContext(ctx, l.preSendBudget())
+}
+
+// budgetContext is preSendContext for another budget (unsentWithin).
+func budgetContext(ctx context.Context, budget time.Duration) (context.Context, func()) {
 	pre, cancel := context.WithCancelCause(ctx)
-	t := time.AfterFunc(l.preSendBudget(), func() { cancel(errPreSendSpent) })
+	t := time.AfterFunc(budget, func() { cancel(errPreSendSpent) })
 	return pre, func() {
 		t.Stop()
 		cancel(nil)
@@ -920,11 +937,16 @@ func (l *Local) preSendContext(ctx context.Context) (context.Context, func()) {
 // anything but a definite answer of the client's class (412, 409, 403, 404)
 // is ErrWriteNotSent, logged. Nothing was sent either way.
 func (l *Local) unsent(ctx, pre context.Context, calID string, err error) error {
+	return l.unsentWithin(ctx, pre, l.preSendBudget(), calID, err)
+}
+
+// unsentWithin is unsent for a pre of that budget (budgetContext).
+func (l *Local) unsentWithin(ctx, pre context.Context, budget time.Duration, calID string, err error) error {
 	if !errors.Is(context.Cause(pre), errPreSendSpent) || ctx.Err() != nil || exitcode.From(err) == exitcode.Usage {
 		return err
 	}
 	l.serveLog().Warn("a write was not sent: preparing it took longer than its budget (the calendar's lock or Proton's answers)",
-		"calendar", calID, "budget", l.preSendBudget())
+		"calendar", calID, "budget", budget)
 	return notSentInTime()
 }
 
@@ -966,7 +988,11 @@ func (l *Local) serveLog() *slog.Logger {
 // rows are then stored and the plan made again on them, as for any write.
 // Planning may now seal parts to a row's fresh session key, in memory,
 // before the refusal: those parts are discarded, never sent.
-func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
+//
+// canonical is Defaults.Canonical, nil before the guests were looked up. A
+// plan that needsLookup is checked as one that sends parts, but no alias is
+// recorded for it: it is not run as it is (Local.invite).
+func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in ical.Incoming, cond Precondition, canonical func(string) string) (objectState, planned, error) {
 	fresh, err := l.listRows(pre, w, in.UID)
 	if err != nil {
 		return objectState{}, planned{}, err
@@ -985,30 +1011,31 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 			return objectState{}, planned{}, err
 		}
 	}
-	st, p, err := l.planPut(pre, w, name, in, cond)
+	sends := func(p planned) bool { return len(p.Ops) > 0 || p.needsLookup() }
+	st, p, err := l.planPut(pre, w, name, in, cond, canonical)
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
 	if changed != "" {
 		// Planned first on what the cache holds: a plan that sends parts
 		// is refused before anything of the refresh is stored.
-		if len(p.Ops) > 0 {
+		if sends(p) {
 			return untrusted()
 		}
 		if err := l.storeRows(pre, w, in.UID, fresh); err != nil {
 			return objectState{}, planned{}, err
 		}
-		if st, p, err = l.planPut(pre, w, name, in, cond); err != nil {
+		if st, p, err = l.planPut(pre, w, name, in, cond, canonical); err != nil {
 			return objectState{}, planned{}, err
 		}
-		if len(p.Ops) > 0 {
+		if sends(p) {
 			return untrusted()
 		}
 	}
 	if len(p.Notes) > 0 {
 		w.log.Debug("write normalised", "calendar", w.calID, "notes", strings.Join(p.Notes, "; "))
 	}
-	if len(p.Ops) == 0 && len(p.Personal) == 0 && p.Answer == nil {
+	if !sends(p) && len(p.Personal) == 0 && p.Answer == nil {
 		return st, p, nil
 	}
 	if err := l.sendable(pre); err != nil {
@@ -1017,6 +1044,9 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 	if p.Created && st.hrefOf(in.UID) != name {
 		if !validName(name) {
 			return objectState{}, planned{}, refusal(refused(RefuseBadName, "the resource name cannot name an event"))
+		}
+		if p.needsLookup() {
+			return st, p, nil
 		}
 		// Before the write: a create that reaches Proton is then served at
 		// the client's name, whatever happens to the answer. A UID served
@@ -1035,8 +1065,9 @@ func (l *Local) preparePut(ctx, pre context.Context, w *write, name string, in i
 }
 
 // planPut reads uid's object as the cache holds it, checks the name and the
-// precondition against it, and plans in over it.
-func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Incoming, cond Precondition) (objectState, planned, error) {
+// precondition against it, and plans in over it, with canonical as
+// Defaults.Canonical.
+func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Incoming, cond Precondition, canonical func(string) string) (objectState, planned, error) {
 	st, err := l.read(pre, w, in.UID, name)
 	if err != nil {
 		return objectState{}, planned{}, err
@@ -1063,6 +1094,11 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	// Read once: the plan is made under the switches the client's ETag was
 	// checked with, even if one is flipped in between.
 	answers, invites := l.switches(pre)
+	if invites {
+		if err := l.inviteUnsettled(w.calID, in.UID); err != nil {
+			return objectState{}, planned{}, err
+		}
+	}
 	etag, err := l.etagNow(w, st.group, answers, invites)
 	if err != nil {
 		return objectState{}, planned{}, err
@@ -1070,17 +1106,9 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	if err := checkPrecondition(cond, st.live, etag); err != nil {
 		return objectState{}, planned{}, err
 	}
-	own := l.ownFor(in.UID) // before l.plan: it takes the keys' lock itself
-	rec, _ := l.aliasFor(in.UID)
-	keyless, addresses := l.keylessAddresses(), l.accountAddresses(rec.Alias)
-	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		d := writeDefaults(pre, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Addresses, d.Organizer = keyless, rec.Alias, addresses, l.addressOf(a)
+	p, err := l.planWith(pre, w, in.UID, st.group, answers, invites, canonical, func(g Group, d Defaults) (WritePlan, error) {
 		return Plan(g, in, d)
 	})
-	if err == nil {
-		err = refuseTelling(p.WritePlan)
-	}
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
@@ -1131,6 +1159,11 @@ func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Preco
 	if err != nil {
 		return false, l.unsent(ctx, pre, calID, err)
 	}
+	if p.needsLookup() {
+		w.unlock() // as in PutObject
+		_, err := l.invite(ctx, calID, name, uid, nil, cond, firstPlan{WritePlan: p.WritePlan, w: w, group: st.group})
+		return false, err
+	}
 	if d != declineNever {
 		a, _, err := l.declineOf(w, uid, st.group)
 		switch {
@@ -1174,6 +1207,11 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 		return "", objectState{}, planned{}, noSuchObject()
 	}
 	answers, invites := l.switches(pre)
+	if invites {
+		if err := l.inviteUnsettled(w.calID, uid); err != nil {
+			return "", objectState{}, planned{}, err
+		}
+	}
 	etag, err := l.etagNow(w, st.group, answers, invites)
 	if err != nil {
 		return "", objectState{}, planned{}, err
@@ -1181,15 +1219,7 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 	if err := checkPrecondition(cond, true, etag); err != nil {
 		return "", objectState{}, planned{}, err
 	}
-	own, keyless := l.ownFor(uid), l.keylessAddresses() // before l.plan, as in planPut
-	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		d := writeDefaults(pre, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Organizer = keyless, l.addressOf(a)
-		return PlanDeleteTelling(g, d)
-	})
-	if err == nil {
-		err = refuseTelling(p.WritePlan)
-	}
+	p, err := l.planWith(pre, w, uid, st.group, answers, invites, nil, PlanDeleteTelling)
 	if err != nil {
 		return "", objectState{}, planned{}, err
 	}

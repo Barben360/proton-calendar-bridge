@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -9,6 +10,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/auth"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
@@ -297,6 +299,26 @@ func (l *Local) Answer(ctx context.Context, calID, uid string, a AnswerWrite) (A
 // OnAnswerWait makes fn run when an answer is about to wait for an
 // unfinished one to settle. Set it while no answer runs.
 func (l *Local) OnAnswerWait(fn func()) { l.answerWaiting = fn }
+
+// OnPlan makes fn see the account's addresses each write is planned with
+// (Defaults.Addresses). Set it while no write runs.
+func (l *Local) OnPlan(fn func(addresses []string)) {
+	l.defaultsHook = func(d Defaults) { fn(d.Addresses) }
+}
+
+// OnTell makes fn see what a save is about to tell a meeting's guests, every
+// check passed: an "kind:to,to" per email, in order, the guests it skips and
+// how each guest's email is sealed. Set it while no write runs.
+func (l *Local) OnTell(fn func(emails, skipped []string, recipients map[string]mail.Recipient)) {
+	l.tellHook = func(t telling) {
+		var emails []string
+		for _, g := range t.plan.Invite.Groups {
+			kind := map[mail.InviteKind]string{mail.KindInvitation: "request", mail.KindUpdate: "update", mail.KindCancel: "cancel"}[g.Kind]
+			emails = append(emails, kind+":"+strings.Join(g.To, ","))
+		}
+		fn(emails, t.skipped, t.book.recipients)
+	}
+}
 
 // SettleAnswer ends the unfinished answer id, as its background steps do.
 func (l *Local) SettleAnswer(ctx context.Context, id string) error {

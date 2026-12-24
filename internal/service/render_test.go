@@ -715,8 +715,8 @@ func TestInvitesViewNotInASharedCalendar(t *testing.T) {
 }
 
 // Until pcb sends invitations, a save or a delete with the invites switch on
-// that must tell guests, or adds one, is refused (503): nothing is sent and
-// nothing written. The rest is saved, and with the switch off all is as
+// that must tell guests is refused (503): nothing is sent and nothing
+// written. The rest is saved, and with the switch off all is as
 // before.
 func TestAMeetingIsNotWrittenUntold(t *testing.T) {
 	t.Parallel()
@@ -734,7 +734,6 @@ func TestAMeetingIsNotWrittenUntold(t *testing.T) {
 		off               int // the answer with the switch off
 	}{
 		{"a new meeting", http.MethodPut, "new@x", newMeeting, http.StatusForbidden},
-		{"a guest pcb does not email added", http.MethodPut, "org@x", edit(t, served, "SUMMARY:", "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:bob@example.org\r\nSUMMARY:"), http.StatusForbidden},
 		{"a title", http.MethodPut, "org@x", edit(t, served, "SUMMARY:Planning", "SUMMARY:Planning v2"), http.StatusNoContent},
 		{"a delete", http.MethodDelete, "org@x", nil, http.StatusNoContent},
 	}
