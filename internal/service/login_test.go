@@ -1772,6 +1772,59 @@ func TestLoginKeepsTheCalDAVSwitch(t *testing.T) {
 	}
 }
 
+// Only a logout turns the answers and aliases switches off: a login of the
+// account keeps them, whoever starts it and whatever it meets.
+func TestLoginKeepsTheMailSwitches(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		again func(t *testing.T, e *env) // the login over a session with both switches on
+		phase store.Phase
+	}{
+		{"signed in again", func(t *testing.T, e *env) { e.signIn(t) }, store.PhaseReady},
+		{"after the session ended", func(t *testing.T, e *env) {
+			e.editAccount(t, func(a *store.Account) { a.Relogin = nil })
+			e.f.RevokeSessions()
+			_, err := e.svc.Calendars(t.Context())
+			_ = wantExit(t, err, exitcode.MustAct)
+			if p := e.loadState(t).Phase; p != store.PhaseNeedsLogin {
+				t.Fatalf("phase = %q, want needs-login", p)
+			}
+			e.signIn(t)
+		}, store.PhaseReady},
+		{"unattended relogin", func(t *testing.T, e *env) {
+			e.f.RevokeSessions()
+			_ = e.calendars(t)
+			if e.loadState(t).LastRelogin.IsZero() {
+				t.Fatal("no relogin ran")
+			}
+		}, store.PhaseReady},
+		{"relogin stopped by a CAPTCHA", func(t *testing.T, e *env) {
+			e.f.RevokeSessions()
+			e.f.SetCaptcha("T9")
+			_, err := e.svc.Calendars(t.Context())
+			_ = wantExit(t, err, exitcode.MustAct)
+		}, store.PhaseNeedsCaptcha},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, protontest.Options{})
+			e.loginUnattended(t, false)
+			if err := store.UpdateState(e.dirs.State, func(s *store.State) error {
+				s.Answers, s.Aliases = true, true
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			e.clk.advance(2 * time.Minute)
+			c.again(t, e)
+			if st := e.loadState(t); st.Phase != c.phase || !st.Answers || !st.Aliases {
+				t.Errorf("phase %q, answers %v, aliases %v; want %q and both on", st.Phase, st.Answers, st.Aliases, c.phase)
+			}
+		})
+	}
+}
+
 // The answers in progress belong to the session: a logout removes them, so a
 // later login never sends a reply recorded under this one.
 func TestLogoutWipesAnswers(t *testing.T) {
