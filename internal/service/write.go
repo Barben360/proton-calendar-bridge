@@ -667,10 +667,14 @@ type accountURLKey struct{}
 
 // WithAccountURL marks ctx as a request on an account's own URLs
 // (/dav/<local-id>/, AccountPath); the CalDAV server marks those requests,
-// never the compatibility URLs'. Only a marked PUT answers an invitation
-// (ruling S4): the compatibility URLs choose the account by password, which
-// OPTIONS does not carry, so calendar-auto-schedule is never advertised
-// there and Thunderbird sends its own reply by email.
+// never the compatibility URLs'. Mark every request, reads included:
+//   - only a marked PUT answers an invitation (ruling S4): the compatibility
+//     URLs choose the account by password, which OPTIONS does not carry, so
+//     calendar-auto-schedule is never advertised there and Thunderbird sends
+//     its own reply by email;
+//   - while the invites switch is on, the mark also selects the bodies, ETags
+//     and sync tokens of every read (Local.switches). Were only writes marked,
+//     the ETag a client read would never match at its next PUT.
 func WithAccountURL(ctx context.Context) context.Context {
 	return context.WithValue(ctx, accountURLKey{}, true)
 }
@@ -682,10 +686,12 @@ func viaAccountURL(ctx context.Context) bool {
 }
 
 // writeDefaults are a plan's calendar inputs: the default notifications,
-// the sealing keys, the write time, the account's addresses and whether
-// an invitation's PARTSTAT is an answer: the answers switch (answers) is
-// on and ctx is a request on the account's own URLs (ruling S4).
-func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own func(string) bool, answers bool) Defaults {
+// the sealing keys, the write time, the account's addresses, and whether
+// an invitation's PARTSTAT is an answer and a meeting's guests are emailed:
+// the switch (answers, invites) is on and ctx is a request on the account's
+// own URLs (ruling S4). Invites is never set without answers, nor in a
+// calendar pcb cannot invite from (canInvite), as in the served view.
+func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own func(string) bool, answers, invites bool) Defaults {
 	conv := func(ns []calendar.Notification) []ical.Notification {
 		if ns == nil {
 			return nil
@@ -696,8 +702,9 @@ func writeDefaults(ctx context.Context, a *calendar.Access, now time.Time, own f
 		}
 		return out
 	}
+	answers = answers && viaAccountURL(ctx)
 	return Defaults{PartDay: conv(a.Settings.DefaultPartDayNotifications), FullDay: conv(a.Settings.DefaultFullDayNotifications),
-		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers && viaAccountURL(ctx)}
+		Signer: a.Signer, CalendarPrimary: a.Primary, Now: now, Own: own, Answers: answers, Invites: answers && invites && canInvite(a)}
 }
 
 // planned is a plan and what sending it needs.
@@ -739,13 +746,14 @@ func (l *Local) plan(w *write, g cache.Group, fn func(Group, *calendar.Access) (
 	return out, err
 }
 
-// etagNow is the object's ETag under the calendar's keys as held now.
-func (l *Local) etagNow(w *write, g cache.Group) (string, error) {
-	ck := l.servedKeys(w.calID)
+// etagNow is the object's ETag under the calendar's keys as held now, as
+// served under the switches (Local.switches of the request).
+func (l *Local) etagNow(w *write, g cache.Group, answers, invites bool) (string, error) {
+	ck := l.r.calKeys(w.calID)
 	if ck == nil {
 		return "", errKeysDropped()
 	}
-	return objectETag(g.Listed(), ck), nil
+	return objectETag(g.Listed(), ck.view(answers, invites)), nil
 }
 
 // checkPrecondition evaluates cond on the object at the requested name:
@@ -1029,7 +1037,10 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	if alt, ok := uidOfAlternativeName(name); ok && alt != in.UID {
 		return objectState{}, planned{}, refusal(refused(RefuseBadName, "the resource name is reserved for another event"))
 	}
-	etag, err := l.etagNow(w, st.group)
+	// Read once: the plan is made under the switches the client's ETag was
+	// checked with, even if one is flipped in between.
+	answers, invites := l.switches(pre)
+	etag, err := l.etagNow(w, st.group, answers, invites)
 	if err != nil {
 		return objectState{}, planned{}, err
 	}
@@ -1038,9 +1049,9 @@ func (l *Local) planPut(pre context.Context, w *write, name string, in ical.Inco
 	}
 	own := l.ownFor(in.UID) // before l.plan: it takes the keys' lock itself
 	rec, _ := l.aliasFor(in.UID)
-	answers, keyless := l.answersOn(), l.keylessAddresses()
+	keyless := l.keylessAddresses()
 	p, err := l.plan(w, st.group, func(g Group, a *calendar.Access) (WritePlan, error) {
-		d := writeDefaults(pre, a, l.o.Now(), own, answers)
+		d := writeDefaults(pre, a, l.o.Now(), own, answers, invites)
 		d.Keyless, d.Alias = keyless, rec.Alias
 		return Plan(g, in, d)
 	})
@@ -1136,7 +1147,8 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 	if !st.live || st.hrefOf(uid) != name {
 		return "", objectState{}, planned{}, noSuchObject()
 	}
-	etag, err := l.etagNow(w, st.group)
+	answers, invites := l.switches(pre)
+	etag, err := l.etagNow(w, st.group, answers, invites)
 	if err != nil {
 		return "", objectState{}, planned{}, err
 	}

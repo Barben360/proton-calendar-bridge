@@ -573,22 +573,38 @@ func TestAnswerAccountNotFoundRefused(t *testing.T) {
 }
 
 // S4: answers are planned only for a PUT on a per-account URL, the switch
-// on.
+// on; invitations too, never without the answers switch nor in a calendar pcb
+// cannot invite from.
 func TestWriteDefaultsAnswersNeedAccountURL(t *testing.T) {
-	a := &calendar.Access{}
 	marked := WithAccountURL(context.Background())
+	// A calendar pcb can write, with these permissions.
+	access := func(permissions int) *calendar.Access {
+		return &calendar.Access{Type: calendar.Normal, Permissions: permissions, PassphraseVerified: true, PassphraseChecked: true,
+			Primary: &crypto.KeyRing{}, Signer: &crypto.KeyRing{}}
+	}
+	own, shared, readOnly := access(127), access(112), access(127&^calendar.PermissionWrite)
+	if !shared.Writable() {
+		t.Fatal("precondition: an edit share can be written")
+	}
 	for _, c := range []struct {
-		name string
-		ctx  context.Context
-		on   bool
-		want bool
+		name             string
+		ctx              context.Context
+		a                *calendar.Access
+		on               bool
+		answers, invites bool // invites: with that switch on too
 	}{
-		{"a compatibility URL, the switch on", context.Background(), true, false},
-		{"a per-account URL, the switch on", marked, true, true},
-		{"a per-account URL, the switch off", marked, false, false},
+		{"a compatibility URL, the switch on", context.Background(), own, true, false, false},
+		{"a per-account URL, the switch on", marked, own, true, true, true},
+		{"a per-account URL, the switch off", marked, own, false, false, false},
+		{"a calendar shared with the account", marked, shared, true, true, false},
+		{"a calendar pcb cannot write", marked, readOnly, true, true, false},
 	} {
-		if got := writeDefaults(c.ctx, a, testNow, ownTest, c.on).Answers; got != c.want {
-			t.Errorf("%s: Answers = %v, want %v", c.name, got, c.want)
+		d := writeDefaults(c.ctx, c.a, testNow, ownTest, c.on, false)
+		if d.Answers != c.answers || d.Invites {
+			t.Errorf("%s: Answers = %v, Invites = %v, want %v, false", c.name, d.Answers, d.Invites, c.answers)
+		}
+		if d := writeDefaults(c.ctx, c.a, testNow, ownTest, c.on, true); d.Answers != c.answers || d.Invites != c.invites {
+			t.Errorf("%s, invites on too: Answers = %v, Invites = %v, want %v, %v", c.name, d.Answers, d.Invites, c.answers, c.invites)
 		}
 	}
 	if viaAccountURL(context.Background()) || !viaAccountURL(marked) {

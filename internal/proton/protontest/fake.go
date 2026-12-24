@@ -11,6 +11,7 @@ package protontest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -86,6 +87,8 @@ type Options struct {
 	// Write selects the other reading of each unsettled write behaviour
 	// (see WriteOptions).
 	Write WriteOptions
+	// RecipientLimit is the mail setting of that name; 0: 100.
+	RecipientLimit int
 	// TOTPSecret is the base32 TOTP secret of the first account (Fake.TOTPURI
 	// carries it); empty: a random one.
 	TOTPSecret string
@@ -926,6 +929,9 @@ func (f *Fake) fixResponse(resp *http.Response) error {
 			if err := f.relockUserKeys(body); err != nil {
 				return fmt.Errorf("protontest: re-locking the user keys: %w", err)
 			}
+		}
+		if settings, ok := body["MailSettings"].(map[string]any); ok && route == "GET /mail/v4/settings" {
+			settings["RecipientLimit"] = cmp.Or(f.o.RecipientLimit, 100)
 		}
 		if route == "GET /core/v4/addresses" && f.o.ExtraAddressKey {
 			if err := addExtraAddressKey(body); err != nil {

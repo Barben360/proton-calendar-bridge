@@ -106,7 +106,7 @@ func (l *Local) applyAliasMail(ctx context.Context, f mail.Forwarded, first bool
 	var ap aliasPlan
 	p, err := l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		var err error
-		ap, err = planAliasMail(g, elsewhere.without(rec), m, first, writeDefaults(pre, a, l.o.Now(), own, false))
+		ap, err = planAliasMail(g, elsewhere.without(rec), m, first, writeDefaults(pre, a, l.o.Now(), own, false, false))
 		return ap.Write, err
 	})
 	if err != nil {
@@ -667,7 +667,7 @@ func (l *Local) restoreAlias(ctx context.Context, noFailure func(error) bool, ev
 	var ap aliasPlan
 	p, err := l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		var err error
-		ap, err = planAliasRestore(g, *elsewhere.without(&ev), writeDefaults(pre, a, l.o.Now(), own, false))
+		ap, err = planAliasRestore(g, *elsewhere.without(&ev), writeDefaults(pre, a, l.o.Now(), own, false, false))
 		return ap.Write, err
 	})
 	if err == nil && len(p.Ops) > 0 {

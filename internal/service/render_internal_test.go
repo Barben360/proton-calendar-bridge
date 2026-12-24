@@ -2,6 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +13,10 @@ import (
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ical"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/cards"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
+	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
@@ -164,5 +168,75 @@ func TestPlaceholderRecurringUsesTheRowZone(t *testing.T) {
 		if got := render(r); !strings.Contains(got, "DTSTART:20260713T070000Z\r\n") || strings.Contains(got, "TZID") {
 			t.Errorf("%s: want a UTC placeholder:\n%s", name, got)
 		}
+	}
+}
+
+// The ETag, the CTag's hash and the tokens' generation served while the
+// invites switch is off are those pcb served before it existed (the literals
+// were computed then), so an upgrade makes no client read its calendars
+// again. The invites view has its own, but not in a calendar where pcb cannot
+// invite: one shared with the account, or whose keys did not unlock.
+func TestInvitesViewLeavesTheOthersUnchanged(t *testing.T) {
+	type inputs struct{ etag, hash, gen string }
+	var (
+		off       = inputs{`"v1-6ee30fea90b78bc730a590411960ce6c"`, "ed8073ffa733e4c9", "69b41852"}
+		answers   = inputs{`"v1-ee5ad147274b3180cdc1cb2dedaf811a"`, "82b50a473bb253f9", "c8926046"}
+		noKeysOff = inputs{`"v1-90e0d7a0c6904f2d964a5dec31817507"`, "016d9f4a3aff5af4", "7ede6e83"}
+		noKeysOn  = inputs{`"v1-2dd9f9a0601107571bd3185f1d27410f"`, "184b7b64347bcebc", "00e8301b"}
+	)
+	g := cache.Listed{UID: "org@x", Rows: []cache.ListedRow{{ID: "row1", ETag: "e1"}, {ID: "row2", ETag: "e2"}}}
+	of := func(ck *calKeys) inputs { return inputs{objectETag(g, ck), ck.hash, ck.gen} }
+	keysWith := func(permissions int) *calKeys {
+		return newCalKeys("cal", &calendar.Access{Type: calendar.Normal, Permissions: permissions, PassphraseVerified: true, PassphraseChecked: true,
+			Primary: &crypto.KeyRing{}, Signer: &crypto.KeyRing{}, Keys: []calendar.KeyState{{ID: "calkey", Unlocked: true}},
+			Settings: calendar.Settings{DefaultPartDayNotifications: []calendar.Notification{{Type: 1, Trigger: "-PT15M"}}},
+		}, []string{"addrkey:unlocked"})
+	}
+	owned, shared, noKeys := keysWith(127), keysWith(112), failedCalKeys("cal", calendar.Normal, "x")
+	for _, c := range []struct {
+		name             string
+		ck               *calKeys
+		answers, invites bool
+		want             inputs
+	}{
+		{"owned, both off", owned, false, false, off},
+		{"owned, answers on", owned, true, false, answers},
+		{"owned, invites without answers", owned, false, true, off},
+		{"shared, answers on", shared, true, false, answers},
+		{"shared, both on", shared, true, true, answers},
+		{"no keys, both off", noKeys, false, false, noKeysOff},
+		{"no keys, answers on", noKeys, true, false, noKeysOn},
+		{"no keys, both on", noKeys, true, true, noKeysOn},
+	} {
+		if got := of(c.ck.view(c.answers, c.invites)); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	on := of(owned.view(true, true))
+	for _, other := range []inputs{off, answers} {
+		if on.etag == other.etag || on.hash == other.hash || on.gen == other.gen {
+			t.Errorf("owned, both on: %+v, want none of %+v", on, other)
+		}
+	}
+}
+
+// A state.json that cannot be read turns no switch on. Only switches itself
+// can tell: a request reads the file before, and is refused when it is damaged.
+func TestSwitchesUnreadableStateIsOff(t *testing.T) {
+	t.Parallel()
+	l := &Local{}
+	l.o.Dirs.State = t.TempDir()
+	if err := store.SaveState(l.o.Dirs.State, store.State{Phase: store.PhaseReady, Answers: true, Invites: true}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithAccountURL(t.Context())
+	if answers, invites := l.switches(ctx); !answers || !invites {
+		t.Fatalf("precondition: switches = %v, %v, want both on", answers, invites)
+	}
+	if err := os.WriteFile(filepath.Join(l.o.Dirs.State, "state.json"), []byte("{damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if answers, invites := l.switches(ctx); answers || invites {
+		t.Errorf("state.json damaged: switches = %v, %v, want both off", answers, invites)
 	}
 }

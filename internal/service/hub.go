@@ -523,7 +523,7 @@ func abandonedState(dir string, st store.State) bool {
 		return false
 	}
 	db := cache.Path(dir)
-	for _, p := range []string{filepath.Join(dir, "secrets.sealed"), filepath.Join(dir, "answers.sealed"), filepath.Join(dir, "aliases.sealed"), filepath.Join(dir, "clients.json"), db, db + "-wal", db + "-shm"} {
+	for _, p := range []string{filepath.Join(dir, "secrets.sealed"), filepath.Join(dir, "answers.sealed"), filepath.Join(dir, "aliases.sealed"), filepath.Join(dir, "invites.sealed"), filepath.Join(dir, "clients.json"), db, db + "-wal", db + "-shm"} {
 		if exists(p) {
 			return false
 		}
@@ -594,7 +594,7 @@ func (h *Hub) info(a *hubAccount) AccountInfo {
 	info := AccountInfo{ID: a.id, Address: d.address, Pending: d.pending, CalDAV: switchOn(d.st.CalDAV)}
 	info.MCPMode = mcpMode(d.st)
 	info.MCP = info.MCPMode != MCPOff
-	info.Answers, info.Aliases = d.st.Answers, d.st.Aliases
+	info.Answers, info.Aliases, info.Invites = d.st.Answers, d.st.Aliases, d.st.InvitesOn()
 	h.mu.Lock()
 	if a.stopped != nil {
 		s := *a.stopped
@@ -1331,18 +1331,19 @@ func (h *Hub) SetMCP(ctx context.Context, selector string, mode MCPMode) (Accoun
 // it on needs the account signed in and Proton to allow mail (one call to
 // the mail settings, never the login's scope list): without mail it is a
 // MustAct, with a Proton answer that is neither yes nor no it is Blocked,
-// and either way nothing is written. Turning it off writes at once, then
-// ends the account's unfinished answers (Local.dropAnswers): an answer
-// being given finishes first, so that this may last MaxWriteDuration, and
-// goes on when ctx ends. If they cannot be ended the switch is off all the
-// same, the error is Blocked, and a running Serve ends them itself.
+// and either way nothing is written. Turning it off writes at once, the
+// invites switch off with it (SetInvites needs answers), then ends the
+// account's unfinished answers (Local.dropAnswers): an answer being given
+// finishes first, so that this may last MaxWriteDuration, and goes on when
+// ctx ends. If they cannot be ended the switch is off all the same, the
+// error is Blocked, and a running Serve ends them itself.
 func (h *Hub) SetAnswers(ctx context.Context, selector string, on bool) (AccountInfo, error) {
 	if on {
 		if err := h.needMail(ctx, selector, "send", "answering invitations stays off"); err != nil {
 			return AccountInfo{}, err
 		}
 	}
-	info, err := h.setSwitch(ctx, selector, "answers", func(s *store.State) { s.Answers = on })
+	info, err := h.setSwitch(ctx, selector, "answers", func(s *store.State) { s.Answers, s.Invites = on, on && s.InvitesOn() })
 	if err != nil || on {
 		return info, err
 	}
@@ -1379,6 +1380,39 @@ func (h *Hub) SetAliases(ctx context.Context, selector string, on bool) (Account
 		}
 	}
 	return h.setSwitch(ctx, selector, "aliases", func(s *store.State) { s.Aliases = on })
+}
+
+// SetInvites sets the account's invites switch, in its state.json: whether
+// pcb emails the guests of the meetings the account organises. Turning it on
+// needs the answers switch on (a Usage error otherwise: once pcb schedules, a
+// calendar app sends neither replies nor invitations), then Proton to allow
+// mail, as SetAnswers does; nothing is written when either fails. Turning it
+// off writes at once.
+func (h *Hub) SetInvites(ctx context.Context, selector string, on bool) (AccountInfo, error) {
+	needAnswers := func() error {
+		return usage("inviting guests needs the answers switch on", "turn answering on first: pcb account answers on")
+	}
+	if on {
+		a, err := h.pick(selector)
+		if err != nil {
+			return AccountInfo{}, err
+		}
+		st, err := store.LoadState(a.dir)
+		if err != nil {
+			return AccountInfo{}, stateError(err)
+		}
+		if !st.Answers {
+			return AccountInfo{}, needAnswers()
+		}
+		if err := h.needMail(ctx, selector, "send", "inviting guests stays off"); err != nil {
+			return AccountInfo{}, err
+		}
+	}
+	info, err := h.setSwitch(ctx, selector, "invites", func(s *store.State) { s.Invites = on && s.Answers })
+	if err == nil && on && !info.Invites { // answers was turned off while Proton was asked
+		return AccountInfo{}, needAnswers()
+	}
+	return info, err
 }
 
 // needMail is nil when Proton allows mail for the account: a MustAct when it

@@ -1782,6 +1782,140 @@ func TestSetAnswersOnAndOff(t *testing.T) {
 	}
 }
 
+// Inviting needs the answers switch on, then Proton to allow mail; each
+// refusal writes nothing. Off needs neither, and leaves answers on.
+func TestSetInvitesNeedsAnswersAndMail(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	refused := func(when string, code exitcode.Code, msg, hint string) {
+		t.Helper()
+		before, _ := answersState(t, e, ra.Account)
+		_, err := h.SetInvites(t.Context(), userA, true)
+		if exitcode.From(err) != code {
+			t.Fatalf("%s: SetInvites(on) = %v, want exit %d", when, err, code)
+		}
+		if got := err.Error(); !strings.Contains(got, msg) || exitcode.HintOf(err) != hint {
+			t.Errorf("%s: %q (hint %q), want %q (hint %q)", when, got, exitcode.HintOf(err), msg, hint)
+		}
+		if after, _ := answersState(t, e, ra.Account); after != before {
+			t.Errorf("%s: state.json is %s, was %s", when, after, before)
+		}
+		if got := find(h.Accounts(), ra.Account); got == nil || got.Invites {
+			t.Errorf("%s: account %+v, want Invites off", when, got)
+		}
+	}
+	// Without mail either: answers is asked for first, and Proton is not called.
+	e.f.DenyMail(true)
+	asked := e.f.Calls(http.MethodGet, "/mail/v4/settings")
+	refused("answers off", exitcode.Usage, "inviting guests needs", "turn answering on first: pcb account answers on")
+	if n := e.f.Calls(http.MethodGet, "/mail/v4/settings"); n != asked {
+		t.Errorf("answers off: %d calls to the mail settings, want none", n-asked)
+	}
+	e.f.DenyMail(false)
+	if _, err := h.SetAnswers(t.Context(), userA, true); err != nil {
+		t.Fatal(err)
+	}
+	e.f.DenyMail(true)
+	refused("no mail", exitcode.MustAct, "Proton does not let pcb send email for this account", "inviting guests stays off")
+	e.f.DenyMail(false)
+
+	info, err := h.SetInvites(t.Context(), userA, true)
+	if err != nil || !info.Invites || !info.Answers || info.ID != ra.Account {
+		t.Fatalf("SetInvites(on) = %+v, %v", info, err)
+	}
+	if _, st := answersState(t, e, ra.Account); !st.Invites || !st.Answers {
+		t.Errorf("state.json after on: %+v", st)
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || !got.Invites {
+		t.Errorf("Accounts after on: %+v", got)
+	}
+	e.f.DenyMail(true)
+	if info, err = h.SetInvites(t.Context(), userA, false); err != nil || info.Invites || !info.Answers {
+		t.Fatalf("SetInvites(off) = %+v, %v; want answers left on", info, err)
+	}
+	if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, "invites") || !st.Answers {
+		t.Errorf("state.json after off: %s", raw)
+	}
+	if _, err := h.SetInvites(t.Context(), "nobody@x", true); exitcode.From(err) != exitcode.Usage || exitcode.HintOf(err) == "turn answering on first: pcb account answers on" {
+		t.Errorf("SetInvites of an unknown account = %v (hint %q), want exit 2 for the account", err, exitcode.HintOf(err))
+	}
+}
+
+// Turning answers off turns invites off with it, for good.
+func TestAnswersOffTurnsInvitesOff(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	for _, set := range []func(context.Context, string, bool) (service.AccountInfo, error){h.SetAnswers, h.SetInvites} {
+		if _, err := set(t.Context(), userA, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err := h.SetAnswers(t.Context(), userA, false)
+	if err != nil || info.Answers || info.Invites {
+		t.Fatalf("SetAnswers(off) = %+v, %v; want both off", info, err)
+	}
+	if raw, _ := answersState(t, e, ra.Account); strings.Contains(raw, "answers") || strings.Contains(raw, "invites") {
+		t.Errorf("state.json after answers off: %s", raw)
+	}
+	if info, err = h.SetAnswers(t.Context(), userA, true); err != nil || !info.Answers || info.Invites {
+		t.Errorf("answers on again = %+v, %v; want invites still off", info, err)
+	}
+}
+
+// Answers turned off while Proton is asked about mail: invites is refused, and
+// not left in state.json to come back with answers.
+func TestSetInvitesAnswersTurnedOffMeanwhile(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	tr := &transport{}
+	e.http = &http.Client{Transport: tr}
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	if _, err := h.SetAnswers(t.Context(), userA, true); err != nil {
+		t.Fatal(err)
+	}
+	tr.set(func(r *http.Request, send func() (*http.Response, error)) (*http.Response, error) {
+		if r.URL.Path == "/mail/v4/settings" {
+			if _, err := h.SetAnswers(r.Context(), userA, false); err != nil {
+				t.Errorf("SetAnswers(off) meanwhile = %v", err)
+			}
+		}
+		return send()
+	})
+	if info, err := h.SetInvites(t.Context(), userA, true); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("SetInvites(on) = %+v, %v; want exit 2", info, err)
+	}
+	if raw, _ := answersState(t, e, ra.Account); strings.Contains(raw, "invites") {
+		t.Errorf("state.json: %s", raw)
+	}
+}
+
+// An account whose state.json holds invites without answers does not show it
+// as on, and turning answers on does not start inviting.
+func TestAccountInvitesNeedsAnswers(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	if err := store.UpdateState(store.AccountDir(e.dirs.State, ra.Account), func(s *store.State) error { s.Invites = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(h.Accounts(), ra.Account); got == nil || got.Invites {
+		t.Errorf("account %+v, want Invites off without answers", got)
+	}
+	if info, err := h.SetAnswers(t.Context(), userA, true); err != nil || !info.Answers || info.Invites {
+		t.Errorf("answers on = %+v, %v; want invites still off", info, err)
+	}
+}
+
 // Turning the aliases switch on needs Proton to allow mail, as the answers'
 // does: without it, a MustAct that says what stays off, and state.json is
 // not touched.
@@ -1855,14 +1989,20 @@ func TestSetAliasesOnAndOff(t *testing.T) {
 	}
 }
 
-// A signed-out account cannot turn the answers or the aliases switch on (it
-// has no session to ask Proton with); the refusal says to log in and writes
-// nothing.
+// A signed-out account cannot turn the answers, the aliases or the invites
+// switch on; the refusal writes nothing. The first two have no session to ask
+// Proton with, and say to log in; invites says to turn answering on first, as
+// the sign-out reset it to off. Off is allowed.
 func TestSetSwitchSignedOutRefused(t *testing.T) {
 	t.Parallel()
-	for name, set := range map[string]func(*service.Hub, context.Context, string, bool) (service.AccountInfo, error){
-		"answers": (*service.Hub).SetAnswers,
-		"aliases": (*service.Hub).SetAliases,
+	for name, tc := range map[string]struct {
+		set  func(*service.Hub, context.Context, string, bool) (service.AccountInfo, error)
+		code exitcode.Code
+		hint string
+	}{
+		"answers": {(*service.Hub).SetAnswers, exitcode.MustAct, "run pcb login"},
+		"aliases": {(*service.Hub).SetAliases, exitcode.MustAct, "run pcb login"},
+		"invites": {(*service.Hub).SetInvites, exitcode.Usage, "turn answering on first: pcb account answers on"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1873,29 +2013,30 @@ func TestSetSwitchSignedOutRefused(t *testing.T) {
 			if _, err := h.SignOut(t.Context(), ra.Account, service.LogoutRequest{}); err != nil {
 				t.Fatal(err)
 			}
-			_, err := set(h, t.Context(), userA, true)
-			if exitcode.From(err) != exitcode.MustAct || exitcode.HintOf(err) != "run pcb login" {
-				t.Fatalf("on, signed out = %v (hint %q), want exit 10, run pcb login", err, exitcode.HintOf(err))
+			_, err := tc.set(h, t.Context(), userA, true)
+			if exitcode.From(err) != tc.code || exitcode.HintOf(err) != tc.hint {
+				t.Fatalf("on, signed out = %v (hint %q), want exit %d, %s", err, exitcode.HintOf(err), tc.code, tc.hint)
 			}
-			if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, name) || st.Answers || st.Aliases {
+			if raw, st := answersState(t, e, ra.Account); strings.Contains(raw, name) || st.Answers || st.Aliases || st.Invites {
 				t.Errorf("state.json after the refusal: %s", raw)
 			}
 			// Off is still allowed signed out.
-			if info, err := set(h, t.Context(), userA, false); err != nil || info.Answers || info.Aliases {
+			if info, err := tc.set(h, t.Context(), userA, false); err != nil || info.Answers || info.Aliases || info.Invites {
 				t.Errorf("off, signed out = %+v, %v", info, err)
 			}
 		})
 	}
 }
 
-// A directory holding aliases.sealed holds data too: not an abandoned add,
-// however old.
-func TestAbandonedStateKeepsAliases(t *testing.T) {
+// A directory holding aliases.sealed or invites.sealed holds data too: not
+// an abandoned add, however old.
+func TestAbandonedStateKeepsSealedLogs(t *testing.T) {
 	t.Parallel()
 	e := newHubEnv(t)
 	_ = e.open(t).Close()
-	old, aliases := "0000000a", "0000000d"
-	for _, id := range []string{old, aliases} {
+	old, aliases, invites := "0000000a", "0000000d", "0000000e"
+	holds := map[string]string{aliases: "aliases.sealed", invites: "invites.sealed"}
+	for _, id := range []string{old, aliases, invites} {
 		dir := store.AccountDir(e.dirs.State, id)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -1903,8 +2044,8 @@ func TestAbandonedStateKeepsAliases(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "state.lock"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if id == aliases {
-			if err := os.WriteFile(filepath.Join(dir, "aliases.sealed"), []byte("{}"), 0o600); err != nil {
+		if name := holds[id]; name != "" {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1914,10 +2055,16 @@ func TestAbandonedStateKeepsAliases(t *testing.T) {
 		}
 	}
 	h := e.open(t)
-	if got := h.Accounts(); len(got) != 1 || got[0].ID != aliases {
-		t.Errorf("Accounts = %+v, want only %s listed", got, aliases)
+	var listed []string
+	for _, a := range h.Accounts() {
+		listed = append(listed, a.ID)
 	}
-	if got := e.accountDirs(t); !slices.Equal(got, []string{aliases}) {
-		t.Errorf("accounts/ = %v, want only %s, which holds aliases (and %s gone)", got, aliases, old)
+	slices.Sort(listed)
+	want := []string{aliases, invites}
+	if !slices.Equal(listed, want) {
+		t.Errorf("Accounts = %v, want %v listed", listed, want)
+	}
+	if got := e.accountDirs(t); !slices.Equal(got, want) {
+		t.Errorf("accounts/ = %v, want only %v, which hold data (and %s gone)", got, want, old)
 	}
 }

@@ -40,6 +40,8 @@ type tap struct {
 	reqs []seen
 	log  func(string)
 	cuts map[string]<-chan struct{}
+	// answers replaces the body of a 200 to "METHOD /path".
+	answers map[string]string
 }
 
 func (tp *tap) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -51,12 +53,20 @@ func (tp *tap) RoundTrip(r *http.Request) (*http.Response, error) {
 	tp.mu.Lock()
 	tp.reqs = append(tp.reqs, seen{r.Method, r.URL.Path, body, r.URL.Query()})
 	log, cut := tp.log, tp.cuts[r.Method+" "+r.URL.Path]
+	answer, rewrite := tp.answers[r.Method+" "+r.URL.Path]
 	tp.mu.Unlock()
 	if log != nil {
 		log(r.Method + " " + r.URL.Path)
 	}
 	if cut == nil {
-		return http.DefaultTransport.RoundTrip(r)
+		resp, err := http.DefaultTransport.RoundTrip(r)
+		if err == nil && rewrite && resp.StatusCode == http.StatusOK {
+			_ = resp.Body.Close()
+			resp.Body = io.NopCloser(strings.NewReader(answer))
+			resp.ContentLength = int64(len(answer))
+			resp.Header.Del("Content-Length")
+		}
+		return resp, err
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -72,6 +82,16 @@ func (tp *tap) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("tap: %w", os.ErrDeadlineExceeded)
 	}
 	return resp, err
+}
+
+// answerWith replaces the body of the next 200s to method and path.
+func (tp *tap) answerWith(method, path, body string) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	if tp.answers == nil {
+		tp.answers = map[string]string{}
+	}
+	tp.answers[method+" "+path] = body
 }
 
 // cutWhen gives up on the next requests to method and path once ch closes.
@@ -139,7 +159,12 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	f := protontest.New(t, protontest.Options{})
+	return newRigWith(t, protontest.Options{})
+}
+
+func newRigWith(t *testing.T, o protontest.Options) *rig {
+	t.Helper()
+	f := protontest.New(t, o)
 	tp := &tap{}
 	c := api.New(f.Login(t, f.Username), api.Options{
 		BaseURL: f.URL, Limiter: rate.NewLimiter(rate.Inf, 1),
@@ -249,6 +274,34 @@ func TestMailAvailable(t *testing.T) {
 	}
 	if n := r.f.Calls(http.MethodGet, "/mail/v4/settings"); n != 6 {
 		t.Errorf("%d GET /mail/v4/settings, want 6", n)
+	}
+}
+
+func TestRecipientLimit(t *testing.T) {
+	t.Parallel()
+	limit := func(r *rig, want int) {
+		t.Helper()
+		if n, err := mail.RecipientLimit(t.Context(), r.c); n != want || err != nil {
+			t.Errorf("RecipientLimit = %d, %v; want %d", n, err, want)
+		}
+	}
+	limit(newRigWith(t, protontest.Options{RecipientLimit: 25}), 25)
+	r := newRig(t)
+	limit(r, 100) // the fake's own setting
+	for _, body := range []string{
+		`{"Code":1000,"MailSettings":{"RecipientLimit":0}}`,
+		`{"Code":1000,"MailSettings":{"RecipientLimit":-1}}`,
+		`{"Code":1000,"MailSettings":{}}`,
+		`{"Code":1000}`,
+	} {
+		r.tap.answerWith(http.MethodGet, "/mail/v4/settings", body)
+		limit(r, 100)
+	}
+	for range 3 { // a GET is tried three times on a 5xx
+		r.f.FailNext(http.MethodGet, "/mail/v4/settings", 500, 0, 0)
+	}
+	if n, err := mail.RecipientLimit(t.Context(), r.c); err == nil {
+		t.Errorf("a 500 gave %d, want an error", n)
 	}
 }
 

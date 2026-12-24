@@ -488,8 +488,10 @@ func (l *Local) refreshSettings(ctx context.Context, live map[string]calendar.Ty
 				ck := newCalKeys(id, a, ks.addrTags)
 				// The gate too: undecided and closed both render read only
 				// (same settings), yet answer a write differently (ruling
-				// M4-R39).
-				if old := ks.cals[id]; old.access != nil && bytes.Equal(old.settings, ck.settings) && old.gate == ck.gate {
+				// M4-R39). And the invites view: an owned calendar and an
+				// edit share have the same settings, only one has it.
+				if old := ks.cals[id]; old.access != nil && bytes.Equal(old.settings, ck.settings) && old.gate == ck.gate &&
+					(old.invitesView == nil) == (ck.invitesView == nil) {
 					a.Close()
 					continue
 				}

@@ -1202,7 +1202,8 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 	}
 	var etag string
 	if err == nil {
-		etag, err = l.etagNow(w, st.group)
+		answers, invites := l.switches(ctx)
+		etag, err = l.etagNow(w, st.group, answers, invites)
 	}
 	if err == nil && want != "" && etag != want {
 		err = preconditionFailed() // the person was asked about another version

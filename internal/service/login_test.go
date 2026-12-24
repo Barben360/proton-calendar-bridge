@@ -1778,7 +1778,7 @@ func TestLoginKeepsTheMailSwitches(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name  string
-		again func(t *testing.T, e *env) // the login over a session with both switches on
+		again func(t *testing.T, e *env) // the login over a session with the three switches on
 		phase store.Phase
 	}{
 		{"signed in again", func(t *testing.T, e *env) { e.signIn(t) }, store.PhaseReady},
@@ -1811,15 +1811,15 @@ func TestLoginKeepsTheMailSwitches(t *testing.T) {
 			e := newEnv(t, protontest.Options{})
 			e.loginUnattended(t, false)
 			if err := store.UpdateState(e.dirs.State, func(s *store.State) error {
-				s.Answers, s.Aliases = true, true
+				s.Answers, s.Aliases, s.Invites = true, true, true
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
 			e.clk.advance(2 * time.Minute)
 			c.again(t, e)
-			if st := e.loadState(t); st.Phase != c.phase || !st.Answers || !st.Aliases {
-				t.Errorf("phase %q, answers %v, aliases %v; want %q and both on", st.Phase, st.Answers, st.Aliases, c.phase)
+			if st := e.loadState(t); st.Phase != c.phase || !st.Answers || !st.Aliases || !st.Invites {
+				t.Errorf("phase %q, answers %v, aliases %v, invites %v; want %q and all on", st.Phase, st.Answers, st.Aliases, st.Invites, c.phase)
 			}
 		})
 	}
@@ -1915,6 +1915,64 @@ func TestLogoutAliasesWipeFailureIsReturnedAndRetried(t *testing.T) {
 	}
 	if got := e.loadState(t); got.Aliases || got.Phase != store.PhaseLoggedOut {
 		t.Errorf("state after the second logout: %+v", got)
+	}
+}
+
+// The journal of invitations and its switch belong to the session too: nothing
+// recorded under this one is sent from a later login, and a logout turns the
+// switch off, with answers.
+func TestLogoutWipesInvites(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	invites := store.NewInvites(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	if err := invites.Update(t.Context(), func(l *store.InviteLog) error {
+		l.Runs = append(l.Runs, store.InviteRun{ID: "r1", Step: store.InviteStepPrepared})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := e.loadState(t)
+	st.Answers, st.Invites = true, true
+	if err := store.SaveState(e.dirs.State, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(invites.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("invites.sealed remains after logout: %v", err)
+	}
+	if got := e.loadState(t); got.Answers || got.Invites {
+		t.Errorf("a switch is still on after logout: %+v", got)
+	}
+}
+
+// A wipe of invites.sealed that fails makes the logout return the error; the
+// logout run again, the cause gone, finishes the job.
+func TestLogoutInvitesWipeFailureIsReturnedAndRetried(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	e.login(t, e.req())
+	invites := store.NewInvites(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	// A non-empty directory in place of the file cannot be removed.
+	if err := os.MkdirAll(filepath.Join(invites.Path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err == nil {
+		t.Fatal("Logout returned no error though invites.sealed could not be removed")
+	}
+	if err := os.RemoveAll(invites.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(invites.Path, []byte("left over"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Logout(t.Context(), service.LogoutRequest{}); err != nil {
+		t.Fatalf("second Logout: %v", err)
+	}
+	if _, err := os.Stat(invites.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("invites.sealed remains after the second logout: %v", err)
 	}
 }
 

@@ -264,7 +264,7 @@ func (l *Local) planStatuses(ctx context.Context, w *write, uid string, g cache.
 	}
 	own := l.ownFor(uid) // before l.plan: it takes the keys' lock itself
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
-		ops, err := aliasStatusOps(g, writes, writeDefaults(ctx, a, l.o.Now(), own, false))
+		ops, err := aliasStatusOps(g, writes, writeDefaults(ctx, a, l.o.Now(), own, false, false))
 		return WritePlan{Ops: ops}, err
 	})
 }

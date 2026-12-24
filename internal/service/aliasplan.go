@@ -906,7 +906,9 @@ func statusOf(partstat string) int {
 
 // guests is c with one ATTENDEE per address, each with its token, and their
 // statuses: the alias's is given, the others' are their PARTSTATs. stored
-// is the row's list, whose comments are kept.
+// is the row's list, whose comments are kept. The tokens are of the lowercased
+// addresses, not Proton's canonical ones: here a token only ties a line to its
+// status, since the guests answer the organizer, never this copy (E24a F1).
 func (pl *aliasPlanner) guests(c ical.Component, alias int, stored events.AttendeeList) (ical.Component, events.AttendeeList) {
 	out := ical.Component{Name: c.Name}
 	var list events.AttendeeList

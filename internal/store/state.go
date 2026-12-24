@@ -48,7 +48,9 @@ type Captcha struct {
 // the replies its calendar apps give to invitations): absent is off, so an
 // older pcb reads a state.json with it off. Aliases is the account's alias
 // invitations switch (pcb reads the invitations SimpleLogin forwards), off
-// when absent. Created is when the account was added.
+// when absent. Invites is its invites switch (pcb emails the guests of the
+// meetings it organises), off when absent; read it with InvitesOn. Created is
+// when the account was added.
 type State struct {
 	AccountID   string    `json:"account_id,omitempty"`
 	Phase       Phase     `json:"phase"`
@@ -63,10 +65,15 @@ type State struct {
 	MCPReadOnly bool      `json:"mcp_read_only,omitempty"`
 	Answers     bool      `json:"answers,omitempty"`
 	Aliases     bool      `json:"aliases,omitempty"`
+	Invites     bool      `json:"invites,omitempty"`
 	Created     time.Time `json:"created,omitzero"`
 
 	SecretsGeneration uint64 `json:"secrets_generation,omitempty"`
 }
+
+// InvitesOn is the invites switch as it counts: never without answers,
+// whatever wrote the file.
+func (s State) InvitesOn() bool { return s.Answers && s.Invites }
 
 func statePath(stateDir string) string { return filepath.Join(stateDir, "state.json") }
 

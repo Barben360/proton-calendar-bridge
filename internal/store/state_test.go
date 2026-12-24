@@ -395,3 +395,23 @@ func TestStateAnswersOmittedWhenOff(t *testing.T) {
 		t.Errorf("LoadState = %+v, %v; want Answers true", got, err)
 	}
 }
+
+// The invites switch is off by default and off is absent, as answers is. It
+// counts only with answers on, whatever wrote the file.
+func TestStateInvites(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	for _, tc := range []struct {
+		answers, invites, on bool
+	}{{false, false, false}, {true, false, false}, {false, true, false}, {true, true, true}} {
+		if err := store.SaveState(dir, store.State{Phase: store.PhaseReady, Answers: tc.answers, Invites: tc.invites}); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+		if got := strings.Contains(string(raw), `"invites": true`); got != tc.invites || strings.Contains(string(raw), `"invites": false`) {
+			t.Errorf("answers %v, invites %v: state.json is %s", tc.answers, tc.invites, raw)
+		}
+		if got, err := store.LoadState(dir); err != nil || got.Invites != tc.invites || got.InvitesOn() != tc.on {
+			t.Errorf("answers %v, invites %v: LoadState = %+v, %v, InvitesOn %v; want %v", tc.answers, tc.invites, got, err, got.InvitesOn(), tc.on)
+		}
+	}
+}

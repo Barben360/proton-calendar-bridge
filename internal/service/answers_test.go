@@ -1940,6 +1940,26 @@ func TestRespondOnTheVersionAsked(t *testing.T) {
 	}
 }
 
+// While the invites switch is on, an agent, whose calls are on no account
+// URL, answers under the ETag it read: the compatibility URLs', not the one
+// the account's own URLs serve.
+func TestRespondOnTheETagReadWithInvitesOn(t *testing.T) {
+	t.Parallel()
+	a := newAnswerRig(t, seedInvitation(nil))
+	setInvites(t, a.env, true, true)
+	d, err := a.svc.Event(t.Context(), a.ref())
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := a.svc.Event(service.WithAccountURL(t.Context()), a.ref())
+	if err != nil || own.ETag == d.ETag {
+		t.Fatalf("precondition: the account's own URLs serve ETag %s (%v), want another than %s", own.ETag, err, d.ETag)
+	}
+	if res, err := a.svc.RespondInvitation(t.Context(), a.ref(), service.AnswerAccepted, d.ETag, ""); err != nil || res.Reply != service.ReplySent {
+		t.Errorf("on the ETag read = %+v, %v; want sent", res, err)
+	}
+}
+
 // Proton's alarms rule follows the status Proton holds, read when the
 // answer runs, not the cache's: a new answer there gets the rule even when
 // the cache already showed it; one Proton already holds gets nothing.

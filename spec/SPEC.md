@@ -238,7 +238,10 @@ a second account is a second `service.Local` in the same process, held by
   `TestLogoutAnswersNoneOrUnreadable`, `TestLogoutNamesTheAnswersItDropped`,
   `TestSignOutNamesTheAnswersItDropped`]. `aliases.sealed` (what pcb keeps of the invitations sent to an alias) is wiped
   after `answers.sealed`, by the same rules, and the aliases switch is reset to off; their events stay in the calendar
-  [verified: `TestLogoutWipesAliases`, `TestLogoutAliasesWipeFailureIsReturnedAndRetried`]. `pcb account remove` signs
+  [verified: `TestLogoutWipesAliases`, `TestLogoutAliasesWipeFailureIsReturnedAndRetried`]. `invites.sealed` (the journal
+  of the invitations pcb will send, not used yet) is wiped after `aliases.sealed`, by the same rules, and the invites
+  switch is reset to off [verified: `TestLogoutWipesInvites`,
+  `TestLogoutInvitesWipeFailureIsReturnedAndRetried`]. `pcb account remove` signs
   out, then deletes the directory, confirmed as `logout --yes` is (`--non-interactive` without `--yes`:
   exit 10); a sign-out the store refuses keeps the directory, and calls in flight finish first;
   a CalDAV request does not wait for a removal: the account being removed is skipped (R39)
@@ -274,7 +277,9 @@ a second account is a second `service.Local` in the same process, held by
   on from there; a sign-out resets it to off. It plays no part in pausing the loop either, and nothing is read while the
   loop is paused. Health carries `aliases_on`, `alias_mail_failing_since` and `alias_file_fix` (§15) [verified offline:
   `TestSetAliasesNeedsMail`, `TestSetAliasesOnAndOff`, `TestSetAliasesOffStopsReading`, `TestAccountAliasesOnExit10`,
-  `TestAccountListAliasesColumn`].
+  `TestAccountListAliasesColumn`]. The invites switch (pcb emailing the guests of meetings), stored as `invites: true`
+  (absent: off, the default; counted only with answers on), is shown as `invites` by `pcb account list --json`, but no
+  command or window turns it on yet [verified offline: `TestSetInvitesNeedsAnswersAndMail`, `TestAccountInvitesNeedsAnswers`].
 - **Daemon wiring** is `internal/daemon` (one entry point, `daemon.Run`: Hub.Serve, control socket,
   CalDAV listener with TLS, the 5 s drain), used by `pcb serve` and, later, `pcb-ui`; it follows the
   `cli` import rule and owns no account (the caller opens and closes the Hub, and closes it only after

@@ -614,3 +614,24 @@ func TestGateVerdicts(t *testing.T) {
 		t.Errorf("no keys, subscribed: Gate = %v, want closed", got)
 	}
 }
+
+// Would fail if an edit share, which can be written, passed for a calendar
+// of the account's own.
+func TestOwnedNeedsTheOwnerBits(t *testing.T) {
+	t.Parallel()
+	for perms, want := range map[int]bool{0: true /* the fake serves 127 */, 112: false, 96: false, 64: false, 4 | 16: false, 1 | 16: false, 2 | 16: false} {
+		f, c, u := sessionWith(t, protontest.Options{})
+		f.AddCalendar(f.Username, protontest.Calendar{Permissions: perms})
+		a, err := calendar.Unlock(t.Context(), c, u, firstCalendar(t, c))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Owned(); got != want {
+			t.Errorf("permissions %d: Owned = %v, want %v", a.Permissions, got, want)
+		}
+		a.Close()
+	}
+	if (*calendar.Access)(nil).Owned() {
+		t.Error("a calendar whose keys did not unlock is owned")
+	}
+}
