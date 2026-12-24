@@ -91,6 +91,8 @@ type Local struct {
 	alarmsHeld    uint64                  // how many holdAlarms ran: each one's order (guarded by alarmsMu)
 	answerAsked   sync.Map                // the intents (by ID) to try now, whatever their next try (askAnswer)
 	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
+	inviteFirst   sync.Map                // the IDs of the runs a save is making now (Health lists none of them)
+	inviteWake    chan struct{}           // a save left a run, or the switch went off: inviteLoop looks again (capacity 1)
 	mgr           *gpa.Manager
 
 	clients *access.Store               // CalDAV app passwords, <state>/clients.json, sealed by o.Sealer; survives logout (ruling M3-R17)
@@ -162,6 +164,8 @@ type Local struct {
 	tellHook      func(telling)                          // sees what a save is about to tell a meeting's guests
 	budgetHook    func(stage string, spend func())       // may end the budget of a step of a meeting's save
 	answerTick    func(d time.Duration) <-chan time.Time // replaces answerLoop's timer
+	inviteTick    func(d time.Duration) <-chan time.Time // replaces inviteLoop's timer
+	inviteHeld    bool                                   // inviteLoop does nothing: the test takes up the runs itself
 	humanHook     func()                                 // runs once a needs-login mark is decided, before its write
 	keyPassHook   func([]byte)                           // sees a login's key passphrase before it is sealed
 	skipSRP       func(username string) *auth.Pending    // replaces Login's SRP step when set
@@ -240,6 +244,7 @@ func NewLocal(o Options) (*Local, error) {
 		answerSettled: make(chan struct{}),
 		answerDone:    map[string]*store.ActivityEntry{},
 		answerWake:    make(chan struct{}, 1),
+		inviteWake:    make(chan struct{}, 1),
 		alarmsWaiting: map[*waitingAlarms]bool{},
 
 		touching:     map[string]bool{},

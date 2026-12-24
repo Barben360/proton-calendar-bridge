@@ -108,6 +108,9 @@ type Health struct {
 	// Answers are the answers not finished that raise an alert, one each
 	// (PendingAnswer); read from the account's sealed log.
 	Answers []PendingAnswer `json:"answers_pending,omitempty"`
+	// Invites is what a person may have to act on about the guests of the
+	// account's meetings (PendingInvite); read from the account's sealed journal.
+	Invites []PendingInvite `json:"invites_pending,omitempty"`
 	// AliasesOn is the account's aliases switch.
 	AliasesOn bool `json:"aliases_on,omitempty"`
 	// AliasMailFailingSince is since when, in this process, pcb could not
@@ -473,7 +476,9 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 	failing, fileFix := v.aliasesFailing, v.aliasesFileFix // the time is replaced whole, never written again
 	v.mu.Unlock()
 
+	invitesOff := false
 	if st, err := store.LoadState(l.o.Dirs.State); err == nil {
+		invitesOff = !st.InvitesOn()
 		h.AnswersOn, h.AliasesOn = st.Answers, st.Aliases
 		if st.Aliases {
 			h.AliasMailFailingSince = failing
@@ -485,6 +490,13 @@ func (l *Local) Health(ctx context.Context) (Health, error) {
 	if log, err := l.answers.Load(); err == nil {
 		h.Answers = pendingAnswers(log, func(id string) bool { _, ok := l.answerFirst.Load(id); return ok })
 	} // else none: a log that cannot be read raises no alert of its own (pcb account answers fails with the cause)
+	if log, err := l.invites.Load(); err == nil {
+		if invitesOff { // it is being forgotten (dropNotTold)
+			log.NotTold = nil
+			endRuns(&log, func(r store.InviteRun) bool { return !r.GivenUp.IsZero() })
+		}
+		h.Invites = pendingInvites(log, now, func(id string) bool { _, ok := l.inviteFirst.Load(id); return ok })
+	} // else none, as above
 	h.Render = l.RenderCounts()
 	if h.Render.KeysErrors == nil {
 		h.Render.KeysErrors = []string{}

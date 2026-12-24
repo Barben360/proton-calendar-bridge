@@ -515,7 +515,8 @@ func isAttachment(req *http.Request) bool {
 }
 
 // Wherever pcb dies, what the journal says by then is enough to go on: no email
-// leaves twice, Proton is written if one left, and nothing is if none did.
+// leaves twice, Proton is written if one left, and nothing is if none did: none
+// leaves any more then, as the client was not told that its save succeeded.
 func TestInviteTakenUpFromTheJournal(t *testing.T) {
 	t.Parallel()
 	create := func(*testing.T, *inviteRig) string { return newMeeting(bob, dora) }
@@ -536,9 +537,9 @@ func TestInviteTakenUpFromTheJournal(t *testing.T) {
 	}{
 		{"before the create", create, 0, false, (*inviteRig).syncs, store.InviteStepPrepared, nil},
 		{"the create done", create, 0, true, (*inviteRig).syncs, store.InviteStepPrepared, nil},
-		{"before the draft of a new meeting", create, 0, false, drafts, store.InviteStepSending, made},
-		{"the draft made", create, 0, true, drafts, store.InviteStepSending, made},
-		{"before the ICS is attached", create, 0, false, attaches, store.InviteStepSending, made},
+		{"before the draft of a new meeting", create, 0, false, drafts, store.InviteStepSending, nil},
+		{"the draft made", create, 0, true, drafts, store.InviteStepSending, nil},
+		{"before the ICS is attached", create, 0, false, attaches, store.InviteStepSending, nil},
 		{"the first email gone", create, 0, true, sends, store.InviteStepSending, made},
 		{"before the write of the guests", create, 1, false, (*inviteRig).syncs, store.InviteStepTold, made},
 		{"the guests written", create, 1, true, (*inviteRig).syncs, store.InviteStepTold, made},

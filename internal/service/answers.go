@@ -1278,6 +1278,14 @@ func answerCause(err error) string {
 
 // inviteCause is answerCause for an email to guests.
 func inviteCause(err error) string {
+	for _, own := range []error{errInterrupted, errMeetingOver, errMeetingGone} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+	if errors.Is(err, mail.ErrUnreachable) {
+		return skippedDetail
+	}
 	text, _ := describeCause(err, "the email")
 	return text
 }

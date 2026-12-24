@@ -220,6 +220,9 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 			return PutResult{}, err
 		}
 	}
+	l.inviteFirst.Store(run.ID, true)
+	defer l.wakeInvites() // what the save leaves is inviteLoop's from its first wait on
+	defer l.inviteFirst.Delete(run.ID)
 	if err := l.runInvite(ctx, w, run, *t.plan.Invite, t.book); err != nil {
 		return PutResult{}, err
 	}
@@ -318,14 +321,15 @@ func (l *Local) invitesStillOn() error {
 // inviteUnsettled is RefuseInvitationInFlight while an earlier save of the
 // meeting uid is in the journal: an email whose outcome is not known, or a
 // write still owed, which would undo any other save, whoever makes it and
-// whatever the switches say by then. unread is why the journal cannot tell.
+// whatever the switches say by then. One given up owes nothing any more. unread
+// is why the journal cannot tell.
 func (l *Local) inviteUnsettled(calID, uid string) (unread, err error) {
 	log, err := l.invites.Load()
 	if err != nil {
 		return err, nil
 	}
 	for _, r := range log.Runs {
-		if r.CalendarID == calID && r.UID == uid {
+		if r.CalendarID == calID && r.UID == uid && r.GivenUp.IsZero() {
 			return nil, invitationInFlight(r.NextTry.Sub(l.o.Now()))
 		}
 	}

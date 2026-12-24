@@ -78,6 +78,11 @@ type InviteEmail struct {
 	DraftID       string
 	SendAt        time.Time // when the send call was made
 	Outcome       InviteOutcome
+	// Why is why it did not leave, or may not have, in the activity's words: it
+	// names nobody. Said is the last Outcome the activity tells of: one that pcb
+	// died before telling is told when the run is taken up.
+	Why  string
+	Said InviteOutcome
 	// Ends is when the one occurrence it is about is over, and it is not sent
 	// any more; zero: the run's Ends.
 	Ends time.Time
@@ -138,8 +143,18 @@ type InviteRun struct {
 	// or added one.
 	Created                []InviteRow
 	Started, NextTry, Ends time.Time // Ends zero: no end
-	// Attempts is how many tries of the step failed: the next one waits longer.
-	Attempts int
+	// Attempts is how many tries of the step failed for a reason another try may
+	// meet again, Refused those of them whose write was refused for good, and
+	// Unreached how many did not reach Proton: the next one waits longer after
+	// each, and the first two are bounded.
+	Attempts, Refused, Unreached int
+	// Unrecorded: the activity says that the guests were told of what Proton does
+	// not hold.
+	Unrecorded bool
+	// GivenUp is when pcb stopped trying: the run is kept for what it says, holds
+	// up no other save of its meeting, and ends with the next one that lands or
+	// with the meeting (Over). Zero: it is in progress.
+	GivenUp time.Time
 	// Unanswered is how many drafts the run, taken up, asked for without Proton
 	// saying whether it made them: each may be left in Proton Mail.
 	Unanswered int
@@ -155,6 +170,10 @@ type NotTold struct {
 	// again"): no SCHEDULE-STATUS, and not part of the next update.
 	Added       bool
 	Since, Ends time.Time // Ends zero: no end
+	// Seen is a digest of what the guests see of the meeting, or of the
+	// occurrence, as Proton held it once the run was over; "": not known yet.
+	// Another one was told them by whoever wrote it.
+	Seen string
 }
 
 // Cancelled is a meeting deleted with a cancellation that may have left: made
@@ -276,6 +295,16 @@ func (i *Invites) NotTold() ([]NotTold, error) {
 // over reports whether n's meeting is over at now.
 func (n NotTold) over(now time.Time) bool { return !n.Ends.IsZero() && !now.Before(n.Ends) }
 
+// Over reports whether r's meeting is over at now; one without end is a year
+// after the save.
+func (r InviteRun) Over(now time.Time) bool {
+	ends := r.Ends
+	if ends.IsZero() {
+		ends = r.Started.AddDate(1, 0, 0)
+	}
+	return !now.Before(ends)
+}
+
 // Over reports whether c's meeting is over at now.
 func (c Cancelled) Over(now time.Time) bool { return !now.Before(c.Until) }
 
@@ -284,7 +313,7 @@ func (d LastTold) Over(now time.Time) bool { return !now.Before(d.Until) }
 
 // Update runs fn on the log under invites.lock and saves the result, without
 // the counts older than sentCountAge nor what is kept of a meeting that is over
-// (NotTold, Cancelled, LastTold); an empty log removes the file. If the file cannot
+// (NotTold, Cancelled, LastTold, a run given up); an empty log removes the file. If the file cannot
 // be opened, or fn fails, nothing is written.
 func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 	return i.file().update(ctx, func(l *InviteLog) error {
@@ -292,6 +321,7 @@ func (i *Invites) Update(ctx context.Context, fn func(*InviteLog) error) error {
 			return err
 		}
 		now := i.Now()
+		l.Runs = slices.DeleteFunc(l.Runs, func(r InviteRun) bool { return !r.GivenUp.IsZero() && r.Over(now) })
 		l.Sent = slices.DeleteFunc(l.Sent, func(c SentCount) bool { return now.Sub(c.At) > sentCountAge })
 		l.NotTold = slices.DeleteFunc(l.NotTold, func(n NotTold) bool { return n.over(now) })
 		l.Cancelled = slices.DeleteFunc(l.Cancelled, func(c Cancelled) bool { return c.Over(now) })

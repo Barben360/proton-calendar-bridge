@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -557,6 +558,24 @@ func VisibleChanges(stored, incoming Component) (fields []string, reschedules bo
 		}
 	}
 	return fields, reschedules
+}
+
+// VisibleDigest is a digest of what VisibleChanges compares: two events have the
+// same one when it reports no change between them.
+func VisibleDigest(c Component) string {
+	var seen []string
+	for _, name := range visibleText {
+		p, _ := c.Get(name)
+		seen = append(seen, UnescapeText(p.Value))
+	}
+	for _, key := range signedKeys(withEnd(c)) {
+		if name, _, _ := strings.Cut(key, ":"); name == "DTSTART" || name == "DTEND" || name == "RRULE" {
+			seen = append(seen, key)
+		}
+	}
+	raw, _ := json.Marshal(seen) // strings alone: it cannot fail, and no two lists look the same
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // withEnd is c with the DURATION an event without DTEND or DURATION means:

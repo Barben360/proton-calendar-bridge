@@ -70,6 +70,12 @@ type answerRig struct {
 	// after an answer.
 	waits chan time.Duration
 	tick  chan time.Time
+	// inviteWaits and inviteTick are the same of the worker of the unfinished
+	// saves of meetings, which runs only once inviteLoop is set, from the next
+	// Serve on: a test that does not takes up the runs itself (ResumeInvite).
+	inviteLoop  bool
+	inviteWaits chan time.Duration
+	inviteTick  chan time.Time
 }
 
 // guest is the account on the rig's invitation, the event uid: its attendee's
@@ -102,6 +108,13 @@ func (a *answerRig) wire() {
 	a.svc.SetAnswerTimer(func(d time.Duration) <-chan time.Time {
 		waits <- d
 		return tick
+	})
+	inviteWaits, inviteTick := make(chan time.Duration, 256), make(chan time.Time)
+	a.inviteWaits, a.inviteTick = inviteWaits, inviteTick
+	a.svc.HoldInviteLoop(!a.inviteLoop)
+	a.svc.SetInviteTimer(func(d time.Duration) <-chan time.Time {
+		inviteWaits <- d
+		return inviteTick
 	})
 	a.h = caldav.Handler(oneLocal{a.svc}, caldav.Options{})
 	a.tr.set(a.roundTrip)

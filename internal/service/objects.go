@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/keys"
@@ -162,7 +163,12 @@ func (l *Local) cacheFail(err error) error {
 }
 
 // errKeysDropped: a login, logout or Close dropped (or a logout is under way and drops) the keys during a read.
-func errKeysDropped() error { return blocked("the login changed or ended during the read", "retry") }
+func errKeysDropped() error {
+	return &exitcode.Error{Code: exitcode.Blocked, Err: errKeysGone, Hint: "retry"}
+}
+
+// errKeysGone is errKeysDropped's cause: the keys go with the session.
+var errKeysGone = errors.New("the login changed or ended during the read")
 
 // ensureKeys unlocks what the calendars ids need and is not unlocked yet:
 // the address keys, then each calendar's keys from its bootstrap (one Proton

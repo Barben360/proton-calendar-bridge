@@ -462,7 +462,7 @@ func TestInviteOccurrenceRunStops(t *testing.T) {
 		}, false, false},
 		{"dead before its create", dies(0, false, syncs), true, false},
 		{"dead after its create", dies(0, true, syncs), true, false},
-		{"dead before the draft", dies(0, false, drafts), true, true},
+		{"dead before the draft", dies(0, false, drafts), true, false},
 		{"the email refused", answered(refused, nil, http.StatusBadGateway, "invitation-not-sent"), false, false},
 		{"the email unknown, not sent", answered(unsent, nil, http.StatusGatewayTimeout, "invitation-outcome-unknown"), true, false},
 		{"the email sent, the write failing", answered(nil, func(a *inviteRig) func(*http.Request) (*http.Response, error) { return a.failingSync(1, false) },

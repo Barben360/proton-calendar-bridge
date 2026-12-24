@@ -71,17 +71,17 @@ func TestInvitesRoundTrip(t *testing.T) {
 			Emails: []store.InviteEmail{{
 				Kind: store.InviteEmailUpdate, To: []string{"guest@example.test"}, RecurrenceID: &rid,
 				Subject: "Updated invitation", Body: "it moved", ICS: []byte("BEGIN:VCALENDAR"), DraftID: "d1",
-				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true, Ends: at(9), NoRow: true,
+				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true, Ends: at(9), NoRow: true, Why: "the network", Said: store.InviteOutcomeUnknown,
 			}},
 			Body: []byte("the object"), New: true, Sequence: 4, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
 			Known: []string{"row-0"}, Stubs: [][]byte{[]byte(`{"SharedKeyPacket":"cGFja2V0"}`)}, Deleted: []string{"row-2"}, Cancelled: []byte("BEGIN:VCALENDAR"), Filled: true,
 			LastTold: []store.LastTold{{Run: "r1", UID: "uid-1", RecurrenceID: &rid, Sequence: 3, Until: at(10)}},
 			Created:  []store.InviteRow{{ID: "row-1", ETag: "v1"}},
-			Started:  at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Unanswered: 1,
+			Started:  at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Refused: 1, Unreached: 3, Unanswered: 1, Unrecorded: true, GivenUp: at(3),
 		}},
 		NotTold: []store.NotTold{{
 			CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test",
-			RecurrenceID: &rid, Added: true, Since: at(5), Ends: at(6),
+			RecurrenceID: &rid, Added: true, Since: at(5), Ends: at(6), Seen: "a digest",
 		}},
 		Cancelled: []store.Cancelled{{Run: "r0", UID: "uid-3", Sequence: 5, Until: at(8)}},
 		LastTold:  []store.LastTold{{Run: "r0", UID: "uid-3", RecurrenceID: &rid, Sequence: 6, Until: at(11)}},
@@ -230,6 +230,43 @@ func TestInvitesUpdateDropsEndedNotTold(t *testing.T) {
 		}
 		if l, err := s.Load(); err != nil || !reflect.DeepEqual(l.NotTold, c.want) {
 			t.Errorf("after %s: the file holds %+v, %v; want %+v", c.after, l.NotTold, err, c.want)
+		}
+	}
+}
+
+// A run given up is forgotten once its meeting is over, a year after its save for
+// one without end; one in progress never is.
+func TestInvitesUpdateDropsEndedGivenUp(t *testing.T) {
+	s, now := invitesFixture(t)
+	ends := invitesNow.Add(time.Hour)
+	setInvites(t, s, store.InviteLog{Runs: []store.InviteRun{
+		{ID: "running", Started: invitesNow, Ends: ends},
+		{ID: "ends", Started: invitesNow, Ends: ends, GivenUp: invitesNow},
+		{ID: "endless", Started: invitesNow, GivenUp: invitesNow},
+	}})
+	for _, c := range []struct {
+		at   time.Time
+		want []string
+	}{
+		{ends.Add(-time.Second), []string{"running", "ends", "endless"}},
+		{ends, []string{"running", "endless"}},
+		{invitesNow.AddDate(1, 0, 0).Add(-time.Second), []string{"running", "endless"}},
+		{invitesNow.AddDate(1, 0, 0), []string{"running"}},
+	} {
+		*now = c.at
+		if err := s.Update(ctx(t), func(*store.InviteLog) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range l.Runs {
+			got = append(got, r.ID)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("at %s: the runs %v, want %v", c.at, got, c.want)
 		}
 	}
 }

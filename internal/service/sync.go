@@ -213,6 +213,9 @@ func (l *Local) syncPassOn(ctx context.Context, req SyncRequest, db *cache.Cache
 	if err != nil {
 		return SyncResult{}, err
 	}
+	if account != "" { // Serve's: another process never writes the journal
+		l.reviewInvites(ctx, account, res)
+	}
 	failed := 0
 	for _, c := range res.Calendars {
 		if c.Error != "" {

@@ -100,8 +100,8 @@ func TestInviteJournalFails(t *testing.T) {
 			}{
 				{"prepared", want{500, true, nil, nil}, want{500, true, nil, nil}},
 				{"created", want{bad, true, nil, nil}, want{left, true, nil, nil}},
-				{"composed", want{bad, true, nil, nil}, want{left, false, nil, nil}},
-				{"0 drafted", want{bad, true, nil, nil}, want{left, false, nil, nil}},
+				{"composed", want{bad, true, nil, nil}, want{left, true, nil, nil}},
+				{"0 drafted", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 				{"0 sending", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 				{"0 sent", want{201, false, nil, nil}, want{201, false, nil, nil}},
 				{"told", want{201, false, nil, nil}, want{201, false, nil, nil}},
@@ -114,8 +114,8 @@ func TestInviteJournalFails(t *testing.T) {
 			once, on want
 		}{
 			{"prepared", want{500, true, nil, nil}, want{500, true, nil, nil}},
-			{"composed", want{bad, true, nil, nil}, want{left, false, nil, nil}},
-			{"0 drafted", want{bad, true, nil, nil}, want{left, false, nil, nil}},
+			{"composed", want{bad, true, nil, nil}, want{left, true, nil, nil}},
+			{"0 drafted", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sending", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sent", want{good, false, nil, nil}, want{good, false, nil, []string{bob, dora}}},
 			{"1 drafted", want{good, false, []string{bob}, nil}, want{good, false, nil, []string{bob, dora}}},
@@ -132,8 +132,8 @@ func TestInviteJournalFails(t *testing.T) {
 			once, on want
 		}{
 			{"prepared", want{500, true, nil, nil}, want{500, true, nil, nil}},
-			{"composed", want{bad, true, nil, nil}, want{left, false, nil, nil}},
-			{"0 drafted", want{bad, true, nil, nil}, want{left, false, nil, nil}},
+			{"composed", want{bad, true, nil, nil}, want{left, true, nil, nil}},
+			{"0 drafted", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sending", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sent", want{good, false, nil, nil}, want{good, false, nil, nil}},
 			{"told", want{good, false, nil, nil}, want{good, false, nil, nil}},
@@ -529,41 +529,31 @@ func (a *inviteRig) webTitle(t *testing.T) {
 // meeting makes it give up.
 func TestInviteTakenUpWithoutProton(t *testing.T) {
 	t.Parallel()
-	create := func(*testing.T, *inviteRig) string { return newMeeting(bob, dora) }
 	change := func(t *testing.T, a *inviteRig) string {
 		return adding(titled(dropping(t, a.body(t), bob)), sent(dora))
 	}
 	isDraftRead := func(req *http.Request) bool {
 		return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/mail/v4/messages/")
 	}
-	all, made := []string{"cancel:" + bob, "update:" + cat, "request:" + dora}, []string{"request:" + bob + "," + dora}
+	all := []string{"cancel:" + bob, "update:" + cat, "request:" + dora}
 	for _, tc := range []struct {
 		name   string
-		body   func(*testing.T, *inviteRig) string
 		nth    int
 		at     func(*http.Request) bool // where pcb dies
 		down   func(*inviteRig, *http.Request) bool
 		status int
-		before []string // sent when pcb dies
-		emails []string // in the end
 	}{
-		{"before the first draft, no lookups", change, 0, isDraft, onlyReq(isLookup), 500, nil, all},
-		{"before the second draft, no lookups", change, 1, isDraft, onlyReq(isLookup), 500, all[:1], all},
-		{"before the second draft, no drafts", change, 1, isDraft, onlyReq(isDraft), 429, all[:1], all},
-		{"before the second draft, no calendar", change, 1, isDraft, func(a *inviteRig, req *http.Request) bool { return a.isReadBack(req) }, 500, all[:1], all},
-		{"before the second draft, a human verification", change, 1, isDraft, onlyReq(isDraft), http.StatusUnprocessableEntity, all[:1], all},
-		{"before the second attachment, its draft unread", change, 1, isAttachment, onlyReq(isDraftRead), 500, all[:1], all},
-		{"before the second draft, no attachments", change, 1, isDraft, onlyReq(isAttachment), 500, all[:1], all},
-		{"a new meeting, before the draft, no lookups", create, 0, isDraft, onlyReq(isLookup), 429, nil, made},
+		{"before the second draft, no lookups", 1, isDraft, onlyReq(isLookup), 500},
+		{"before the second draft, no drafts", 1, isDraft, onlyReq(isDraft), 429},
+		{"before the second draft, no calendar", 1, isDraft, func(a *inviteRig, req *http.Request) bool { return a.isReadBack(req) }, 500},
+		{"before the second draft, a human verification", 1, isDraft, onlyReq(isDraft), http.StatusUnprocessableEntity},
+		{"before the second attachment, its draft unread", 1, isAttachment, onlyReq(isDraftRead), 500},
+		{"before the second draft, no attachments", 1, isDraft, onlyReq(isAttachment), 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			o := inviteOptions{seed: withDora, guests: []string{bob, cat}}
-			if len(tc.emails) == 1 {
-				o.guests = nil
-			}
-			a := newInviteRig(t, o)
-			a.dies(t, tc.body(t, a), tc.nth, tc.at)
+			a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}})
+			a.dies(t, change(t, a), tc.nth, tc.at)
 			a.hook(nil, func(req *http.Request) (*http.Response, error) {
 				switch {
 				case !tc.down(a, req):
@@ -586,22 +576,18 @@ func TestInviteTakenUpWithoutProton(t *testing.T) {
 				}
 				a.clk.advance(wait)
 			}
-			if got := a.emails(); !slices.Equal(got, tc.before) {
-				t.Errorf("sent %v without Proton, want %v", got, tc.before)
+			if got := a.emails(); !slices.Equal(got, all[:1]) {
+				t.Errorf("sent %v without Proton, want %v", got, all[:1])
 			}
 			a.hook(nil, nil)
 			if err := a.takeUp(t); err != nil {
 				t.Errorf("taken up: %v", err)
 			}
 			a.wantSettled(t)
-			if got := a.emails(); !slices.Equal(got, tc.emails) {
-				t.Errorf("sent %v, want %v", got, tc.emails)
+			if got := a.emails(); !slices.Equal(got, all) {
+				t.Errorf("sent %v, want %v", got, all)
 			}
-			if len(tc.emails) == 1 {
-				a.wantGuests(t, bob, dora)
-			} else {
-				a.wantGuests(t, cat, dora)
-			}
+			a.wantGuests(t, cat, dora)
 			if got := a.untold(t); len(got) != 0 {
 				t.Errorf("not told %v, want nobody", got)
 			}

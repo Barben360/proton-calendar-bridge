@@ -599,6 +599,9 @@ func TestVisibleChanges(t *testing.T) {
 		if !slices.Equal(fields, c.fields) || reschedules != c.reschedules {
 			t.Errorf("%s: %q, %v; want %q, %v", name, fields, reschedules, c.fields, c.reschedules)
 		}
+		if same := VisibleDigest(old) == VisibleDigest(c.edit(old)); same != (len(c.fields) == 0) {
+			t.Errorf("%s: the same digest: %v, though %q changed", name, same, c.fields)
+		}
 	}
 	// An event stored without its end, and an app that writes it.
 	for _, c := range [][3]string{
@@ -608,6 +611,9 @@ func TestVisibleChanges(t *testing.T) {
 		bare := comp(t, uidLine, stampLine, c[0])
 		if fields, _ := VisibleChanges(bare, comp(t, uidLine, stampLine, c[0], c[1])); len(fields) != 0 {
 			t.Errorf("%s with the end it means: %q changed", c[0], fields)
+		}
+		if VisibleDigest(bare) != VisibleDigest(comp(t, uidLine, stampLine, c[0], c[1])) {
+			t.Errorf("%s with the end it means has another digest", c[0])
 		}
 		if fields, _ := VisibleChanges(bare, comp(t, uidLine, stampLine, c[0], c[2])); !slices.Equal(fields, []string{"DTEND"}) {
 			t.Errorf("%s made longer: %q changed, want DTEND", c[0], fields)

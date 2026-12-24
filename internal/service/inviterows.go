@@ -21,14 +21,10 @@ import (
 )
 
 // createRows writes the rows of run its emails name, without their guests
-// (before, InviteWrite.Before), and moves run to InviteStepCreated. Without
-// before the run was interrupted here: its rows, if there are any, go, as the
-// client was never answered and saves again. The error is the client's answer,
-// the run ended or, when pcb cannot tell whether the rows exist, kept.
+// (before, InviteWrite.Before), and moves run to InviteStepCreated. The error is
+// the client's answer, the run ended or, when pcb cannot tell whether the rows
+// exist, kept: they are deleted when it is taken up.
 func (l *Local) createRows(ctx context.Context, w *write, run *store.InviteRun, before []events.Op) error {
-	if len(before) == 0 {
-		return l.nothingSent(ctx, w, run, mail.Result{Cause: errInterrupted})
-	}
 	stored := cache.Group{UID: run.UID}
 	if !run.New {
 		st, err := l.read(ctx, w, run.UID, "")
@@ -44,7 +40,7 @@ func (l *Local) createRows(ctx context.Context, w *write, run *store.InviteRun, 
 			kept, undo := l.undoCreate(ctx, w, run)
 			if undo != nil {
 				w.log.Warn("whether a row made to email its guests exists cannot be told yet: it is deleted later", "calendar", w.calID, "cause", inviteCause(undo))
-				l.postponeRun(ctx, run, store.InviteStepPrepared)
+				l.postponeRun(ctx, run, store.InviteStepPrepared, undo)
 				return err
 			}
 			if kept {
