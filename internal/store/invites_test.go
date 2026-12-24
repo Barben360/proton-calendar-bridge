@@ -75,7 +75,7 @@ func TestInvitesRoundTrip(t *testing.T) {
 			}},
 			Body: []byte("the object"), New: true, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
 			Known: []string{"row-0"}, Stub: []byte(`{"SharedKeyPacket":"cGFja2V0"}`), Created: []store.InviteRow{{ID: "row-1", ETag: "v1"}},
-			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2,
+			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Unanswered: 1,
 		}},
 		NotTold: []store.NotTold{{
 			CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test",

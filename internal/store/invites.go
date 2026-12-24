@@ -118,6 +118,9 @@ type InviteRun struct {
 	Started, NextTry, Ends time.Time // Ends zero: no end
 	// Attempts is how many tries of the step failed: the next one waits longer.
 	Attempts int
+	// Unanswered is how many drafts the run, taken up, asked for without Proton
+	// saying whether it made them: each may be left in Proton Mail.
+	Unanswered int
 }
 
 // NotTold is a guest an email did not reach: one who stays on a meeting and

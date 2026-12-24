@@ -541,8 +541,9 @@ func TestInviteTakenUpWithoutProton(t *testing.T) {
 }
 
 // Proton may have made a draft without saying so. A run taken up tries again all
-// the same, so that a short outage drops nobody, and gives up at its fourth try:
-// no more drafts than that are left in Proton Mail, whatever the emails left.
+// the same, so that a short outage drops nobody, and gives up at the fourth such
+// answer: no more drafts than that are left in Proton Mail, whatever the emails
+// left. The tries that asked for no draft do not count.
 func TestInviteTakenUpWithDraftsUnanswered(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]func(*http.Request) (*http.Response, error){
@@ -551,7 +552,9 @@ func TestInviteTakenUpWithDraftsUnanswered(t *testing.T) {
 		},
 		"a timeout": func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded },
 	} {
-		for how, tries := range map[string]int{"once": 1, "for good": 4} {
+		for how, tc := range map[string]struct{ offline, tries int }{
+			"once": {0, 1}, "for good": {0, 4}, "once, after three tries without a session": {3, 1}, "for good, after three tries without a session": {3, 4},
+		} {
 			t.Run(name+"/"+how, func(t *testing.T) {
 				t.Parallel()
 				a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}})
@@ -564,18 +567,34 @@ func TestInviteTakenUpWithDraftsUnanswered(t *testing.T) {
 					drafts++
 					return answer(req)
 				})
-				for i := 1; i <= min(tries, 3); i++ {
+				fails := func(want int) {
+					t.Helper()
 					if err := a.takeUp(t); err == nil {
-						t.Fatalf("try %d: no error, want the outage", i)
+						t.Fatal("no error, want the outage")
 					}
 					log := a.runs(t)
-					if len(log.Runs) != 1 || len(log.NotTold) != 0 || drafts != i {
-						t.Fatalf("try %d: %d runs, not told %v, %d drafts asked for; want the run kept, nothing decided", i, len(log.Runs), log.NotTold, drafts)
+					if len(log.Runs) != 1 || len(log.NotTold) != 0 || drafts != want {
+						t.Fatalf("%d runs, not told %v, %d drafts asked for; want the run kept, nothing decided and %d drafts", len(log.Runs), log.NotTold, drafts, want)
 					}
 					a.clk.advance(log.Runs[0].NextTry.Sub(a.clk.Now()))
 				}
+				ready := a.loadState(t)
+				ended := ready
+				ended.Phase = store.PhaseNeedsLogin
+				if err := store.SaveState(a.dirs.State, ended); err != nil {
+					t.Fatal(err)
+				}
+				for range tc.offline {
+					fails(0)
+				}
+				if err := store.SaveState(a.dirs.State, ready); err != nil {
+					t.Fatal(err)
+				}
+				for i := range min(tc.tries, 3) {
+					fails(i + 1)
+				}
 				untold, emails, guests := []string(nil), []string{"cancel:" + bob, "update:" + cat, "request:" + dora}, []string{cat, dora}
-				if tries == 4 {
+				if tc.tries == 4 {
 					untold, emails, guests = []string{cat, "+" + dora}, emails[:1], guests[:1]
 				} else {
 					a.hook(nil, nil)
@@ -584,8 +603,8 @@ func TestInviteTakenUpWithDraftsUnanswered(t *testing.T) {
 					t.Errorf("the last try: %v", err)
 				}
 				a.wantSettled(t)
-				if drafts != tries {
-					t.Errorf("%d drafts asked for during the outage, want %d", drafts, tries)
+				if drafts != tc.tries {
+					t.Errorf("%d drafts asked for during the outage, want %d", drafts, tc.tries)
 				}
 				if got := a.emails(); !slices.Equal(got, emails) {
 					t.Errorf("sent %v, want %v", got, emails)

@@ -38,8 +38,8 @@ import (
 // within readBackTimeout.
 const inviteSend = 90 * time.Second
 
-// draftTries is how many tries a run taken up makes while Proton does not say
-// whether it made an email's draft: each may leave one in Proton Mail.
+// draftTries is how many drafts a run taken up asks for without Proton saying
+// whether it made them (InviteRun.Unanswered).
 const draftTries = 4
 
 // The causes a run ends for, beside those of its calls.
@@ -650,7 +650,7 @@ func (l *Local) sendEmails(ctx context.Context, w *write, run *store.InviteRun, 
 				l.noteInvites(ctx, w.calID, entries...)
 				return later
 			}
-			if t.on && draftUnanswered(res) && run.Attempts >= draftTries-1 {
+			if t.on && lastDraft(run, res) {
 				t.drafts = res.Cause // nor for the emails left
 			}
 			if res.Outcome == mail.OutcomeUnknown {
@@ -803,6 +803,9 @@ func (l *Local) settleEmail(ctx context.Context, account string, run *store.Invi
 			if res.DraftID != "" && !res.DraftLeft { // deleted: the next try makes another
 				run.Emails[i].DraftID, run.Emails[i].Outcome = "", ""
 			}
+			if draftUnanswered(res) {
+				run.Unanswered++ // recorded with the next try (postponeRun)
+			}
 			return res, res.Cause
 		}
 	}
@@ -829,10 +832,10 @@ func (l *Local) settleEmail(ctx context.Context, account string, run *store.Invi
 
 // passes reports whether res, of run's email i, says only that it could not be
 // sent now: its send was not called, for want of a session, of keys, of a human
-// verification or of an answer of Proton's. Not so, at the run's last try
-// (draftTries), a draft that may have been made without pcb knowing its ID.
+// verification or of an answer of Proton's. Not so the last draft it may ask
+// for (lastDraft).
 func (l *Local) passes(ctx context.Context, run *store.InviteRun, i int, res mail.Result) bool {
-	if res.Outcome != mail.OutcomeNotSent || !notCalled(run.Emails[i]) || draftUnanswered(res) && run.Attempts >= draftTries-1 {
+	if res.Outcome != mail.OutcomeNotSent || !notCalled(run.Emails[i]) || lastDraft(run, res) {
 		return false
 	}
 	return errors.Is(res.Cause, errNotTried) || errors.Is(res.Cause, mail.ErrDraftUnread) || humanVerificationAsked(res.Cause) || api.SessionWide(ctx, res.Cause)
@@ -842,6 +845,12 @@ func (l *Local) passes(ctx context.Context, run *store.InviteRun, i int, res mai
 // without saying so.
 func draftUnanswered(res mail.Result) bool {
 	return res.Outcome == mail.OutcomeNotSent && res.DraftID == "" && errors.Is(res.Cause, mail.ErrAmbiguous)
+}
+
+// lastDraft reports whether res is of an unanswered draft, and the last one run
+// may ask for (draftTries).
+func lastDraft(run *store.InviteRun, res mail.Result) bool {
+	return draftUnanswered(res) && run.Unanswered >= draftTries-1
 }
 
 // sendInvitation sends run's email i, whose send was never called, to its

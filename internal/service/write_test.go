@@ -147,10 +147,13 @@ func (r *rig) start(t *testing.T) *rig {
 	return r.run(t)
 }
 
-// run runs Serve on the stored login until its first pass.
+// run runs Serve on the stored login until its first pass, which it holds until
+// the test asks for the next (serving.next) or the rig's cleanup stops Serve.
+// That is not when t.Context() ends, before any cleanup: Serve could then begin
+// one more pass on what the test has not put back yet (switchAccount).
 func (r *rig) run(t *testing.T) *rig {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	s := &serving{passes: make(chan service.WatchPass), resume: make(chan struct{}), done: make(chan error, 1), cancel: cancel}
 	log := slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	go func() {
