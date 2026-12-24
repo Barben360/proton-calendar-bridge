@@ -85,6 +85,11 @@ State at v0.3.0 and the review-fix series that followed it (2026-11-22). M1 to M
     - While a save is unfinished, its meeting takes no other (503): up to about a day when Proton answers but keeps failing, longer when it cannot be reached.
     - While a save sends its emails, the calendar's other saves wait, and are a 503 after 20 s.
     - A change made in the web app while a save is unfinished wins when it is as new for the guests as what the save told them (by SEQUENCE), and the save is then lost, also for what the web app did not change; an older one is replaced, and so is any change of a row that has no guests there yet, as it told nobody. The activity says which, but is not shown yet (https://github.com/Barben360/proton-calendar-bridge/issues/171).
+    - In rare cases a change made in the web app while a save is unfinished leaves something behind, and the activity says nothing of it:
+      - a date the save deletes, given a row of its own there (a new title, say): the series excludes the date, but that row stays, with its guests;
+      - a date of a series the save is just making: it stays as edited there, without guests;
+      - all the guests the save added, taken off there after its write landed and its answer was lost: the retry puts them back.
+    - A new meeting moved in the web app before pcb has written its guests ends at a SEQUENCE above the one they were told: Proton may drop their answers until the next change they are emailed.
     - Emails that such a save still has to send leave all the same. Their DTSTAMP is the time of the save, so a guest's calendar that compares it keeps a newer email from Proton of the same SEQUENCE.
     - A guest who accepts the new time while the save is unfinished, with the answer they already had, has it put back to "not answered".
     - A stop of pcb right between recording a send and making it leaves that guest not told. One between two records can repeat a line of the activity.
@@ -99,6 +104,8 @@ State at v0.3.0 and the review-fix series that followed it (2026-11-22). M1 to M
     - An agent's change to a meeting with guests still tells them nothing.
     - A save through an agent or a compatibility URL keeps no number of a date it drops, so a guest's calendar may ignore a later email about it: to settle with the agents' part (https://github.com/Barben360/proton-calendar-bridge/issues/172).
   - To choose with the alerts, before anything turns invites on (https://github.com/Barben360/proton-calendar-bridge/issues/171):
+    - The digests an unfinished save keeps of Proton's rows (`InviteRun.Planned`) carry no version: a release that computes them differently would take such a save for one changed in Proton.
+    - Four branches of `invitechanged.go` and `inviterun.go` no test guards: a date made in Proton that the save spoke of, a date's row deleted there, a CANCEL to a guest taken off, and "replaced" recorded before the write.
     - The activity does not name the guests yet, though its entries hold their addresses.
     - A guest who stays and whom Proton cannot send to counts as not told when a save taken up later finds it, and is only in the activity when the save itself does: one rule is needed.
 - Several accounts are fake-only by the author's choice (2026-11-12: no second Proton test account): two users on `protontest` prove the routing, isolation, side-by-side serving and one account's CAPTCHA not stalling another; nothing live exercises two real sessions (Proton's per-session rate limits and the shared login guard under real latency are assumed).

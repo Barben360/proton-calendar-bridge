@@ -17,7 +17,7 @@
 - **Off means unchanged.** With the switch off, or on a request that is not on the account's own URLs (`viaAccountURL`), every body, refusal, ETag and Proton call is today's.
 - The switch needs answers on; turning answers off turns invites off (§5).
 - **Exactly once**: an email is journalled before its send, `mail.Send` is called at most once per email from `Sending` on, and a lost outcome is read back (`mail.Resolve`), never sent again (decision 0025).
-- **Once any email has surely left, Proton is written** (§8). Before that, nothing is.
+- **Once any email has surely left, Proton is written** (§8), unless a newer change was made in Proton meanwhile (P2). Before that, nothing is.
 - Order (§7.1): a new meeting or exception is created without `ATTENDEE`, then the emails, then the guests; a change sends, then writes; a delete sends, then deletes.
 - Emails of a save, in this order: CANCEL to the removed, REQUEST to those who stay, REQUEST to the added (§7.2). At most three, but for the case ruled in P6.
 - `X-PM-SESSION-KEY` is never sent (`InviteEvent.SessionKey` nil) [live, E24a].
