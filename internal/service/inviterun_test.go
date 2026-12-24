@@ -945,7 +945,8 @@ func TestInviteOutcomeKnownLater(t *testing.T) {
 // The create of a new meeting is made at Proton, and neither its answer nor its
 // read back arrives: nobody is emailed, the client saves again, and the row is
 // deleted, at once or, when Proton still does not answer, when the run is taken
-// up. A row the web app made meanwhile, with guests, is not the run's.
+// up. With a row the web app made meanwhile, the meeting is no longer the run's:
+// all of it stays.
 func TestInviteLostCreateIsUndone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -986,8 +987,11 @@ func TestInviteLostCreateIsUndone(t *testing.T) {
 				if err := a.svc.ResumeInvite(t.Context(), a.cal, meetUID); err == nil {
 					t.Error("taken up: no error, want the save not sent")
 				}
-				if rows := a.proton(t, meetUID); len(rows) != 1 || rows[0].ID != theirs {
-					t.Errorf("Proton holds %d rows, want the web app's alone", len(rows))
+				if rows := a.proton(t, meetUID); len(rows) != 2 || !slices.ContainsFunc(rows, func(r events.Row) bool { return r.ID == theirs }) {
+					t.Errorf("Proton holds %d rows, want the web app's and the run's", len(rows))
+				}
+				if got := a.lastDetail(t); !strings.Contains(got, "kept without its guests") {
+					t.Errorf("the activity says %q, want that the meeting was kept", got)
 				}
 			} else if rows := a.proton(t, meetUID); len(rows) != 0 {
 				t.Errorf("Proton holds %d rows, want none", len(rows))

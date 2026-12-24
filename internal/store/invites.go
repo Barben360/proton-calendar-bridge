@@ -108,11 +108,12 @@ type InviteRun struct {
 	Skipped []string
 	// Known is the IDs of the UID's rows before the run, recorded at prepared
 	// with Stub, what a new meeting is made of (an events.Body): after a create
-	// whose answer was lost, another row that holds just that is the run's own.
+	// whose answer was lost, another row that holds its signed parts is the
+	// run's own.
 	Known []string
 	Stub  []byte
 	// Created is the rows made for the occasion, deleted if nothing leaves and
-	// nobody changed them.
+	// nobody changed them nor added another.
 	Created                []InviteRow
 	Started, NextTry, Ends time.Time // Ends zero: no end
 	// Attempts is how many tries of the step failed: the next one waits longer.
