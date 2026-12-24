@@ -293,14 +293,19 @@ type Defaults struct {
 	// missed its last email: any save that sends one tells them too. Read with
 	// Invites only.
 	NotTold []string
-	// LeastSequence is the lowest SEQUENCE of a new meeting: its guests may
-	// know a cancellation of the same UID, which it must be newer than. Read
-	// with Invites only.
+	// LeastSequence is the lowest SEQUENCE of a new meeting, and of a stored
+	// one that gains guests or is emailed: its guests may know a cancellation
+	// of the same UID, which it must be newer than. Read with Invites only.
 	LeastSequence int
-	// Statuses are the guests' answers when they were told, by X-PM-TOKEN
+	// Statuses are the guests' answers when they were told, by answerKey
 	// (InviteWrite.Statuses): one that changed since is to the new time, and
 	// PlanTold keeps it. nil: none was given since.
 	Statuses map[string]int
+	// Deleted are the IDs of the exception rows a told save deletes
+	// (InviteWrite.Deleted), and Cancelled the occurrence it cancels
+	// (InviteWrite.Cancelled). Read by PlanTold only.
+	Deleted   []string
+	Cancelled *ical.Component
 	// GuestKey is the key of a guest who has a Proton address, nil for any
 	// other guest: the write that adds them gives them the event's key
 	// (Body.AddedProtonAttendees). nil: none has.
@@ -347,6 +352,9 @@ func (d Defaults) notifications(allDay bool) []ical.Notification {
 // and the plan made again with them before anything is sent: the tokens it
 // holds may be wrong.
 //
+// Undecided is set, with Unresolved alone, when even whom the write tells
+// depends on those forms.
+//
 // Untold is set when a delete tells nobody of a meeting that seems to have
 // guests: pcb cannot prove who they are.
 //
@@ -364,6 +372,7 @@ type WritePlan struct {
 	Invite     *InviteWrite
 	Untold     *UntoldMeeting
 	Unresolved []string
+	Undecided  bool
 	Guests     int
 	Added      []string
 	Removed    int
@@ -753,7 +762,7 @@ func (pl *planner) mirror(rows []*row, in ical.Incoming) (WritePlan, error) {
 		out.Ops = appendOp(out.Ops, op)
 	}
 	for _, rid := range sortedKeys(exceptions) {
-		if _, kept := in.Exceptions[rid]; !kept && !pl.keep {
+		if _, kept := in.Exceptions[rid]; !kept && (!pl.keep || slices.Contains(pl.d.Deleted, exceptions[rid].ID)) {
 			out.Ops = append(out.Ops, events.Op{Delete: &events.Delete{ID: exceptions[rid].ID}})
 		}
 	}
@@ -974,7 +983,8 @@ type planner struct {
 	meeting bool
 	// asked: its guests are asked again when it moves, so their answers go.
 	asked bool
-	// keep: an exception row the body leaves out stays (PlanTold).
+	// keep: an exception row the body leaves out stays, but for those of
+	// Defaults.Deleted (PlanTold).
 	keep bool
 }
 
@@ -1066,11 +1076,11 @@ func setProperty(c *ical.Component, p ical.Property) {
 // exception of master. SEQUENCE is at least minSeq; Notifications are null
 // when they equal the defaults, else the alarms ([] for none); Color is null
 // for a new event, the master's for an exception. A new event with attendees
-// is refused, but for a meeting's (planner.meeting); a new exception must
-// carry its master's attendee set, by address as AttendeeChanges compares
-// them (ruling M4-R28), and then takes the master's attendee lines (their
-// X-PM-TOKEN included) and statuses, so the RSVPs stay as stored. It returns
-// the row's SEQUENCE.
+// is refused, but for a meeting's (planner.meeting), whose exceptions hold their
+// guests too (dateStatuses); any other new exception must carry its master's
+// attendee set, by address as AttendeeChanges compares them (ruling M4-R28), and
+// then takes the master's attendee lines (their X-PM-TOKEN included) and
+// statuses, so the RSVPs stay as stored. It returns the row's SEQUENCE.
 func (pl *planner) create(we ical.WriteEvent, minSeq int, master *row) (int, events.Op, error) {
 	c, err := pl.prepared(we)
 	if err != nil {
@@ -1078,7 +1088,8 @@ func (pl *planner) create(we ical.WriteEvent, minSeq int, master *row) (int, eve
 	}
 	var attendees events.AttendeeList
 	var isOrganizer *int
-	if master == nil {
+	switch {
+	case master == nil:
 		added, _, err := ical.AttendeeChanges(nil, c)
 		if err != nil {
 			return 0, events.Op{}, asRefusal(err)
@@ -1089,7 +1100,12 @@ func (pl *planner) create(we ical.WriteEvent, minSeq int, master *row) (int, eve
 		if pl.meeting {
 			attendees, isOrganizer = newStatuses(c), new(1)
 		}
-	} else {
+	case pl.meeting:
+		if attendees, err = pl.dateStatuses(master, c); err != nil {
+			return 0, events.Op{}, err
+		}
+		isOrganizer = new(1)
+	default:
 		if attendees, err = pl.masterAttendees(master, &c); err != nil {
 			return 0, events.Op{}, err
 		}
@@ -1251,6 +1267,9 @@ func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence b
 		var added []string
 		body.Attendees, body.RemovedAttendeeAddresses, added = pl.guestFields(r, c, attendees)
 		if body.AddedProtonAttendees, err = pl.protonGuests(r, added); err != nil {
+			return 0, nil, err
+		}
+		if body.CancelledOccurrenceContent, err = pl.cancelledContent(r, c); err != nil {
 			return 0, nil, err
 		}
 	}

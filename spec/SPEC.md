@@ -1440,16 +1440,20 @@ writes (PUT, DELETE) since M4.
   `TestEmailOfTheEarlierAnswerOutlivesThePUT`].
 - Meetings with guests (design `spec/designs/2026-12-20-invites-design.md`;
   `internal/service/invites.go`, `inviterun.go`). With the account's invites switch on, which no command or window turns
-  on yet, a PUT or a DELETE on its own URLs that its guests must be told of emails them, then writes. It adds these
+  on yet, a PUT or a DELETE on its own URLs that its guests must be told of emails them, then writes. An occurrence changed or
+  deleted alone is told alone, with its `RECURRENCE-ID`; anything about the series goes with the dates changed in it
+  [verified offline: `TestPlanInviteSeries`, `TestInviteMoveOccurrence`, `TestInviteDeleteOccurrence`]. A save sends at most six
+  emails: past that, the guests who stay get the whole series once [`TestPlanInviteManyOccurrences`]. It adds these
   answers, each with nothing sent and nothing written unless said otherwise:
 
   | Answer | When |
   |---|---|
   | 403 `pcb:guest-unreachable` | Proton cannot send to a guest the save adds; the reason names them, for the client alone: the log does not |
   | 403 `pcb:too-many-guests` | the save adds a guest to a meeting that then has more than the account's mail setting allows, or one of its emails goes to more, or its emails go to more than 300 guests, a day's limit |
+  | 403 `pcb:attendee-change` | the guests of one occurrence would differ from the series', or an occurrence the guests do not have would be made (one brought back, or off the rule) |
   | 403 `pcb:invites-move` | a new meeting whose UID another calendar of the account holds |
   | 403 `pcb:invites-address` | the calendar's address is not active: Proton sends nothing from it |
-  | 502 `pcb:invitation-not-sent` | the first email did not leave: a meeting made for it is deleted again, unless somebody changed it meanwhile (it then stays, without its guests) |
+  | 502 `pcb:invitation-not-sent` | the first email did not leave: a meeting, or an occurrence's row, made for it is deleted again, unless somebody changed it meanwhile (it then stays, without its guests) |
   | 504 `pcb:invitation-outcome-unknown` | the first email may have left, or pcb could not record that it did not: nothing more is sent or written until pcb knows, and the save stays in the journal |
   | 429 `pcb:too-many-invitations` | 30 emails to guests within the hour, or 300 recipients within the day, would be passed (kept in the journal); `Retry-After` until the save fits |
   | 503 `pcb:invitation-in-flight` | the meeting's last save is not finished, or the account's turn to send did not come within 20 s; `Retry-After` until that save's next try, at least 30 s |

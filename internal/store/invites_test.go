@@ -71,10 +71,10 @@ func TestInvitesRoundTrip(t *testing.T) {
 			Emails: []store.InviteEmail{{
 				Kind: store.InviteEmailUpdate, To: []string{"guest@example.test"}, RecurrenceID: &rid,
 				Subject: "Updated invitation", Body: "it moved", ICS: []byte("BEGIN:VCALENDAR"), DraftID: "d1",
-				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true,
+				SendAt: at(1), Outcome: store.InviteOutcomeSending, Events: []byte("the events"), Changed: []string{"time"}, Counted: true, Ends: at(9),
 			}},
 			Body: []byte("the object"), New: true, Sequence: 4, Statuses: map[string]int{"token": 3}, Skipped: []string{"skipped@example.test"},
-			Known: []string{"row-0"}, Stub: []byte(`{"SharedKeyPacket":"cGFja2V0"}`), Created: []store.InviteRow{{ID: "row-1", ETag: "v1"}},
+			Known: []string{"row-0"}, Stubs: [][]byte{[]byte(`{"SharedKeyPacket":"cGFja2V0"}`)}, Deleted: []string{"row-2"}, Cancelled: []byte("BEGIN:VCALENDAR"), Created: []store.InviteRow{{ID: "row-1", ETag: "v1"}},
 			Started: at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Unanswered: 1,
 		}},
 		NotTold: []store.NotTold{{

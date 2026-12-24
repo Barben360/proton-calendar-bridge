@@ -160,7 +160,8 @@ const (
 // read again when the cache could not store it; its emails (inviteSend) and the
 // read back of one cut short, or the delete of its draft; then its row read
 // again and deleted. Around them the records of the run, in its journal and the
-// activity, share one budget, however many its emails (inviteRecords).
+// activity, share one budget, however many its emails (inviteRecords). A save
+// that adds changed dates to a series takes as long.
 //
 // The others take less: a change without a create, whose write is a preparation
 // and a write's two budgets; deleting an invitation that is declined first is
@@ -784,7 +785,7 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 		}
 	}
 	least := 0
-	if invites && len(g.Rows) == 0 {
+	if invites {
 		least = l.newerThan(uid)
 	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
@@ -1238,7 +1239,7 @@ func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Preco
 		return false, l.unsent(ctx, pre, calID, err)
 	}
 	defer w.unlock()
-	uid, st, p, err := l.prepareDelete(pre, w, name, cond)
+	uid, st, p, err := l.prepareDelete(pre, w, name, cond, nil)
 	if err != nil {
 		return false, l.unsent(ctx, pre, calID, err)
 	}
@@ -1276,8 +1277,8 @@ const untoldDetail = "deleted without an email: pcb could not check who its gues
 
 // prepareDelete is DeleteObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the UID name serves, its refresh, the checks and the
-// plan.
-func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond Precondition) (string, objectState, planned, error) {
+// plan, with canonical as Defaults.Canonical.
+func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond Precondition, canonical func(string) string) (string, objectState, planned, error) {
 	named, err := l.read(pre, w, "", name)
 	if err != nil {
 		return "", objectState{}, planned{}, err
@@ -1314,7 +1315,7 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 		return "", objectState{}, planned{}, err
 	}
 	guests := false
-	p, err := l.planWith(pre, w, uid, st.group, answers, invites, nil, withoutJournal(unread, nil, &guests, PlanDeleteTelling))
+	p, err := l.planWith(pre, w, uid, st.group, answers, invites, canonical, withoutJournal(unread, nil, &guests, PlanDeleteTelling))
 	if guests {
 		return "", objectState{}, planned{}, storeError(unread, l.keyFile())
 	}

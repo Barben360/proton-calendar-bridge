@@ -121,7 +121,7 @@ func (p WritePlan) needsLookup() bool { return p.Invite != nil || len(p.Unresolv
 // Lock order: the turn, then the calendar's lock, as Local.answer.
 func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.Incoming, cond Precondition, first firstPlan) (PutResult, error) {
 	ctx = l.withRecordBudget(ctx)
-	quiet := first.Invite == nil
+	quiet := first.Invite == nil && !first.Undecided
 	if !quiet {
 		unlock, err := l.inviteTurn(ctx, calID, uid, first.w.account)
 		if err != nil {
@@ -149,7 +149,7 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 		t.state, t.plan, err = l.preparePut(ctx, pre, w, name, *in, cond, book.canon())
 	} else {
 		var now string
-		now, t.state, t.plan, err = l.prepareDelete(pre, w, name, cond)
+		now, t.state, t.plan, err = l.prepareDelete(pre, w, name, cond, book.canon())
 		if err == nil && now != uid {
 			err = preconditionFailed()
 		}
@@ -389,6 +389,9 @@ func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.In
 			return want, book, err
 		}
 		again, err := l.planWith(look, first.w, uid, first.group, true, true, book.canon(), func(g Group, d Defaults) (WritePlan, error) {
+			if in == nil {
+				return PlanDeleteTelling(g, d)
+			}
 			return Plan(g, *in, d)
 		})
 		if err != nil {
@@ -575,7 +578,7 @@ func (l *Local) planUntold(ctx context.Context, t telling) (planned, error) {
 		if told.Delete {
 			return PlanDelete(g)
 		}
-		return PlanTold(g, told.Body, d)
+		return PlanTold(g, told.Body, told.defaults(d))
 	})
 }
 

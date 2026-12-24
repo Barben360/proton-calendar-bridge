@@ -16,7 +16,8 @@ import (
 
 // countOutcomes records in log what the emails of run settled since the last
 // time leave of their guests, once one has left: told, no longer NotTold; a
-// stay's update that did not leave, NotTold; an invitation that did not, the
+// stay's update that did not leave, or the cancellation of one occurrence,
+// NotTold; an invitation that did not, the
 // same, its guests left out of the meeting (dropped), by another write when it
 // was made with them already. Nobody is added once the switch is off: turning
 // it off has dropped them all already (dropNotTold). The journal's lock is held.
@@ -34,12 +35,20 @@ func (l *Local) countOutcomes(run *store.InviteRun, log *store.InviteLog) {
 			return n.CalendarID == run.CalendarID && n.UID == run.UID && containsFold(e.To, n.Email) &&
 				(e.RecurrenceID == nil || n.RecurrenceID != nil && *n.RecurrenceID == *e.RecurrenceID)
 		})
-		if e.Outcome == store.InviteOutcomeSent || e.Kind == store.InviteEmailCancel || l.invitesOff() {
+		out := e.Kind == store.InviteEmailCancel && e.RecurrenceID == nil // no guest any more
+		if e.Outcome == store.InviteOutcomeSent || out || l.invitesOff() {
 			continue
+		}
+		rid, ends := e.RecurrenceID, run.Ends
+		if e.Kind == store.InviteEmailCancel {
+			rid = nil // the occurrence is gone: the series says who was not told
+		}
+		if !e.Ends.IsZero() {
+			ends = e.Ends
 		}
 		for _, email := range e.To {
 			log.NotTold = append(log.NotTold, store.NotTold{CalendarID: run.CalendarID, UID: run.UID, Title: run.Title, Email: email,
-				RecurrenceID: e.RecurrenceID, Added: e.Kind == store.InviteEmailInvitation, Since: l.o.Now(), Ends: run.Ends})
+				RecurrenceID: rid, Added: e.Kind == store.InviteEmailInvitation, Since: l.o.Now(), Ends: ends})
 		}
 	}
 }

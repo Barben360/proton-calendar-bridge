@@ -23,22 +23,35 @@ import (
 // deleted (PlanDelete).
 type InviteWrite struct {
 	Groups []InviteGroup // one email each, in sending order
-	// Before creates a new meeting without its guests: their email names its
-	// row.
+	// Before creates a new meeting, and every changed date the save adds to a
+	// series, without its guests: their email names its row. The series' own row
+	// is given a SEQUENCE first when it has none.
 	Before []events.Op
 	// Body is the meeting to write: the client's, with its organizer, its
 	// guests' lines as stored (X-PM-TOKEN included, which ical.ParseWrite
 	// drops) and its SEQUENCE. Zero with Delete.
 	Body   ical.Incoming
 	Delete bool
-	// Statuses are the guests' answers on the row, by X-PM-TOKEN, as the
-	// guests are told (Defaults.Statuses). nil for a new meeting and with
-	// Delete.
+	// Deleted are the IDs of the exception rows the save deletes, and Cancelled
+	// the one occurrence it cancels, for the Proton guests' own calendars
+	// (events.Body.CancelledOccurrenceContent); nil when it cancels none, or
+	// several.
+	Deleted   []string
+	Cancelled *ical.Component
+	// Statuses are the guests' answers on the rows, by answerKey, as the guests
+	// are told (Defaults.Statuses); those of a changed date the save adds are
+	// what its row starts with. nil for a new meeting and with Delete.
 	Statuses map[string]int
 	// Ends is when the meeting is over (planner.over), before or after the
 	// save, whichever is later: nobody needs the write after it. Zero for no
 	// end.
 	Ends time.Time
+}
+
+// defaults is d for writing i, its guests told (PlanTold).
+func (i *InviteWrite) defaults(d Defaults) Defaults {
+	d.Statuses, d.Deleted, d.Cancelled = i.Statuses, i.Deleted, i.Cancelled
+	return d
 }
 
 // InviteGroup is one email: what its guests are told, and of which events.
@@ -48,6 +61,7 @@ type InviteGroup struct {
 	To           []string // addresses, as their ATTENDEE lines spell them
 	RecurrenceID *int64   // the occurrence it is about; nil: the whole meeting
 	Changed      []mail.Field
+	Ends         time.Time // when the occurrence is over; zero: the write's
 	// Events are the master then its exceptions, or one occurrence, as
 	// mail.BuildInvite takes them: SEQUENCE set, and in a REQUEST each guest's
 	// answer so far as PARTSTAT.
@@ -58,9 +72,10 @@ type InviteGroup struct {
 const (
 	reasonOtherOrganizer = "the event has another organizer: pcb invites guests only in the account's name"
 	reasonGuestAddress   = "a guest has no email address"
-	// reasonOneOccurrence stands for what a series needs (its exceptions,
-	// EXDATE), which is not planned yet.
-	reasonOneOccurrence = "changing one occurrence of a meeting with guests is not supported"
+	// reasonOneOccurrence is for what design §7.2 does not list: an occurrence
+	// brought back, or off the rule, and dates whose series is gone.
+	reasonOneOccurrence = "this change of one occurrence of a meeting with guests is not supported"
+	reasonDateGuests    = "one occurrence of a meeting cannot have guests of its own: change them on the whole series"
 	reasonMeetingGone   = "the meeting is no longer in Proton"
 )
 
@@ -103,8 +118,9 @@ func scheduleAgent(p ical.Property) string {
 // added guest without X-PM-TOKEN is a fault: Proton would never apply their
 // answer.
 //
-// An exception row the body does not hold stays: it was changed in Proton
-// after the save was planned, and nobody asked for its deletion.
+// An exception row the body does not hold is deleted when the save said so
+// (Defaults.Deleted), and stays otherwise: it was made in Proton after the save
+// was planned, and nobody asked for its deletion.
 func PlanTold(current Group, body ical.Incoming, d Defaults) (WritePlan, error) {
 	pl, rows, inv, err := newPlanner(current, body, d)
 	switch {
@@ -115,14 +131,29 @@ func PlanTold(current Group, body ical.Incoming, d Defaults) (WritePlan, error) 
 	case len(rows) == 0:
 		return WritePlan{}, refused(RefuseUnsupportedChange, reasonMeetingGone)
 	}
-	if master, _ := splitRows(rows); master != nil && body.Master != nil {
-		for _, p := range body.Master.Comp.Props() {
-			token, _ := p.Param("X-PM-TOKEN")
-			_, stored := attendeeLine(master.stored, calAddress(p.Value))
-			if strings.EqualFold(p.Name, "ATTENDEE") && token == "" && !stored {
-				return WritePlan{}, errors.New("planning a write: an added guest has no X-PM-TOKEN")
+	master, exceptions := splitRows(rows)
+	untokened := func(r *row, we ical.WriteEvent) bool {
+		return slices.ContainsFunc(we.Comp.Props(), func(p ical.Property) bool {
+			if token, _ := p.Param("X-PM-TOKEN"); !strings.EqualFold(p.Name, "ATTENDEE") || token != "" {
+				return false
 			}
+			if r == nil {
+				return true
+			}
+			_, stored := attendeeLine(r.stored, calAddress(p.Value))
+			return !stored
+		})
+	}
+	fault := body.Master != nil && master != nil && untokened(master, *body.Master)
+	for rid, we := range body.Exceptions {
+		r := exceptions[rid]
+		if r == nil {
+			r = master
 		}
+		fault = fault || untokened(r, we)
+	}
+	if fault {
+		return WritePlan{}, errors.New("planning a write: an added guest has no X-PM-TOKEN")
 	}
 	pl.meeting, pl.asked, pl.keep = true, true, true
 	return pl.mirror(rows, body)
@@ -152,15 +183,28 @@ func PlanDeleteTelling(current Group, d Defaults) (WritePlan, error) {
 	master, exceptions := splitRows(rows)
 	ends, over := time.Time{}, false
 	if master != nil {
-		ends, over = pl.over(answerEnds(master, exceptions, time.UTC), master.stored)
+		ends, over = pl.seriesOver(master.stored, storedDates(exceptions))
 	}
 	if over || !slices.ContainsFunc(rows, func(r *row) bool { return pl.hasGuest(r.stored) }) {
 		return p, nil
 	}
-	if master == nil || len(exceptions) > 0 {
+	if master == nil {
 		return WritePlan{}, refused(RefuseAttendeeChange, reasonOneOccurrence)
 	}
+	// One cancellation of the whole UID, to whoever knows some of it, and newer
+	// than all of it.
 	guests := pl.storedGuests(master)
+	seq, _ := sequence(master.stored)
+	for _, rid := range sortedKeys(exceptions) {
+		r := exceptions[rid]
+		date, _ := sequence(r.stored)
+		seq = max(seq, date)
+		for _, g := range pl.storedGuests(r) {
+			if !slices.ContainsFunc(guests, g.is) {
+				guests = append(guests, g)
+			}
+		}
+	}
 	to := pl.emailed(guests)
 	if len(to) == 0 {
 		return p, nil
@@ -169,11 +213,15 @@ func PlanDeleteTelling(current Group, d Defaults) (WritePlan, error) {
 	if err != nil {
 		return WritePlan{}, err
 	}
-	seq, _ := sequence(master.stored)
-	return WritePlan{Invite: &InviteWrite{
-		Groups: []InviteGroup{{Kind: mail.KindCancel, To: addresses(to), Events: []ical.Component{meetingOf(master.stored, organizer, guests, seq+1)}}},
+	out := WritePlan{Invite: &InviteWrite{
+		Groups: []InviteGroup{{Kind: mail.KindCancel, To: addresses(to),
+			Events: []ical.Component{meetingOf(master.stored, organizer, guests, max(seq+1, d.LeastSequence))}}},
 		Delete: true, Ends: ends,
-	}}, nil
+	}}
+	if evs := eventsAt(rows, nil); pl.maybeSelf(evs) {
+		out.Unresolved = pl.unresolved(evs)
+	}
+	return out, nil
 }
 
 // untold is g, a meeting whose parts are not proven the account's, when it
@@ -265,8 +313,9 @@ func withoutPersonal(g Group) Group {
 // CHAIR). A meeting goes to planner.single. An event that names another
 // organizer and has attendees is refused, as an invitation.
 //
-// What is about one occurrence (an exception, a change of EXDATE) is refused
-// here and in single: this is where a series' own planning goes.
+// Whom it tells, or whether it is refused, may hang on whether an attendee is
+// the account under another spelling, or two are one guest: Proton is asked first
+// (WritePlan.Unresolved).
 func (pl *planner) organised(rows []*row, in ical.Incoming) (WritePlan, error) {
 	if claimsInvitation(in, pl.d.Own) {
 		return WritePlan{}, refused(RefuseInvitation, reasonOtherOrganizer)
@@ -287,28 +336,45 @@ func (pl *planner) organised(rows []*row, in ical.Incoming) (WritePlan, error) {
 	for _, r := range rows {
 		guests = guests || pl.hasGuest(r.stored)
 	}
-	switch {
-	case !guests:
+	if !guests {
 		return pl.mirror(rows, pl.withoutSelf(master, exceptions, in))
-	case len(exceptions) > 0 || len(in.Exceptions) > 0 || in.Master == nil:
-		return WritePlan{}, refused(RefuseAttendeeChange, reasonOneOccurrence)
 	}
-	return pl.single(master, in)
+	var p WritePlan
+	var err error
+	if in.Master == nil {
+		p, err = pl.datesAlone(rows, exceptions, in)
+	} else {
+		p, err = pl.single(master, exceptions, in)
+	}
+	evs := eventsAt(rows, &in)
+	switch unsure := pl.maybeSelf(evs); {
+	case errors.Is(err, errUndecided) || err != nil && unsure:
+		return WritePlan{Unresolved: pl.unresolved(evs), Undecided: true}, nil
+	case p.Invite != nil && unsure || len(p.Unresolved) > 0 && len(exceptions)+len(in.Exceptions) > 0:
+		p.Unresolved = pl.unresolved(evs)
+	}
+	return p, err
 }
 
-// single plans the save of a meeting that is one row (master nil: a new
-// one), its rule included, by design §7.2's table: a CANCEL to the guests
-// removed, a REQUEST to those who stay when something they see changed, a
-// REQUEST to those added. When there is nobody to email, or the meeting was
-// over and stays so, the plan is the write alone, its guests changed like
-// the rest.
+// single plans the save of a meeting (master nil: a new one), its rule and its
+// changed dates (exceptions, as stored) included, by design §7.2's table: a
+// CANCEL to the guests removed, a REQUEST to those who stay when something they
+// see changed, a REQUEST to those added, each of the whole series; then, to
+// those who stay and got none, an email per occurrence changed or deleted
+// (dateEmails). When there is nobody to email, or the meeting was over and stays
+// so, the plan is the write alone, its guests changed like the rest.
 //
 // SEQUENCE is pcb's, whatever the client sent: the stored one, one more when
-// the time, the all-day or the rule changes; a new meeting's is the client's,
-// or Defaults.LeastSequence.
+// the time, the all-day or the rule changes, and then above that of every date
+// the save drops, which may be made again; at least Defaults.LeastSequence once
+// somebody is told or added. A new meeting's is the client's, or that least one.
 // A stored guest keeps their line; the organizer is the calendar's address.
-func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
+func (pl *planner) single(master *row, exceptions map[int64]*row, in ical.Incoming) (WritePlan, error) {
 	c, err := pl.prepared(*in.Master)
+	if err != nil {
+		return WritePlan{}, err
+	}
+	dates, err := pl.occurrences(master, exceptions, in, c)
 	if err != nil {
 		return WritePlan{}, err
 	}
@@ -316,21 +382,28 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 	var stored []guest
 	var changed []string
 	var moved bool
+	own := 0 // the SEQUENCE stored
 	seq, hasSeq := sequence(c)
-	ends, over := pl.over(lastEnd(c, nil, time.UTC), c)
+	ends, over := pl.seriesOver(c, keptDates(dates))
 	if master != nil {
 		rows, stored = []*row{master}, pl.storedGuests(master)
-		if pl.hasGuest(master.stored) && !sameExclusions(master.stored, c) {
-			return WritePlan{}, refused(RefuseAttendeeChange, reasonOneOccurrence)
+		for _, rid := range sortedKeys(exceptions) {
+			rows = append(rows, exceptions[rid])
 		}
 		changed, moved = visibleChanges(master, c)
 		var has bool
-		seq, has = sequence(master.stored)
-		if moved {
+		own, has = sequence(master.stored)
+		if seq = own; moved {
+			for _, o := range dates {
+				if o.row != nil && o.we == nil {
+					date, _ := sequence(o.row.stored)
+					seq = max(seq, date)
+				}
+			}
 			seq++
 		}
 		hasSeq = hasSeq || has || seq > 0
-		was, wasOver := pl.over(answerEnds(master, nil, time.UTC), master.stored)
+		was, wasOver := pl.seriesOver(master.stored, storedDates(exceptions))
 		over = over && wasOver
 		if was.IsZero() || !ends.IsZero() && was.After(ends) {
 			ends = was
@@ -346,17 +419,70 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 			return WritePlan{}, err
 		}
 	}
+	differ := false
+	for _, o := range dates {
+		if err := pl.dateGuests(o, master, stored, guests, removed); err != nil {
+			return WritePlan{}, err
+		}
+		o.asks = o.moved || o.row == nil && moved
+		differ = differ || o.differs
+	}
+
+	// Whom the emails of the series tell: gone, updated and invited.
+	var gone, updated, invited []guest
+	var updatedFields []mail.Field
+	var about []*seriesDate // told apart
+	if !over {
+		// One who stays under another spelling is not told they are out.
+		gone = slices.DeleteFunc(pl.emailed(removed), func(g guest) bool {
+			return slices.ContainsFunc(guests, g.is)
+		})
+		invited, updated, updatedFields = pl.emailed(added), pl.emailed(stay), fieldsOf(changed)
+		if len(changed) == 0 {
+			known := updated
+			for _, o := range dates {
+				if o.told() && len(known) > 0 {
+					about = append(about, o)
+				}
+				if o.appears() && len(known) > 0 {
+					return WritePlan{}, refused(RefuseAttendeeChange, reasonOneOccurrence)
+				}
+			}
+			// Nothing new of the series, but for those who missed an email.
+			updated = slices.DeleteFunc(slices.Clone(known), func(g guest) bool {
+				return len(gone)+len(invited)+len(about) == 0 || !pl.missed(g)
+			})
+			emails := len(about)
+			for _, to := range [][]guest{gone, updated, invited} {
+				emails += min(len(to), 1)
+			}
+			if emails > maxSaveEmails {
+				updated, updatedFields, about = known, allFields(changed, about), nil
+			}
+		}
+	}
+	telling := len(gone)+len(updated)+len(invited)+len(about) > 0
+	if master != nil && (telling || len(added) > 0) {
+		seq = max(seq, pl.d.LeastSequence)
+		hasSeq = hasSeq || seq > 0
+	}
 
 	// The organizer's line: as stored while nothing the guests know changes.
-	var organizer *ical.Property
-	if master != nil && len(changed)+len(removed)+len(added) == 0 {
-		if p, ok := master.stored.Get("ORGANIZER"); ok {
-			organizer = &p
+	organizerOf := func(r *row, as bool) (*ical.Property, error) {
+		if r != nil && as {
+			p, ok := r.stored.Get("ORGANIZER")
+			if !ok {
+				return nil, nil
+			}
+			return &p, nil
 		}
-	} else if p, err := pl.organizer(); err != nil {
+		p, err := pl.organizer()
+		return &p, err
+	}
+	sameGuests := len(removed)+len(added) == 0
+	organizer, err := organizerOf(master, sameGuests && len(changed) == 0)
+	if err != nil {
 		return WritePlan{}, err
-	} else {
-		organizer = &p
 	}
 	body := in
 	we := *in.Master
@@ -365,6 +491,26 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 		setSequence(&we.Comp, seq)
 	}
 	body.Master = &we
+	body.Exceptions = make(map[int64]ical.WriteEvent, len(in.Exceptions))
+	for _, o := range dates {
+		o.dateSequence(own, seq, master == nil)
+		if o.we == nil {
+			continue
+		}
+		r := o.row
+		if r == nil { // a new date's is its series'
+			r = master
+		}
+		p, err := organizerOf(r, sameGuests && len(o.changed) == 0)
+		if err != nil {
+			return WritePlan{}, err
+		}
+		o.we.Comp = meetingLines(o.we.Comp, p, o.guests)
+		if _, has := sequence(o.we.Comp); has || o.seq > 0 {
+			setSequence(&o.we.Comp, o.seq)
+		}
+		body.Exceptions[o.rid] = *o.we
+	}
 
 	out := WritePlan{Added: addresses(added), Removed: len(removed)}
 	for _, g := range guests {
@@ -373,60 +519,76 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 		}
 	}
 	if pl.d.Canonical == nil && len(added) > 0 {
-		for _, email := range slices.Concat(addresses(stored), addresses(added), pl.d.Addresses) {
-			if email = strings.ToLower(email); !slices.Contains(out.Unresolved, email) {
-				out.Unresolved = append(out.Unresolved, email)
-			}
-		}
+		out.Unresolved = pl.unresolved(nil, stored, added)
 	}
 
 	var groups []InviteGroup
-	if !over {
-		// One who stays under another spelling is not told they are out.
-		gone := slices.DeleteFunc(pl.emailed(removed), func(g guest) bool {
-			return slices.ContainsFunc(guests, g.is)
-		})
-		if len(gone) > 0 { // of the meeting as they know it
-			was, _ := sequence(master.stored)
-			groups = append(groups, InviteGroup{Kind: mail.KindCancel, To: addresses(gone),
-				Events: []ical.Component{meetingOf(master.stored, *organizer, gone, was)}})
+	if telling {
+		by, err := pl.organizer()
+		if err != nil {
+			return WritePlan{}, err
 		}
-		request := func(kind mail.InviteKind, to []guest, fields []mail.Field) error {
-			if len(to) == 0 {
-				return nil
+		if len(gone) > 0 { // of the meeting as they know it
+			groups = append(groups, InviteGroup{Kind: mail.KindCancel, To: addresses(gone),
+				Events: []ical.Component{meetingOf(master.stored, by, gone, max(own, pl.d.LeastSequence))}})
+		}
+		if len(updated)+len(invited) > 0 {
+			if differ {
+				return WritePlan{}, refused(RefuseAttendeeChange, reasonDateGuests)
 			}
 			answered, err := pl.withAnswers(master, guests, moved)
 			if err != nil {
-				return err
+				return WritePlan{}, err
 			}
-			groups = append(groups, InviteGroup{Kind: kind, Update: kind == mail.KindUpdate, To: addresses(to), Changed: fields,
-				Events: []ical.Component{meetingOf(we.Comp, *organizer, answered, seq)}})
-			return nil
+			evs := []ical.Component{meetingOf(we.Comp, by, answered, seq)}
+			for _, o := range dates {
+				if o.we == nil {
+					continue
+				}
+				ev, err := pl.dateEvent(master, o, by)
+				if err != nil {
+					return WritePlan{}, err
+				}
+				evs = append(evs, ev)
+			}
+			if len(updated) > 0 {
+				groups = append(groups, InviteGroup{Kind: mail.KindUpdate, Update: true, To: addresses(updated), Changed: updatedFields, Events: evs})
+			}
+			if len(invited) > 0 {
+				groups = append(groups, InviteGroup{Kind: mail.KindInvitation, To: addresses(invited), Events: evs})
+			}
 		}
-		updated := pl.emailed(stay)
-		if len(changed) == 0 { // nothing new to them, but for those who missed an email
-			updated = slices.DeleteFunc(updated, func(g guest) bool {
-				return len(gone)+len(pl.emailed(added)) == 0 || !pl.missed(g)
-			})
-		}
-		if err := request(mail.KindUpdate, updated, fieldsOf(changed)); err != nil {
+		apart, err := pl.dateEmails(master, about, by, func(g guest) bool {
+			return slices.ContainsFunc(gone, g.is) || slices.ContainsFunc(updated, g.is)
+		})
+		if err != nil {
 			return WritePlan{}, err
 		}
-		if err := request(mail.KindInvitation, pl.emailed(added), nil); err != nil {
-			return WritePlan{}, err
-		}
+		groups = append(groups, apart...)
 	}
 
 	// The write is planned whatever is told: one that is refused is refused
 	// before anybody is.
-	pl.meeting, pl.asked = true, !over
+	var statuses map[string]int
+	if master != nil {
+		if statuses, err = pl.statusesOf(master, dates); err != nil {
+			return WritePlan{}, err
+		}
+	}
+	pl.meeting, pl.asked, pl.d.Statuses = true, !over, statuses
 	write := body
 	if len(groups) > 0 {
 		setSequence(&we.Comp, seq)
 		if master == nil {
-			bare := we
-			bare.Comp = meetingLines(we.Comp, organizer, nil)
-			write.Master = &bare
+			bare := func(we ical.WriteEvent) ical.WriteEvent {
+				we.Comp = meetingLines(we.Comp, organizer, nil)
+				return we
+			}
+			write.Master = new(bare(we))
+			write.Exceptions = make(map[int64]ical.WriteEvent, len(body.Exceptions))
+			for rid, we := range body.Exceptions {
+				write.Exceptions[rid] = bare(we)
+			}
 		}
 	}
 	p, err := pl.mirror(rows, write)
@@ -438,19 +600,24 @@ func (pl *planner) single(master *row, in ical.Incoming) (WritePlan, error) {
 		out.Ops = p.Ops
 		return out, nil
 	}
-	out.Invite = &InviteWrite{Groups: groups, Body: body, Ends: ends}
+	out.Invite = &InviteWrite{Groups: groups, Body: body, Ends: ends, Statuses: statuses}
 	if master == nil {
 		out.Invite.Before = p.Ops
 		return out, nil
 	}
-	list, _, err := master.rowFields()
+	by, err := pl.organizer()
 	if err != nil {
 		return WritePlan{}, err
 	}
-	out.Invite.Statuses = make(map[string]int, len(list))
-	for _, a := range list {
-		out.Invite.Statuses[a.Token] = a.Status
+	if out.Invite.Before, err = pl.datesBefore(master, dates, by); err != nil {
+		return WritePlan{}, err
 	}
+	for _, o := range dates {
+		if o.row != nil && o.we == nil {
+			out.Invite.Deleted = append(out.Invite.Deleted, o.row.ID)
+		}
+	}
+	out.Invite.Cancelled = cancelledOf(dates, by)
 	return out, nil
 }
 
@@ -479,23 +646,13 @@ func (pl *planner) over(ends time.Time, c ical.Component) (time.Time, bool) {
 // visibleChanges are ical.VisibleChanges of c over r's stored event,
 // normalised as c is (sameButAlarms): a rule another client stored in a form
 // pcb rewrites has not changed.
-func visibleChanges(r *row, c ical.Component) ([]string, bool) {
-	stored, ok := ical.Normalised(r.stored)
-	if !ok {
-		stored = r.stored
+func visibleChanges(r *row, c ical.Component) ([]string, bool) { return changesOf(r.stored, c) }
+
+func changesOf(stored, c ical.Component) ([]string, bool) {
+	if as, ok := ical.Normalised(stored); ok {
+		stored = as
 	}
 	return ical.VisibleChanges(stored, c)
-}
-
-// sameExclusions reports whether c excludes the occurrences stored does.
-func sameExclusions(stored, c ical.Component) bool {
-	as := withoutLines(stored, "EXDATE")
-	for _, p := range c.Props() {
-		if strings.EqualFold(p.Name, "EXDATE") {
-			as.Items = append(as.Items, ical.Item{Prop: p})
-		}
-	}
-	return !ical.IsSharedSignedChange(stored, as)
 }
 
 // fieldsOf is what the update's email says changed, in its order: nothing
@@ -599,9 +756,12 @@ func (pl *planner) withoutSelf(master *row, exceptions map[int64]*row, in ical.I
 }
 
 // storedGuests are r's ATTENDEE lines, the account's own included.
-func (pl *planner) storedGuests(r *row) []guest {
+func (pl *planner) storedGuests(r *row) []guest { return pl.guestsOf(r.stored) }
+
+// guestsOf are c's ATTENDEE lines.
+func (pl *planner) guestsOf(c ical.Component) []guest {
 	var out []guest
-	for _, p := range r.stored.Props() {
+	for _, p := range c.Props() {
 		if strings.EqualFold(p.Name, "ATTENDEE") {
 			email := calAddress(p.Value)
 			key, _ := pl.canonical(email)
@@ -841,7 +1001,7 @@ func (pl *planner) guestFields(r *row, c ical.Component, list events.AttendeeLis
 		if gone[a.Token] {
 			continue
 		}
-		if was, known := pl.d.Statuses[a.Token]; moved && pl.asked && (pl.d.Statuses == nil || known && was == a.Status) {
+		if was, known := pl.d.Statuses[answerKey(r.RecurrenceID, a.Token)]; moved && pl.asked && (pl.d.Statuses == nil || known && was == a.Status) {
 			a.Status = 0
 		}
 		out = append(out, a)
@@ -855,7 +1015,9 @@ func (pl *planner) guestFields(r *row, c ical.Component, list events.AttendeeLis
 		if _, stored := attendeeLine(r.stored, email); stored || slices.ContainsFunc(out, func(o events.Attendee) bool { return o.Token == token }) {
 			continue
 		}
-		out = append(out, events.Attendee{Token: token})
+		// A date made for the save starts with what it recorded; anyone else has
+		// not answered.
+		out = append(out, events.Attendee{Token: token, Status: pl.d.Statuses[answerKey(r.RecurrenceID, token)]})
 		added = append(added, email)
 	}
 	return out, removed, added

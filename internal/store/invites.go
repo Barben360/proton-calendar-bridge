@@ -78,6 +78,9 @@ type InviteEmail struct {
 	DraftID       string
 	SendAt        time.Time // when the send call was made
 	Outcome       InviteOutcome
+	// Ends is when the one occurrence it is about is over, and it is not sent
+	// any more; zero: the run's Ends.
+	Ends time.Time
 	// Counted: NotTold holds what became of its guests. Set by the write of the
 	// journal that makes it so.
 	Counted bool
@@ -97,25 +100,34 @@ type InviteRun struct {
 	// with their X-PM-TOKEN and its alarms (ical.Incoming.Bytes); nil: delete
 	// the object.
 	Body []byte
-	// New: the save makes the meeting. Its rows are deleted if nothing leaves.
+	// New: the save makes the meeting, all of its rows.
 	New bool
 	// Sequence is a delete's: the SEQUENCE of its cancellation (Cancelled).
 	Sequence int
 	// Statuses are the guests' answers when the save was planned, by
-	// X-PM-TOKEN: one given since is to the time they were told, and a write
-	// that moves the meeting keeps it. nil for a new meeting.
+	// X-PM-TOKEN, a changed date's by the token, "@" and its RECURRENCE-ID: one
+	// given since is to the time they were told, and a write that moves the
+	// meeting keeps it. nil for a new meeting.
 	Statuses map[string]int
+	// Deleted is the IDs of the exception rows the save deletes, and no other:
+	// a row it does not name was made in Proton meanwhile, and stays.
+	Deleted []string
+	// Cancelled is the one occurrence the save cancels, for Proton's own guests
+	// (a VCALENDAR); nil: none, or several.
+	Cancelled []byte
 	// Skipped are guests who stay or are removed and whom Proton cannot send
 	// to: no email is for them, and the activity names them.
 	Skipped []string
 	// Known is the IDs of the UID's rows before the run, recorded at prepared
-	// with Stub, what a new meeting is made of (an events.Body): after a create
-	// whose answer was lost, another row that holds its signed parts is the
-	// run's own.
+	// with Stubs, what each row it makes before the emails is made of (an
+	// events.Body): a new meeting and its changed dates, or the dates a save adds
+	// to a series. After a create whose answer was lost, another row that holds
+	// the signed parts of one is the run's own.
 	Known []string
-	Stub  []byte
+	Stubs [][]byte
 	// Created is the rows made for the occasion, deleted if nothing leaves and
-	// nobody changed them nor added another.
+	// nobody changed them; a new meeting's stay together, when somebody changed
+	// or added one.
 	Created                []InviteRow
 	Started, NextTry, Ends time.Time // Ends zero: no end
 	// Attempts is how many tries of the step failed: the next one waits longer.
@@ -129,7 +141,7 @@ type InviteRun struct {
 // was not told of its change or, with Added, one who could not be invited.
 type NotTold struct {
 	CalendarID, UID, Title, Email string
-	RecurrenceID                  *int64 // the occurrence they were not told about; nil: the series or the single meeting
+	RecurrenceID                  *int64 // the occurrence they were not told about; nil: the series, one occurrence of it cancelled, or the single meeting
 	// Added: the guest was being added and their invitation did not leave, so
 	// they are not in Proton. The entry only feeds the alert ("add them
 	// again"): no SCHEDULE-STATUS, and not part of the next update.

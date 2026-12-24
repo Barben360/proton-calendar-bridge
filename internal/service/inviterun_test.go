@@ -51,7 +51,7 @@ func line(ics, name string) string {
 	return ""
 }
 
-// held is the meeting's one row as Proton holds it, opened.
+// held is a row of the meeting as Proton holds it, opened.
 type held struct {
 	id, shared string
 	ev         ical.Component
@@ -77,8 +77,14 @@ func (a *inviteRig) held(t *testing.T) held {
 	if len(rows) != 1 {
 		t.Fatalf("Proton holds %d rows of the meeting, want 1", len(rows))
 	}
+	return a.opened(t, rows[0])
+}
+
+// opened is row, one of the meeting's.
+func (a *inviteRig) opened(t *testing.T, row events.Row) held {
+	t.Helper()
 	addr := a.f.AddressKeyRing()
-	g := service.OpenGroup(cache.Group{UID: meetUID, Rows: []cache.StoredRow{{ID: rows[0].ID, UID: meetUID, Raw: rows[0].Raw}}},
+	g := service.OpenGroup(cache.Group{UID: meetUID, Rows: []cache.StoredRow{{ID: row.ID, UID: meetUID, Raw: row.Raw}}},
 		service.GroupKeys{Calendar: a.f.CalendarKeyRing(a.cal), Own: func(string) *crypto.KeyRing { return addr }})
 	var parts [][]byte
 	for _, p := range g.Rows[0].Event.Parts {
@@ -95,10 +101,10 @@ func (a *inviteRig) held(t *testing.T) held {
 			Status int
 		}
 	}
-	if err := json.Unmarshal(rows[0].Raw, &f); err != nil {
+	if err := json.Unmarshal(row.Raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	h := held{id: rows[0].ID, shared: f.SharedEventID, ev: ev, statuses: map[string]int{}}
+	h := held{id: row.ID, shared: f.SharedEventID, ev: ev, statuses: map[string]int{}}
 	byToken := map[string]string{}
 	for _, email := range h.guests() {
 		byToken[mail.AttendeeToken(meetUID, email)] = email
