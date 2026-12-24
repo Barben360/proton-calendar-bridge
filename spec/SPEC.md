@@ -848,15 +848,15 @@ Layout v2 (M6, decision 0014; `internal/store/layout.go`, `internal/service/hub.
 
   | Record | What it holds | Until |
   |---|---|---|
-  | an unfinished save | the calendar, the UID, the title, the sending address; each email whole (its guests' addresses, subject, text, calendar file) with its draft's ID and what became of it; the meeting to write; the guests' answers; the next try | it is finished, or given up |
-  | a save given up | the same, and the guests its emails reached | nobody is left who holds something else than Proton does (§9), or the meeting is over |
+  | an unfinished save | the calendar, the UID, the title, the sending address; each email whole (its guests' addresses, subject, text, calendar file) with its draft's ID and what became of it; the meeting to write; a digest of what the guests saw of each row; the guests' answers; the next try | it is finished, or given up |
+  | a save given up | the same, and the guests its emails reached | nobody is left who holds something else than Proton does (§9), or, if no email left, until the meeting next changes; or the meeting is over |
   | a guest not told | the calendar, the UID, the title, the address, the date | they are told, or need not be any more (§9), or the meeting is over |
   | a meeting deleted with a cancellation | the UID and the SEQUENCE, no title and no address | the meeting is over |
   | the last number told of what no row says | the UID, the date or none, the SEQUENCE, no title and no address | the date or the series is over |
   | an email sent, for the rate | the time and the number of recipients | 24 h |
 
   For a series without end, "over" is one year after the save, but for a guest not told, who then stays until one of the
-  other ends. What is over is no longer shown at once, and leaves the file when it is next written [verified:
+  other ends. What is over stops being shown at once, and leaves the file when it is next written [verified:
   `TestInvitesUpdateDropsOldCounts`, `TestInvitesUpdateDropsEndedNotTold`, `TestInvitesUpdateDropsEndedGivenUp`, `TestInviteForgetsACancellation`]. What the emails became is also in the
   activity, in `answers.sealed` (its last 100 entries, titles and addresses included).
 - **Migration.** A state with no `layout.json` and account data at the root (`state.json`, `secrets.sealed`,
@@ -1552,7 +1552,7 @@ writes (PUT, DELETE) since M4.
   |---|---|
   | 403 `pcb:guest-unreachable` | Proton cannot send to a guest the save adds; the reason names them, for the client alone: the log does not |
   | 403 `pcb:too-many-guests` | the save adds a guest to a meeting that then has more than the account's mail setting allows, or one of its emails goes to more, or its emails go to more than 300 guests, a day's limit |
-  | 403 `pcb:attendee-change` | the guests of one occurrence would differ from the series', an occurrence off the rule would be made, or changed dates to come whose series is gone would be changed, or one of them left out |
+  | 403 `pcb:attendee-change` | the guests of one occurrence would differ from the series', an occurrence off the rule would be made, or changed dates to come whose series is gone would be changed, or one of them left out; or a guest added has no email address |
   | 403 `pcb:invitation` | the event has guests and names another organizer: pcb invites in the account's name only |
   | 403 `pcb:invites-move` | a new meeting whose UID another calendar of the account holds |
   | 403 `pcb:invites-address` | the calendar's address is not active: Proton sends nothing from it |
@@ -1564,23 +1564,23 @@ writes (PUT, DELETE) since M4.
   Once an email left, the save is a success whatever becomes of the others and of the write. A save under an old ETag whose
   content Proton holds already is a 204: its client had given up waiting. `pcb:invitation-in-flight` is the one answer that
   does not depend on the switch nor on the URL: while a save of the meeting is unfinished, any other of it, an agent's
-  too, is refused, since the late write would undo it. If `invites.sealed` cannot be read, a save is a 503 only with invites
+  too, is refused, since the late write could undo it. If `invites.sealed` cannot be read, a save is a 503 only with invites
   on and guests on the event, stored or in the body [verified offline: `TestInviteRefusals`, `TestInviteOutcomes`,
   `TestInviteRepeatedPutSendsOnce`, `TestInviteInFlightWhoeverSaves`, `TestInviteJournalUnreadable`,
   `TestInviteUnreachableNeverLogged`]. A series stored without SEQUENCE is given `SEQUENCE:0` before a date is made for its
   email, which Proton asks: after a 502 the same save under the old ETag is then a 412.
 
   A guest who stays or is taken off, and whom Proton cannot send to, never refuses the save: they are left out of the emails,
-  and the activity names them [verified offline: `TestInviteUnreachableGuestWhoStays`].
+  and the activity's entry holds their addresses (not shown yet, §15) [verified offline: `TestInviteUnreachableGuestWhoStays`].
 
   A guest not told is one whose email did not leave while another of the save did. One who stays is served with
   `SCHEDULE-STATUS=5.1`, which moves the ETag and the sync token and is never stored nor read as a change, and the next save that
   emails anybody tells them of the meeting as it then is. One whose invitation did not leave is left out of Proton, and has to be
   added again. The journal forgets them once they are told or off the meeting (on it, for one who was to be added), once it is gone or over, when what they see of
-  it is changed in Proton's web app, which tells them itself, and when invites is turned off [verified offline:
+  it is changed in Proton's web app, which is taken to tell them itself (read from source, not measured), and when invites is turned off [verified offline:
   `TestNotToldGuestIsServed`, `TestNotToldMovesTheSyncToken`, `TestInviteNotToldIsToldNext`, `TestNotToldAfterAWebEdit`,
   `TestInvitesOffForgetsThoseNotTold`].
-- Unfinished saves of meetings (`internal/service/inviteloop.go`, `inviteask.go`, `invitegivenup.go`). During `serve`, pcb finishes the
+- Unfinished saves of meetings (`internal/service/inviteloop.go`, `inviteask.go`, `invitechanged.go`, `invitegivenup.go`). During `serve`, pcb finishes the
   saves left in the journal by a stop, a lost answer or a write that failed: all of them when it starts, then each at its next try, 30 s,
   2 min, 10 min, then every hour after the last one, one at a time and each with a turn of its own. An account without a journal costs nothing
   [`TestInviteWorkerWithoutAJournal`]. No email is ever sent twice [`TestInviteTakenUpFromTheJournal`]:
@@ -1589,14 +1589,28 @@ writes (PUT, DELETE) since M4.
   |---|---|
   | no email left | none is sent any more, since the client was not told that its save succeeded: the rows made for it are deleted, unless somebody changed them, and so is its draft |
   | an email was being sent | reads its draft back. Sent, it goes on; still a draft 15 min after the send, it is deleted and counts as not sent |
-  | one left, others remain | sends them, unless the meeting (or the date) is over or gone; a guest Proton cannot send to by now is left out. It stops asking for drafts after four that Proton did not answer |
-  | no email remains | writes the change, over an edit made in the web app meanwhile, since that is what the guests were told; an answer a guest gave since stays. A meeting deleted in Proton meanwhile is not made again, and the activity says so |
+  | one left, others remain | sends them, unless the meeting (or the date) is over or gone; a guest Proton cannot send to by now is left out. It stops asking for drafts after four that Proton did not answer, at most one for each scheduled try |
+  | no email remains | writes the change, unless somebody changed the meeting in Proton since (below); an answer a guest gave since stays. A meeting deleted in Proton meanwhile is not made again, and the activity says so |
 
   [verified offline: `TestInviteOutcomeKnownLater`, `TestInviteLostGuestLeftOut`, `TestInviteTakenUpWithDraftsUnanswered`,
-  `TestInviteRetriedWriteOverWebEdit`, `TestInviteLaterWriteKeepsANewAnswer`, `TestInviteMeetingGoneBeforeTheWrite`,
+  `TestInviteLostDraftThenOffline`, `TestInviteLaterWriteKeepsANewAnswer`, `TestInviteMeetingGoneBeforeTheWrite`,
   `TestInviteUndoKeepsAnEditedMeeting`]. A save of the meeting refused meanwhile asks for a try at once, at most every 30 s; so does a sync
   pass that gets through, for the saves whose last try did not reach Proton: back online, they are finished without waiting for their
-  time [`TestInviteInFlightAsksForATry`, `TestInviteBackOnline`, `TestInviteBackOnlineAfterAHang`].
+  time [`TestInviteInFlightAsksForATry`, `TestInviteBackOnline`, `TestInviteBackOnlineAfterAHang`]. While the tries passes ask for
+  hang, they are 30 s, 2 min, 10 min, then an hour apart, until Proton answers one [`TestInvitePassesSpaceTriesThatHang`].
+
+  The write of a save, made at once or days later, first compares Proton's rows with those the save was planned on, in what guests see: the
+  title, the place, the description, the conference link, the time, the rule, the excluded dates and the guests. The rows made for the save, and
+  an earlier write of it, are not somebody else's change; nor is a date made in Proton that the save says nothing of, which stays.
+
+  | Changed in Proton since | What pcb does |
+  |---|---|
+  | a row, at the SEQUENCE the save's emails say of it or above, or of which they say nothing | nothing is written, for the whole meeting, nor deleted: its guests are taken to have been told by the web app, which raises SEQUENCE when it moves a meeting (read from source, not measured). The save ends, the numbers it told are kept, and the activity says that the meeting was changed in Proton since, with the guests invited who are not on it |
+  | rows, all of them below that SEQUENCE | the change is written over them, or the meeting deleted: the guests' calendars keep pcb's version. The activity says that a change made in Proton was replaced, with the guests it had added |
+  | only what guests do not see (alarms, colour) | the change is written |
+
+  [verified offline: `TestInviteRetriedWriteOverWebEdit`, `TestInviteRetriedDeleteOverWebEdit`, `TestInviteDateEditedMeanwhile`,
+  `TestInviteChangedDuringTheSave`, `TestInviteLaptopAsleepOverAChange`, `TestInviteKeepsADateMadeMeanwhile`].
 
   pcb gives a save up when its meeting is over, after 4 refusals of its write for good, or after 26 failed tries of one step, about a
   day. A try that Proton did not answer (offline, signed out, a hang) does not count, however long that lasts, unless a pass got through since. When

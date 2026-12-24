@@ -35,7 +35,7 @@ Where the design leaves the builder a choice, or the code showed a gap. Each is 
 | # | Ruling | Why | If wrong |
 |---|---|---|---|
 | P1 | The plan is made twice: once to know whether and whom to email, once under the calendar's lock after the network lookups. A difference in whom to email is 412 | The planner makes no network call, and a slow lookup must not hold the calendar's lock. The answer engine does the same | A client retries a save |
-| P2 | The journal keeps the content to write (the normalised body, SEQUENCEs set), not the sync operations; a retry plans it again on the rows Proton holds then | Operations are sealed to row IDs and keys that may have changed | A change made in Proton's web app between the email and a retried write is overwritten by what guests were told |
+| P2 | The journal keeps the content to write (the normalised body, SEQUENCEs set), not the sync operations; a retry plans it again on the rows Proton holds then | Operations are sealed to row IDs and keys that may have changed | Narrowed: a change that guests see, made in Proton's web app between the email and the write at a SEQUENCE at or above the one the emails say, wins: nothing is written, and the activity says so. A lower one is overwritten by what guests were told, and the activity says that too. That the web app raises SEQUENCE and emails the guests is read from source, not measured |
 | P3 | The calendar's lock is held from the second plan to the write | Another save or a sync pass between the email and the write would need a merge | That calendar's sync waits for the whole run, the create, the emails and the write: about 470 s at most, with Proton at its slowest (SPEC §8.1's sum, less the lookups, the turn and the first preparation). Another save there gets 503 after its 20 s |
 | P4 | `SCHEDULE-AGENT=CLIENT` or `NONE` on an added guest is stored on its `ATTENDEE` line and served back | RFC 6638 §7.1 is about the guest, not one save; not stored, the next save would email them | A parameter Proton's web app may drop on its own edit: that guest is then emailed |
 | P5 | Between this plan and 172, an agent's change to a meeting with guests saves without telling them, as today | §11's `invite` capability does not exist yet | Said in the pull request |
@@ -459,7 +459,8 @@ func TestInviteRestartAtEachStep(t *testing.T) {
 	// guests told; if none did, Proton is as before the save; the journal ends empty
 }
 func TestInviteRetriedWriteOverWebEdit(t *testing.T) {
-	// told, write failed, the title edited in the web app meanwhile: the retry writes what guests were told (P2)
+	// told, write failed, the meeting changed in the web app meanwhile: at a lower SEQUENCE the retry writes what guests
+	// were told; at the same one or above it writes nothing (P2)
 }
 func TestInviteSwitchOffFinishesWhatLeft(t *testing.T) { /* the two cases of the rule above */ }
 func TestInviteCalendarGone(t *testing.T) { /* the calendar deleted after the email: the run ends, with an activity entry */ }

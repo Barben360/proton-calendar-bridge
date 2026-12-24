@@ -75,6 +75,7 @@ State at v0.3.0 and the review-fix series that followed it (2026-11-22). M1 to M
     - Whether Proton takes a new rule on a series while a changed date it keeps matches no date of that rule, and a changed date of the new rule before the series has it.
     - What Proton does with a guest's answer whose SEQUENCE is above or below the row's, and with an answer to a date that was cancelled then put back.
     - Whether an edit in the web app keeps the `SCHEDULE-AGENT` of a guest, and how the web app shows a meeting pcb wrote.
+    - Whether a change made in the web app to a meeting pcb wrote still emails its guests, and raises SEQUENCE when it moves the meeting (both read from source): pcb relies on it to forget those not told, and to leave such a change alone when a save of its own comes late.
   - For the live check, about calendar apps and guests:
     - How the emails of a series and of one date show in Gmail, Outlook and Proton, a moved date told before a series email that only cancels another included.
     - What Thunderbird and Apple Calendar show for `SCHEDULE-STATUS=5.1`.
@@ -83,16 +84,23 @@ State at v0.3.0 and the review-fix series that followed it (2026-11-22). M1 to M
   - Accepted limits a person could meet:
     - While a save is unfinished, its meeting takes no other (503): up to about a day when Proton answers but keeps failing, longer when it cannot be reached.
     - While a save sends its emails, the calendar's other saves wait, and are a 503 after 20 s.
-    - A change made in the web app while a save is unfinished is overwritten by what the guests were told. A guest who accepts the new time in that window with the answer they already had has it put back to "not answered".
+    - A change made in the web app while a save is unfinished wins when it is as new for the guests as what the save told them (by SEQUENCE), and the save is then lost, also for what the web app did not change; an older one is replaced. The activity says which, but is not shown yet (https://github.com/Barben360/proton-calendar-bridge/issues/171). Emails the save still has to send leave all the same.
+    - A new meeting edited in the web app between its invitations and its write has no guests there yet: the edit wins all the same, the meeting stays without them, and the activity's entry holds their addresses.
+    - A guest who accepts the new time while the save is unfinished, with the answer they already had, has it put back to "not answered".
     - A stop of pcb right between recording a send and making it leaves that guest not told. One between two records can repeat a line of the activity.
-    - Up to four unsent drafts per save can stay in Proton Mail when Proton does not say whether it made them.
+    - Unsent drafts can stay in Proton Mail when Proton does not say whether it made them, or does not delete one: one per email at the save, then up to four more once taken up.
     - Changes made while the switch was off, and dates cancelled in the web app, are not known to pcb: a guest's calendar may ignore a later email about such a date.
+    - A guest added after a date was changed and put back has it at a lower number than the others: if that date then gets a row for its alarms alone, their answer to it may be dropped (SPEC §9).
     - A series all of whose dates are deleted counts as over: its guests are told nothing more.
     - After a date is deleted and a guest taken off, adding somebody later sends those who stay one update that changes nothing.
-    - Changed dates whose series is gone can only be deleted, and past six at once nobody is told.
+    - Changed dates whose series is gone can only be deleted, all together, and past six at once nobody is told. Their alarms can still change.
     - An app that sends back an occurrence with the guests it had before the series' changed gets `pcb:attendee-change` until it reads the meeting again.
     - An address at a domain that does not exist is not refused: Proton takes the email, and only the bounce in the mailbox says so (`spec/experiments/E24-organizer-live.md`, F2).
     - An agent's change to a meeting with guests still tells them nothing.
+    - A save through an agent or a compatibility URL keeps no number of a date it drops, so a guest's calendar may ignore a later email about it: to settle with the agents' part (https://github.com/Barben360/proton-calendar-bridge/issues/172).
+  - To choose with the alerts, before anything turns invites on (https://github.com/Barben360/proton-calendar-bridge/issues/171):
+    - The activity does not name the guests yet, though its entries hold their addresses.
+    - A guest who stays and whom Proton cannot send to counts as not told when a save taken up later finds it, and is only in the activity when the save itself does: one rule is needed.
 - Several accounts are fake-only by the author's choice (2026-11-12: no second Proton test account): two users on `protontest` prove the routing, isolation, side-by-side serving and one account's CAPTCHA not stalling another; nothing live exercises two real sessions (Proton's per-session rate limits and the shared login guard under real latency are assumed).
 - M2 live session (E04, E05, E07): `pcb-lab probe feed` is built; the run (`spec/HUMAN-CHECKS.md`, "M2 live session") took place on 2026-11-13 and is not written up yet, so the experiments are still source-based. Markers on the feed, cursors, ETag stay `[assumed]` until the write-up.
 - E06 (rate limits) is **dropped** (decision 2026-11-14): deliberate bursts on the only test account would risk locking it for a number the design does not need, since pcb already paces itself (4 requests a second, burst 8, pages of 100) and honours `Retry-After`; no 429 or `Retry-After` appeared in any recorded live run (about 20 logins, the M2 watch, steps 6 and 7, the 2026-11-14 cold sync). A 429 met later is handled and logged; revisit only if one shows up. E16 is not started (SPEC §17). E12 to E14 are written up; their live run (step 6) is done (2026-11-13; 2026-11-14 report).

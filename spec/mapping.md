@@ -64,7 +64,7 @@ Single-valued properties (`UID`, `DTSTAMP`, `DTSTART`, `DTEND`, `DURATION`, `RRU
 | `RDATE` | refused | | `pcb:rdate`: no Proton equivalent |
 | `EXRULE` | refused | | `pcb:exrule`: no Proton equivalent |
 | `SEQUENCE` | routed (maybe transformed) | SS | 1 to 9 digits, else `pcb:bad-data`; written bare (`SEQUENCE:n`, a parameter is a Proton 500, research A.4); value rules in §6 |
-| `ORGANIZER` | routed | SS | a new exception of a series with attendees takes the master's line; another address there → `pcb:attendee-change` (§7); with invites on, a meeting's is always the calendar's address, with its display name (§7) |
+| `ORGANIZER` | routed | SS | a new exception of a series with attendees takes the master's line; another address there → `pcb:attendee-change` (§7); with invites on, a meeting's is the calendar's address, with its display name, once something guests know changes; until then the stored line stays (§7) |
 | `X-PM-CONFERENCE-ID` | routed | SS | M4-R6 |
 | `STATUS` | routed | CS | `STATUS:TENTATIVE` stripped (Proton refuses it with 2000, research A.4); CONFIRMED and CANCELLED kept |
 | `TRANSP` | routed | CS | |
@@ -177,8 +177,8 @@ Attendees: adding or removing one (compared by address, case-folded) is `pcb:att
 
 | Line | What pcb writes |
 |---|---|
-| `ORGANIZER` | the calendar's address, with its display name as `CN`, whatever address of the account the body names; another person's, on an event with attendees → `pcb:invitation` |
-| `ATTENDEE` of the account | dropped, under any spelling of its addresses: never stored, never emailed |
+| `ORGANIZER` | the calendar's address, with its display name as `CN`, whatever address of the account the body names; the stored line stays while nothing guests know changes; another person's, on an event with attendees → `pcb:invitation` |
+| `ATTENDEE` of the account | under any spelling of its addresses: never added, never emailed; one already stored stays |
 | `ATTENDEE` added | `CN` (the address when absent), `ROLE=REQ-PARTICIPANT` unless the body says `OPT-PARTICIPANT`, `RSVP=TRUE`, `X-PM-TOKEN` (the SHA-1 of the UID and of Proton's canonical form of the address), and its `SCHEDULE-AGENT` when it is `CLIENT` or `NONE`. Two spellings of one address are one guest. One without an email address → `pcb:attendee-change` |
 | `ATTENDEE` kept | the stored line, as with the switch off |
 | `ATTENDEE` removed | the line goes from the row, and from every occurrence that has the series' guests |
