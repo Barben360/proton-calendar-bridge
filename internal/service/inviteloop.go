@@ -107,7 +107,7 @@ func (l *Local) settleInvite(ctx context.Context, id string, all bool) {
 		return
 	}
 	defer unlock()
-	asked := l.inviteAsks.take(id)
+	asked, byPass := l.inviteAsks.take(id)
 	run := l.runByID(id)
 	if run == nil {
 		return
@@ -116,8 +116,11 @@ func (l *Local) settleInvite(ctx context.Context, id string, all bool) {
 	if !due && !asked {
 		return
 	}
-	ctx = withTry(ctx, &inviteTry{asked: !due, passed: l.inviteAsks.passedSince(run)})
+	t := &inviteTry{asked: !due, byPass: byPass && !due, passed: l.inviteAsks.passedSince(run)}
+	ctx = withTry(ctx, t)
+	defer func() { l.inviteAsks.tried(id, t, l.o.Now()) }()
 	err = serveGuarded(l.serveLog(), "an unfinished save of a meeting", func() error { return l.resumeInvite(ctx, run) })
+	t.hung = t.hung || waitedOut(ctx, err)
 	if err == nil || ctx.Err() != nil {
 		return
 	}
@@ -316,6 +319,7 @@ func lastTry(ctx context.Context, run *store.InviteRun, err error) bool {
 func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step store.InviteStep, cause error) {
 	last, t := false, tryOf(ctx)
 	counts, offline := t.failed(ctx, cause)
+	t.hung = waitedOut(ctx, cause)
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
 		again := r.Step == step
 		if !again {

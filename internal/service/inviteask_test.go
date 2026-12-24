@@ -430,3 +430,74 @@ func TestInviteLostDraftThenOffline(t *testing.T) {
 		t.Errorf("Proton holds %q, want the save", h.value("SUMMARY"))
 	}
 }
+
+// A pass gets through every minute and the save's own call hangs: each try holds
+// what is sent for the account until its budget ends, so those a pass asks for are
+// further and further apart, until Proton answers one again. A save refused
+// meanwhile still has one made at once.
+func TestInvitePassesSpaceTriesThatHang(t *testing.T) {
+	t.Parallel()
+	a := looping(t, inviteOptions{guests: []string{bob}, start: base + 30*24*3600})
+	var mu sync.Mutex
+	tries, answers, reads, refused := 0, false, 0, false
+	a.hanging(func(req *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !a.isReadBack(req) {
+			return false
+		}
+		if refused { // the save to refuse reads the meeting first
+			refused = false
+			return false
+		}
+		tries++
+		return true
+	})
+	a.mu.Lock()
+	hangs := a.on
+	a.on = func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		if reads++; !a.isReadBack(req) || !answers {
+			reads = 0
+		}
+		answered := reads == 1 // then its budget ends
+		mu.Unlock()
+		if answered {
+			return protonSays(req, http.StatusServiceUnavailable, 0), nil
+		}
+		return hangs(req)
+	}
+	a.mu.Unlock()
+	wantAnswer(t, a.save(t, titled(a.body(t))), http.StatusNoContent, "")
+	if got := a.waited(t, 4); !slices.Equal(got, schedule(4)) {
+		t.Fatalf("the worker waited %v, want %v", got, schedule(4))
+	}
+	// 30 s, 2 min, then 10 min after the last; the refused save's; the scheduled one,
+	// which Proton answers, as it does the next; then as at the start.
+	want := []int{1, 2, 4, 14, 20, 60, 61, 62, 63, 65}
+	for minute := 1; minute <= 66; minute++ {
+		mu.Lock()
+		before := tries
+		answers, reads, refused = minute == 60 || minute == 61, 0, minute == 20
+		mu.Unlock()
+		a.clk.advance(time.Minute)
+		if minute == 20 {
+			a.refusedForNow(t)
+		} else {
+			a.s.next(t, false)
+		}
+		due := 0
+		if slices.Contains(want, minute) {
+			due = 1
+			a.rests(t)
+		} else { // nothing woke the worker
+			a.later(t, 0)
+		}
+		mu.Lock()
+		made := tries - before
+		mu.Unlock()
+		if made != due {
+			t.Fatalf("%d tries at minute %d, want %d", made, minute, due)
+		}
+	}
+}
