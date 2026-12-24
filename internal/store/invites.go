@@ -193,6 +193,7 @@ type NotTold struct {
 // they hold of the meeting, or of the occurrence, is not what Proton holds.
 type Reached struct {
 	Email        string
+	Token        string // their X-PM-TOKEN, one for all the spellings of their address; "": not known
 	RecurrenceID *int64 // the occurrence they were told about; nil: the series, or the single meeting
 	Maybe        bool   // whether the email left is not known
 	Off          bool   // they are not on the meeting, as Proton held it with Seen

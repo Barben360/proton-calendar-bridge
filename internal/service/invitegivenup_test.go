@@ -408,3 +408,67 @@ func TestNotToldSeenByAnotherVersion(t *testing.T) {
 		t.Errorf("recorded %q, want %q again", got, seen)
 	}
 }
+
+// A guest invited by a save given up, then added under another spelling of their
+// address: one guest, who holds what Proton does, so nothing is left to alert of or
+// to tell them.
+func TestInviteGivenUpGuestRespelt(t *testing.T) {
+	t.Parallel()
+	const eve, respelt = "eve.d@gmail.com", "eved@gmail.com"
+	adds := func(email string) func(*testing.T, string) string {
+		return func(_ *testing.T, body string) string { return adding(body, sent(email)) }
+	}
+	for name, tc := range map[string]struct {
+		again func(*testing.T, *inviteRig)
+		sent  []string // by the next save that emails a guest
+	}{
+		"added again": {
+			func(t *testing.T, a *inviteRig) {
+				n := len(a.emails())
+				wantAnswer(t, a.save(t, adds(respelt)(t, a.body(t))), http.StatusNoContent, "")
+				if got, want := a.numbered(t, n), []string{"update:" + bob + "," + cat + "#1", "request:" + respelt + "#1"}; !slices.Equal(got, want) {
+					t.Errorf("sent %v, want %v", got, want)
+				}
+			},
+			[]string{"request:" + dora + "#1"},
+		},
+		"added in the web app": {
+			func(t *testing.T, a *inviteRig) {
+				a.webGuests(t, adds(respelt)(t, a.body(t)))
+				a.s.next(t, false)
+			},
+			nil,
+		},
+		"added again, given up again": {
+			func(t *testing.T, a *inviteRig) {
+				a.givenUp(t, adds(respelt))
+				a.wantShown(t, service.StageNotRecorded, bob, cat, respelt)
+				n := len(a.emails())
+				wantAnswer(t, a.remove(t), http.StatusNoContent, "")
+				if got, want := a.numbered(t, n), []string{"cancel:" + bob + "," + cat + "," + respelt + "#2"}; !slices.Equal(got, want) {
+					t.Errorf("sent %v, want %v", got, want)
+				}
+			},
+			nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := looping(t, inviteOptions{guests: []string{bob, cat}, seed: withDora, start: base + 30*24*3600})
+			a.givenUp(t, adds(eve))
+			a.wantShown(t, service.StageNotRecorded, eve)
+			tc.again(t, a)
+			if got := a.invitesShown(t); len(got) != 0 {
+				t.Errorf("Health still says %+v", got)
+			}
+			if tc.sent == nil {
+				return
+			}
+			n := len(a.emails())
+			wantAnswer(t, a.save(t, inviting(t, a.body(t))), http.StatusNoContent, "")
+			if got := a.numbered(t, n); !slices.Equal(got, tc.sent) {
+				t.Errorf("sent %v, want %v: %s knows it all", got, tc.sent, respelt)
+			}
+		})
+	}
+}

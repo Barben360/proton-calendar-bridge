@@ -5,7 +5,9 @@ package service
 // them too, above every number they were told, and Health names them until then.
 
 import (
+	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -48,13 +50,15 @@ func recordGivenUp(log *store.InviteLog, id string, ev eventSeen, now time.Time)
 		}
 		for _, g := range leftToReach(x.Reached, &r) {
 			j := slices.IndexFunc(r.Reached, func(o store.Reached) bool {
-				return strings.EqualFold(o.Email, g.Email) && sameDate(o.RecurrenceID, g.RecurrenceID)
+				return (strings.EqualFold(o.Email, g.Email) || o.Token != "" && o.Token == g.Token) && sameDate(o.RecurrenceID, g.RecurrenceID)
 			})
 			if j < 0 {
 				r.Reached = append(r.Reached, g)
-			} else {
-				r.Reached[j].Maybe = r.Reached[j].Maybe && g.Maybe // what is sure stays so
+				continue
 			}
+			o := &r.Reached[j]
+			o.Maybe = o.Maybe && g.Maybe // what is sure stays so
+			o.Token = cmp.Or(o.Token, g.Token)
 		}
 	}
 	endRuns(log, older)
@@ -66,19 +70,60 @@ func recordGivenUp(log *store.InviteLog, id string, ev eventSeen, now time.Time)
 // sameDate reports whether a and b are one occurrence, or both the series.
 func sameDate(a, b *int64) bool { return a == b || a != nil && b != nil && *a == *b }
 
+// guestTokens is the X-PM-TOKEN of each guest of ev, by lower-case address: it
+// stands on the canonical one, so two spellings of an address have the same.
+func guestTokens(ev ical.Component) map[string]string {
+	out := map[string]string{}
+	for _, p := range ev.Props() {
+		if token, _ := p.Param("X-PM-TOKEN"); token != "" && strings.EqualFold(p.Name, "ATTENDEE") {
+			out[strings.ToLower(calAddress(p.Value))] = token
+		}
+	}
+	return out
+}
+
+// writtenTokens is guestTokens for the guests run writes.
+func writtenTokens(run *store.InviteRun) map[string]string {
+	out := map[string]string{}
+	body, err := ical.ParseJournalled(run.Body)
+	if run.Body == nil || err != nil {
+		return out // a delete; pcb wrote any other: it can be read
+	}
+	if body.Master != nil {
+		maps.Copy(out, guestTokens(body.Master.Comp))
+	}
+	for _, we := range body.Exceptions {
+		maps.Copy(out, guestTokens(we.Comp))
+	}
+	return out
+}
+
+// sameGuest reports whether email, as tokens knows it, is g under this spelling or
+// another.
+func sameGuest(g store.Reached, email string, tokens map[string]string) bool {
+	return strings.EqualFold(g.Email, email) || g.Token != "" && tokens[strings.ToLower(email)] == g.Token
+}
+
+// has reports whether g is a guest of e.
+func (e eventSeen) has(g store.Reached) bool {
+	return slices.ContainsFunc(e.guests, func(email string) bool { return sameGuest(g, email, e.tokens) })
+}
+
 // reachedBy are the guests who hold something else than Proton, as ev has it, by
 // an email of run: one that left, or may have. Of a run Proton holds, only those
 // who may not have been told.
 func reachedBy(run *store.InviteRun, ev eventSeen) (out []store.Reached) {
+	tokens := writtenTokens(run)
 	for _, e := range run.Emails {
 		may := unsettled(e)
 		if !may && (e.Outcome != store.InviteOutcomeSent || run.Step == store.InviteStepWritten) {
 			continue
 		}
 		for _, email := range e.To {
-			g := store.Reached{Email: email, RecurrenceID: e.RecurrenceID, Maybe: may, Off: e.Kind == store.InviteEmailInvitation, Seen: ev.digest(e.RecurrenceID)}
+			key := strings.ToLower(email)
+			g := store.Reached{Email: email, Token: cmp.Or(tokens[key], ev.tokens[key]), RecurrenceID: e.RecurrenceID, Maybe: may, Off: e.Kind == store.InviteEmailInvitation, Seen: ev.digest(e.RecurrenceID)}
 			if ev.known {
-				g.Off = !containsFold(ev.guests, email)
+				g.Off = !ev.has(g)
 			}
 			if g.Off && e.Kind == store.InviteEmailCancel && !may {
 				continue // told they are out, and they are
@@ -92,9 +137,11 @@ func reachedBy(run *store.InviteRun, ev eventSeen) (out []store.Reached) {
 // leftToReach are those of reached whom no email of run, one that surely left,
 // told of the meeting, or of their occurrence.
 func leftToReach(reached []store.Reached, run *store.InviteRun) []store.Reached {
+	tokens := writtenTokens(run)
 	return slices.DeleteFunc(slices.Clone(reached), func(g store.Reached) bool {
 		return slices.ContainsFunc(run.Emails, func(e store.InviteEmail) bool {
-			return e.Outcome == store.InviteOutcomeSent && containsFold(e.To, g.Email) && (e.RecurrenceID == nil || sameDate(e.RecurrenceID, g.RecurrenceID))
+			return e.Outcome == store.InviteOutcomeSent && (e.RecurrenceID == nil || sameDate(e.RecurrenceID, g.RecurrenceID)) &&
+				slices.ContainsFunc(e.To, func(email string) bool { return sameGuest(g, email, tokens) })
 		})
 	})
 }
@@ -139,7 +186,7 @@ func toldBy(run *store.InviteRun) (told []store.LastTold) {
 // added or took off included. stranger: g ends without having been told, invited
 // and not on the meeting.
 func stillReached(g store.Reached, ev eventSeen, ours bool) (now store.Reached, stays, stranger bool) {
-	switch on := containsFold(ev.guests, g.Email); {
+	switch on := ev.has(g); {
 	case ev.gone:
 		return g, false, g.Off
 	case !ev.known:
@@ -209,7 +256,7 @@ func (pl *planner) strangers(uid string, stored, guests []guest) []guest {
 	var out []guest
 	for _, g := range pl.d.Reached {
 		key, _ := pl.canonical(g.Email)
-		s := guest{line: addedLine(ical.Property{}, g.Email, mail.AttendeeToken(uid, key)), email: g.Email, key: key}
+		s := guest{line: addedLine(ical.Property{}, g.Email, cmp.Or(g.Token, mail.AttendeeToken(uid, key))), email: g.Email, key: key}
 		if !pl.self(g.Email) && !slices.ContainsFunc(slices.Concat(stored, guests, out), s.is) {
 			out = append(out, s)
 		}
@@ -223,7 +270,8 @@ func (pl *planner) strangers(uid string, stored, guests []guest) []guest {
 func (pl *planner) behind(g guest, told []*seriesDate) bool {
 	return pl.missed(g) || slices.ContainsFunc(pl.d.Reached, func(r store.Reached) bool {
 		key, _ := pl.canonical(r.Email)
-		if !strings.EqualFold(r.Email, g.email) && key != g.key {
+		token, _ := g.line.Param("X-PM-TOKEN")
+		if key != g.key && !sameGuest(r, g.email, map[string]string{strings.ToLower(g.email): token}) {
 			return false
 		}
 		return r.RecurrenceID == nil || !slices.ContainsFunc(told, func(o *seriesDate) bool { return o.rid == *r.RecurrenceID })

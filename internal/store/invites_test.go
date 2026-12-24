@@ -78,7 +78,7 @@ func TestInvitesRoundTrip(t *testing.T) {
 			LastTold: []store.LastTold{{Run: "r1", UID: "uid-1", RecurrenceID: &rid, Sequence: 3, GivenUp: true, Until: at(10)}},
 			Created:  []store.InviteRow{{ID: "row-1", ETag: "v1"}},
 			Started:  at(2), NextTry: at(3), Ends: at(4), Attempts: 2, Refused: 1, Unreached: 3, Unanswered: 1, Unrecorded: true, GivenUp: at(3), Offline: true, Tried: at(2), Seen: "a digest",
-			Reached: []store.Reached{{Email: "reached@example.test", RecurrenceID: &rid, Maybe: true, Off: true, Seen: "a digest"}},
+			Reached: []store.Reached{{Email: "reached@example.test", Token: "a token", RecurrenceID: &rid, Maybe: true, Off: true, Seen: "a digest"}},
 		}},
 		NotTold: []store.NotTold{{
 			CalendarID: "cal2", UID: "uid-2", Title: "Other meeting", Email: "untold@example.test",

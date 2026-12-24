@@ -7,6 +7,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -211,7 +212,7 @@ func (l *Local) reviewEvent(ctx context.Context, w *write, uid string, why revie
 			}
 			if why.by != nil { // one its email did not reach is named as not told
 				r.Reached = slices.DeleteFunc(slices.Clone(r.Reached), func(g store.Reached) bool {
-					return slices.ContainsFunc(list, func(n store.NotTold) bool { return untold(n) && !n.Added && strings.EqualFold(n.Email, g.Email) })
+					return slices.ContainsFunc(list, func(n store.NotTold) bool { return untold(n) && !n.Added && sameGuest(g, n.Email, ev.tokens) })
 				})
 			}
 			now, stays, strangers := reviewGivenUp(r, ev, why.ours, why.by)
@@ -258,10 +259,11 @@ func stillNotTold(n store.NotTold, ev eventSeen, ours bool) (store.NotTold, bool
 
 // eventSeen is what the guests of an event see of it, as Proton holds it.
 type eventSeen struct {
-	gone   bool     // it is no more
-	known  bool     // whether every row could be read
-	guests []string // of any row
-	series string   // a digest of the series, or the single meeting; "": only dates of it are stored
+	gone   bool              // it is no more
+	known  bool              // whether every row could be read
+	guests []string          // of any row
+	tokens map[string]string // the X-PM-TOKEN of each, by lower-case address
+	series string            // a digest of the series, or the single meeting; "": only dates of it are stored
 	dates  map[int64]string
 }
 
@@ -287,7 +289,7 @@ func (e eventSeen) digest(rid *int64) string {
 }
 
 func seenOf(g Group) eventSeen {
-	out := eventSeen{known: true, dates: map[int64]string{}}
+	out := eventSeen{known: true, dates: map[int64]string{}, tokens: map[string]string{}}
 	for _, r := range g.Rows {
 		ev, err := ical.MergeEvent(texts(r.Event.Parts))
 		if r.Placeholder || err != nil {
@@ -298,6 +300,7 @@ func seenOf(g Group) eventSeen {
 				out.guests = append(out.guests, calAddress(p.Value))
 			}
 		}
+		maps.Copy(out.tokens, guestTokens(ev))
 		if as, ok := ical.Normalised(ev); ok {
 			ev = as
 		}
