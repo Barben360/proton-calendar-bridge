@@ -1778,7 +1778,7 @@ func TestLoginKeepsTheMailSwitches(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name  string
-		again func(t *testing.T, e *env) // the login over a session with both switches on
+		again func(t *testing.T, e *env) // the login over a session with the three switches on
 		phase store.Phase
 	}{
 		{"signed in again", func(t *testing.T, e *env) { e.signIn(t) }, store.PhaseReady},
@@ -1811,15 +1811,15 @@ func TestLoginKeepsTheMailSwitches(t *testing.T) {
 			e := newEnv(t, protontest.Options{})
 			e.loginUnattended(t, false)
 			if err := store.UpdateState(e.dirs.State, func(s *store.State) error {
-				s.Answers, s.Aliases = true, true
+				s.Answers, s.Aliases, s.Invites = true, true, true
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
 			e.clk.advance(2 * time.Minute)
 			c.again(t, e)
-			if st := e.loadState(t); st.Phase != c.phase || !st.Answers || !st.Aliases {
-				t.Errorf("phase %q, answers %v, aliases %v; want %q and both on", st.Phase, st.Answers, st.Aliases, c.phase)
+			if st := e.loadState(t); st.Phase != c.phase || !st.Answers || !st.Aliases || !st.Invites {
+				t.Errorf("phase %q, answers %v, aliases %v, invites %v; want %q and all on", st.Phase, st.Answers, st.Aliases, st.Invites, c.phase)
 			}
 		})
 	}

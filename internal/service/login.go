@@ -486,6 +486,7 @@ func (l *Local) needsCaptcha(ctx context.Context, ce *auth.CaptchaError, last st
 			MCPReadOnly: cur.MCPReadOnly,
 			Answers:     cur.Answers,
 			Aliases:     cur.Aliases,
+			Invites:     cur.Invites,
 			Created:     createdOr(cur, now),
 		}
 	})
@@ -805,7 +806,7 @@ func (l *Local) seal(ctx context.Context, pl *pendingLogin, keyPass []byte, now 
 			AccountID: acc.ID, Phase: store.PhaseReady, Unattended: pl.unattended,
 			LastLogin: now, LastRelogin: pl.last.LastRelogin,
 			Address: loginAddress(cur, pl.username, pl.relogin), CalDAV: cur.CalDAV, MCP: cur.MCP, MCPReadOnly: cur.MCPReadOnly,
-			Answers: cur.Answers, Aliases: cur.Aliases, Created: createdOr(cur, now),
+			Answers: cur.Answers, Aliases: cur.Aliases, Invites: cur.Invites, Created: createdOr(cur, now),
 		}
 		if pl.relogin {
 			st.LastLogin, st.LastRelogin = pl.last.LastLogin, now
