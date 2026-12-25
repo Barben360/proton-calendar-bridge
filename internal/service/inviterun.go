@@ -3,11 +3,12 @@ package service
 // The sending run of a meeting's save (design 2026-12-20-invites §8): the
 // emails to its guests, then the write. Each step is in the journal
 // (invites.sealed) before it is made, so that a run left at any of them can be
-// taken up from the journal alone.
+// taken up from the journal alone (inviteloop.go).
 //
 // The rule it serves: an email is sent at most once, and once one has surely
-// left Proton is written; before that nothing is, and a row made for the
-// occasion is deleted again.
+// left Proton is written, unless somebody changed the meeting there since
+// (invitechanged.go); before that nothing is, and a row made for the occasion is
+// deleted again.
 
 import (
 	"cmp"
@@ -47,11 +48,9 @@ var (
 	// errMeetingGone: the meeting was deleted in Proton after its guests were
 	// told; it is never made again.
 	errMeetingGone = errors.New("the meeting is no longer in Proton")
-	// errInterrupted: pcb stopped while it made the meeting, before any email.
+	// errInterrupted: pcb stopped before any email of the save left. It is never
+	// sent later: the calendar app was not told that the save succeeded.
 	errInterrupted = errors.New("pcb stopped before the guests were emailed")
-	// errMeetingChanged: a meeting made to invite its guests was changed
-	// before any email left.
-	errMeetingChanged = errors.New("the meeting was changed before its guests were emailed")
 	// errMeetingOver: nobody is told of a meeting that is over (design §7.2).
 	errMeetingOver = errors.New("the meeting is over")
 )
@@ -62,17 +61,28 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 	now := l.o.Now()
 	run := &store.InviteRun{
 		ID: rand.Text(), CalendarID: t.w.calID, UID: t.uid, Name: t.name,
-		New: t.plan.Created, Statuses: p.Statuses, Skipped: t.skipped, Known: storedIDs(t.state.group),
+		New: t.plan.Created, Statuses: p.Statuses, Deleted: p.Deleted, Skipped: t.skipped, Filled: p.Filled, Planned: p.Planned, Own: p.Own, Known: storedIDs(t.state.group),
 		Started: now, NextTry: now.Add(answerBackoff(0)), Ends: p.Ends,
 	}
-	if run.New {
-		if len(p.Before) != 1 || p.Before[0].Create == nil {
+	for _, last := range t.plan.LastTold {
+		last.Run = run.ID
+		run.LastTold = append(run.LastTold, last)
+	}
+	for _, op := range p.Before {
+		if op.Create == nil {
+			continue // the series' SEQUENCE, which no undo takes back
+		}
+		stub, err := json.Marshal(*op.Create)
+		if err != nil {
 			return nil, planFault()
 		}
-		var err error
-		if run.Stub, err = json.Marshal(*p.Before[0].Create); err != nil {
-			return nil, planFault()
-		}
+		run.Stubs = append(run.Stubs, stub)
+	}
+	if run.New && len(run.Stubs) == 0 {
+		return nil, planFault()
+	}
+	if p.Cancelled != nil {
+		run.Cancelled = calendarOf([]ical.Component{*p.Cancelled})
 	}
 	if !p.Delete {
 		run.Body = p.Body.Bytes()
@@ -80,19 +90,24 @@ func (l *Local) newInviteRun(t telling) (*store.InviteRun, error) {
 			return nil, planFault()
 		}
 	}
+	run.Tokens = map[string]string{}
 	for _, g := range p.Groups {
 		for _, ev := range g.Events {
+			maps.Copy(run.Tokens, guestTokens(ev))
 			if seq, _ := sequence(ev); p.Delete {
 				run.Sequence = max(run.Sequence, seq)
 			}
 		}
-		e := store.InviteEmail{Kind: emailKinds[g.Kind], To: g.To, RecurrenceID: g.RecurrenceID, Events: calendarOf(g.Events)}
+		e := store.InviteEmail{Kind: emailKinds[g.Kind], To: g.To, RecurrenceID: g.RecurrenceID, NoRow: g.NoRow, Ends: g.Ends, Events: calendarOf(g.Events)}
 		for _, f := range g.Changed {
 			e.Changed = append(e.Changed, string(f))
 		}
 		run.Emails = append(run.Emails, e)
 		organizer, _ := g.Events[0].Get("ORGANIZER")
-		run.From, run.Title = calAddress(organizer.Value), titleOf(g.Events[0])
+		run.From = calAddress(organizer.Value)
+		if g.RecurrenceID == nil || run.Title == "" { // the series' rather than an occurrence's
+			run.Title = titleOf(g.Events[0])
+		}
 	}
 	return run, nil
 }
@@ -130,8 +145,9 @@ func eventsOf(raw []byte) ([]ical.Component, error) {
 // looked up. The account's turn (answerMu) and the calendar's lock (w) are
 // held.
 //
-// It is detached from its caller: a client that hangs up stops nothing. Its
-// error is the client's answer (design §8):
+// A save's is detached from its caller: a client that hangs up stops nothing. One
+// taken up stops at its next step once ctx ends (pcb shuts down), its try not
+// counted. The error is the client's answer (design §8):
 //
 //   - nil once an email left, whatever became of the others and of the write:
 //     what is unsettled stays in the journal, with its next try;
@@ -142,14 +158,24 @@ func eventsOf(raw []byte) ([]ical.Component, error) {
 //     stays;
 //   - that of the meeting's create, before any email, or of the first record.
 //
-// A run left in the journal has one more: what kept Proton from being asked
-// (takeUp, notCalled). Nothing was decided then, whether or not an email had
-// left, and the run stays at its step with its next try.
+// A run left in the journal no email of which may have left ends there as not
+// sent. Another has one more error: what kept Proton from being asked (takeUp,
+// notCalled). Nothing was decided then, and the run stays at its step with its
+// next try, until it is given up (postponeRun).
 func (l *Local) runInvite(ctx context.Context, w *write, run *store.InviteRun, p InviteWrite, book guestBook) error {
-	ctx = WithAccountURL(context.WithoutCancel(ctx))
+	if run.Step == "" {
+		ctx = context.WithoutCancel(ctx)
+	}
+	if ctx.Value(inviteTryKey{}) == nil {
+		ctx = withTry(ctx, &inviteTry{}) // a save's
+	}
+	ctx = l.withRecordBudget(WithAccountURL(ctx))
+	if run.Step == store.InviteStepPrepared || run.Step == store.InviteStepCreated {
+		return l.nothingSent(ctx, w, run, mail.Result{Cause: errInterrupted})
+	}
 	again, err := l.takeUp(ctx, w, run)
 	if err != nil {
-		l.postponeRun(ctx, run, run.Step)
+		l.postponeRun(ctx, run, run.Step, err)
 		return err
 	}
 	if run.Step == "" {
@@ -159,21 +185,13 @@ func (l *Local) runInvite(ctx context.Context, w *write, run *store.InviteRun, p
 			return err
 		}
 	}
-	if run.Step == store.InviteStepPrepared && run.New {
-		if err := l.createMeeting(ctx, w, run, p.Before); err != nil {
+	if run.Step == store.InviteStepPrepared && len(run.Stubs) > 0 {
+		if err := l.createRows(ctx, w, run, p.Before); err != nil {
 			return err
 		}
 	}
 	if run.Step == store.InviteStepPrepared || run.Step == store.InviteStepCreated {
-		err := again.stop(false)
-		if err == nil {
-			err = l.composeEmails(ctx, w, run)
-		}
-		if again.on && errors.Is(err, errNotTried) {
-			l.postponeRun(ctx, run, run.Step)
-			return err
-		}
-		if err != nil {
+		if err := l.composeEmails(ctx, w, run); err != nil {
 			return l.nothingSent(ctx, w, run, mail.Result{Cause: err})
 		}
 	}
@@ -185,6 +203,9 @@ func (l *Local) runInvite(ctx context.Context, w *write, run *store.InviteRun, p
 	if run.Step == store.InviteStepWritten {
 		l.resolveLate(ctx, w, run)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if run.Step == store.InviteStepTold {
 		l.recordInvited(ctx, w, run, book)
 	}
@@ -193,23 +214,32 @@ func (l *Local) runInvite(ctx context.Context, w *write, run *store.InviteRun, p
 
 // takenUp is what a run left in the journal finds; the zero value is a save's.
 type takenUp struct {
-	on            bool
-	gone, changed bool // its meeting; changed: one made for the occasion
-	over          bool
-	drafts        error // why no draft is asked for any more (draftTries)
+	on     bool
+	gone   bool // its meeting
+	over   bool
+	drafts error // why no draft is asked for any more (draftTries, giveUpTries)
+}
+
+// about is t for e: the one occurrence it is about may be over before the
+// meeting is.
+func (t takenUp) about(e store.InviteEmail, now time.Time) takenUp {
+	t.over = t.over || t.on && !e.Ends.IsZero() && !now.Before(e.Ends)
+	return t
 }
 
 // stop is why an email whose send was never called is given up: its meeting is
-// over, or gone (whose delete is told all the same), or, before any left, is no
-// longer the one pcb made, or Proton makes no drafts. nil: it is sent.
+// over, or gone (whose delete is told all the same), or none left before it
+// (left), or Proton makes no drafts. nil: it is sent.
 func (t takenUp) stop(left bool) error {
 	switch {
+	case !t.on:
+		return nil
 	case t.over:
 		return errMeetingOver
+	case !left:
+		return errInterrupted
 	case t.gone:
 		return errMeetingGone
-	case t.changed && !left:
-		return errMeetingChanged
 	}
 	return t.drafts
 }
@@ -222,33 +252,19 @@ func (l *Local) takeUp(ctx context.Context, w *write, run *store.InviteRun) (tak
 		return takenUp{}, nil
 	}
 	t := takenUp{on: true, over: !run.Ends.IsZero() && !l.o.Now().Before(run.Ends)}
-	switch run.Step {
-	case store.InviteStepPrepared:
-		if run.New { // it is undone, never sent
-			return t, nil
-		}
-	case store.InviteStepCreated, store.InviteStepSending:
-	default:
-		return t, nil
-	}
-	if t.over || !slices.ContainsFunc(run.Emails, notCalled) {
-		return t, nil
+	if run.Step != store.InviteStepSending || run.Body == nil || t.over || !mayBeOut(run) || !slices.ContainsFunc(run.Emails, notCalled) {
+		return t, nil // no email of it is to be sent, or whatever became of its meeting
 	}
 	ctx, cancel := context.WithTimeout(ctx, readBackTimeout)
 	defer cancel()
-	g, live, err := l.refreshRows(ctx, w, run.UID)
-	if err != nil {
-		return t, err
-	}
-	t.gone = !live && run.Body != nil
-	if live && run.New {
-		own, others, err := l.stubRows(w, g, run)
-		if err != nil {
-			return t, err
-		}
-		t.changed = others || len(own) == 0
-	}
-	return t, nil
+	_, live, err := l.refreshRows(ctx, w, run.UID)
+	t.gone = !live
+	return t, err
+}
+
+// mayBeOut reports whether an email of run left, or may have.
+func mayBeOut(run *store.InviteRun) bool {
+	return anyLeft(run) || slices.ContainsFunc(run.Emails, unsettled)
 }
 
 // notCalled reports whether e's send was never called.
@@ -257,10 +273,10 @@ func notCalled(e store.InviteEmail) bool {
 }
 
 // updateInvites runs fn on the journal, even when ctx is cancelled, within
-// answersLogTimeout, and only during Serve, as updateAnswers.
+// recordContext, and only during Serve, as updateAnswers.
 func (l *Local) updateInvites(ctx context.Context, fn func(*store.InviteLog) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
-	defer cancel()
+	ctx, done := recordContext(ctx)
+	defer done()
 	return l.onWriter(func(*cache.Cache, *served) error {
 		err := l.invites.Update(ctx, func(log *store.InviteLog) error {
 			if err := fn(log); err != nil || l.inviteFault == nil {
@@ -282,8 +298,13 @@ var errRunGone = errors.New("the save is no longer in progress")
 // of the log too. On an error the journal is left as it was, and run is changed
 // all the same: it is what happened. What became of its guests is counted by
 // the write of the journal that succeeds, this one or a later (countOutcomes,
-// keepCancelled).
+// keepCancelled). At another step, a try starts anew (inviteTry.answered).
 func (l *Local) advanceRun(ctx context.Context, run *store.InviteRun, fn func(*store.InviteRun, *store.InviteLog)) error {
+	defer func(step store.InviteStep) {
+		if run.Step != step {
+			tryOf(ctx).answered.Store(false)
+		}
+	}(run.Step)
 	var next store.InviteRun
 	err := l.updateInvites(ctx, func(log *store.InviteLog) error {
 		i := slices.IndexFunc(log.Runs, func(x store.InviteRun) bool { return x.ID == run.ID })
@@ -314,20 +335,42 @@ func (l *Local) removeRun(ctx context.Context, run *store.InviteRun) error {
 		last.Emails = slices.Clone(run.Emails)
 		l.countOutcomes(&last, log)
 		keepCancelled(&last, log)
-		log.Runs = slices.DeleteFunc(log.Runs, func(x store.InviteRun) bool { return x.ID == run.ID })
+		endRuns(log, func(r store.InviteRun) bool { return r.ID == run.ID })
 		return nil
 	})
 }
 
+// endRuns takes the runs that are over out of log. The numbers their guests may
+// know stay (keepCancelled): nothing takes them back any more.
+func endRuns(log *store.InviteLog, over func(store.InviteRun) bool) {
+	log.Runs = slices.DeleteFunc(log.Runs, func(r store.InviteRun) bool {
+		if !over(r) {
+			return false
+		}
+		for i := range log.LastTold {
+			if log.LastTold[i].Run == r.ID {
+				log.LastTold[i].Run = ""
+			}
+		}
+		return true
+	})
+	log.LastTold = mergeTold(log.LastTold)
+}
+
 // keepCancelled records in log the cancellation of run, a delete, from the
 // moment it may have left until its meeting is over (a series without end: for a
-// year), and takes it back when it did not leave after all.
+// year), and takes it back when it did not leave after all. Of any other run it
+// keeps what no row says (InviteRun.LastTold) alike, each until it is over: once
+// one email left the save is written, and the rows of its dates are gone even if
+// theirs did not.
 func keepCancelled(run *store.InviteRun, log *store.InviteLog) {
-	if run.Body != nil {
+	log.Cancelled = slices.DeleteFunc(log.Cancelled, func(c store.Cancelled) bool { return c.Run == run.ID })
+	log.LastTold = slices.DeleteFunc(log.LastTold, func(d store.LastTold) bool { return d.Run == run.ID })
+	if !anyLeft(run) && !slices.ContainsFunc(run.Emails, unsettled) {
 		return
 	}
-	log.Cancelled = slices.DeleteFunc(log.Cancelled, func(c store.Cancelled) bool { return c.Run == run.ID })
-	if !anyLeft(run) && !slices.ContainsFunc(run.Emails, unsettled) {
+	if run.Body != nil {
+		log.LastTold = append(log.LastTold, run.LastTold...)
 		return
 	}
 	until := run.Ends
@@ -337,30 +380,39 @@ func keepCancelled(run *store.InviteRun, log *store.InviteLog) {
 	log.Cancelled = append(log.Cancelled, store.Cancelled{Run: run.ID, UID: run.UID, Sequence: run.Sequence, Until: until})
 }
 
-// newerThan is the SEQUENCE a new meeting uid starts at, one more than that of
-// its last cancellation; 0 when none is kept. A journal that cannot be opened
-// says of none: a meeting with guests is refused then (inviteUnsettled).
-func (l *Local) newerThan(uid string) (seq int) {
-	log, err := l.invites.Load()
-	if err != nil {
-		return 0
-	}
-	for _, c := range log.Cancelled {
-		if c.UID == uid && !c.Over(l.o.Now()) {
-			seq = max(seq, c.Sequence+1)
+// mergeTold is told with one record of the same thing: its highest SEQUENCE, until
+// the latest end. Those of a run in progress stay apart, as it may take them back.
+func mergeTold(told []store.LastTold) []store.LastTold {
+	var out []store.LastTold
+	for _, d := range told {
+		i := slices.IndexFunc(out, func(o store.LastTold) bool {
+			return o.Run == d.Run && o.UID == d.UID && o.GivenUp == d.GivenUp && sameDate(o.RecurrenceID, d.RecurrenceID)
+		})
+		if i < 0 {
+			out = append(out, d)
+			continue
+		}
+		out[i].Sequence = max(out[i].Sequence, d.Sequence)
+		if d.Until.After(out[i].Until) {
+			out[i].Until = d.Until
 		}
 	}
-	return seq
+	return out
 }
 
-// postponeRun keeps run at step, to be taken up after the backoff.
-func (l *Local) postponeRun(ctx context.Context, run *store.InviteRun, step store.InviteStep) {
-	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
-		r.Step, r.NextTry = step, l.o.Now().Add(answerBackoff(r.Attempts))
-		r.Attempts++
+// keepTold records told, what guests know by a SEQUENCE that no row will say once
+// the write to come is made, although no email of it says so. One that cannot be
+// recorded stops no write that tells nobody.
+func (l *Local) keepTold(ctx context.Context, w *write, told []store.LastTold) {
+	if len(told) == 0 {
+		return
+	}
+	err := l.updateInvites(ctx, func(log *store.InviteLog) error {
+		log.LastTold = mergeTold(append(log.LastTold, told...))
+		return nil
 	})
 	if err != nil {
-		l.serveLog().Warn("the next try of a meeting's save could not be recorded", "calendar", run.CalendarID, "step", step)
+		w.log.Warn("the version of a date its guests were told could not be recorded: they may not get its next change", "calendar", w.calID)
 	}
 }
 
@@ -384,61 +436,6 @@ func (l *Local) noteInvites(ctx context.Context, calID string, entries ...store.
 	}
 }
 
-// createMeeting writes the new meeting of run without its guests (before,
-// InviteWrite.Before) and moves run to InviteStepCreated: the emails name its
-// row. Without before the run was interrupted here: its row, if there is one,
-// goes, as the client was never answered and saves again. The error is the
-// client's answer, the run ended or, when pcb cannot tell whether the row
-// exists, kept.
-func (l *Local) createMeeting(ctx context.Context, w *write, run *store.InviteRun, before []events.Op) error {
-	if len(before) == 0 {
-		return l.nothingSent(ctx, w, run, mail.Result{Cause: errInterrupted})
-	}
-	err := l.sendOps(ctx, w, run.UID, cache.Group{UID: run.UID}, before, false)
-	if err != nil {
-		if mayHaveApplied(err) {
-			kept, undo := l.undoCreate(ctx, w, run)
-			if undo != nil {
-				w.log.Warn("whether a meeting made to invite its guests exists cannot be told yet: it is deleted later", "calendar", w.calID, "cause", inviteCause(undo))
-				l.postponeRun(ctx, run, store.InviteStepPrepared)
-				return err
-			}
-			if kept {
-				l.noteInvites(ctx, w.calID, l.inviteEntry(run.Title, store.ActivityInvitationNotSent, run.Emails[0].To, inviteCause(err)+keptDetail))
-				err = invitationNotSent(true)
-			}
-		}
-		if err := l.removeRun(ctx, run); err != nil {
-			w.log.Warn("a meeting's save that failed could not be dropped from the journal", "calendar", w.calID)
-		}
-		return err
-	}
-	var own []store.InviteRow
-	g, err := l.read(ctx, w, run.UID, "")
-	if err == nil {
-		own, _, err = l.stubRows(w, g.group, run)
-	}
-	if err == nil && len(own) == 0 { // the cache could not store the row
-		var fresh cache.Group
-		back, cancel := context.WithTimeout(ctx, readBackTimeout)
-		fresh, _, err = l.refreshRows(back, w, run.UID)
-		cancel()
-		if err == nil {
-			own, _, err = l.stubRows(w, fresh, run)
-		}
-	}
-	if err == nil && len(own) == 0 {
-		err = notConfirmed()
-	}
-	if err == nil {
-		err = l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) { r.Step, r.Created = store.InviteStepCreated, own })
-	}
-	if err != nil {
-		return l.nothingSent(ctx, w, run, mail.Result{Cause: err})
-	}
-	return nil
-}
-
 // sendOps runs ops, a write of the rows before, as execute does.
 func (l *Local) sendOps(ctx context.Context, w *write, uid string, before cache.Group, ops []events.Op, whole bool) error {
 	p := planned{WritePlan: WritePlan{Ops: ops}}
@@ -458,84 +455,14 @@ func mayHaveApplied(err error) bool {
 		!errors.Is(err, ErrHumanVerification) && !errors.Is(err, api.ErrNotSent) && !errors.Is(err, api.ErrSessionEnded)
 }
 
-// stubRows are the rows of g that run made and nobody changed since: those of
-// Created still under their ETag or, when the create's answer was lost, those
-// not there before that hold the parts it signed (Stub, ruling M4-R37). others:
-// g has rows that are neither these nor Known, one of them edited or an
-// occurrence of the series: somebody's work, and the meeting with it is no
-// longer the run's to delete.
-func (l *Local) stubRows(w *write, g cache.Group, run *store.InviteRun) (own []store.InviteRow, others bool, err error) {
-	if !run.New {
-		return nil, false, nil
-	}
-	made := func(r cache.StoredRow, _ GroupKeys) bool {
-		return slices.Contains(run.Created, store.InviteRow{ID: r.ID, ETag: r.ETag})
-	}
-	if len(run.Created) == 0 {
-		sent, err := stubOf(run.Stub)
-		if err != nil {
-			return nil, false, err
-		}
-		packets := cache.Pin{Shared: sent.SharedKeyPacket, Calendar: sent.CalendarKeyPacket}
-		made = func(r cache.StoredRow, k GroupKeys) bool {
-			return partsHold(events.Row{ID: r.ID, UID: r.UID, Raw: r.Raw}, sent, packets, k)
-		}
-	}
-	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
-		for _, r := range g.Rows {
-			switch {
-			case slices.Contains(run.Known, r.ID):
-			case made(r, k):
-				own = append(own, store.InviteRow{ID: r.ID, ETag: r.ETag})
-			default:
-				others = true
-			}
-		}
-		return nil
-	})
-	return own, others, err
-}
-
-// stubOf reads back InviteRun.Stub: what partsHold compares of it.
-func stubOf(raw []byte) (events.Body, error) {
-	var out events.Body
-	if err := json.Unmarshal(raw, &out.WireEvent); err != nil {
-		return events.Body{}, errors.New("what a meeting was made of cannot be read back")
-	}
-	return out, nil
-}
-
-// undoCreate deletes the rows run made, as Proton has them now: no error when
-// none is left. kept: somebody changed the meeting since, and all of it stays.
-func (l *Local) undoCreate(ctx context.Context, w *write, run *store.InviteRun) (kept bool, err error) {
-	if !run.New {
-		return false, nil
-	}
-	back, cancel := context.WithTimeout(ctx, readBackTimeout)
-	defer cancel()
-	g, _, err := l.refreshRows(back, w, run.UID)
-	if err != nil {
-		return false, err
-	}
-	own, others, err := l.stubRows(w, g, run)
-	if err != nil || others || len(own) == 0 {
-		return others, err
-	}
-	var ops []events.Op
-	for _, r := range own {
-		ops = append(ops, events.Op{Delete: &events.Delete{ID: r.ID}})
-	}
-	return false, l.sendOps(ctx, w, run.UID, g, ops, len(own) == len(g.Rows))
-}
-
 // nothingSent ends run, of which no email left and none will: why is what
 // became of the first. RefuseInvitationNotSent, once the journal says so: until
 // then it may say that the emails are to be sent, so nothing is undone, and
 // their outcome is unknown to the client.
 //
-// The row made for run is deleted, unless somebody changed it: the meeting then
-// stays, without its guests. When it cannot be deleted, the run stays in the
-// journal for that alone.
+// The rows made for run are deleted, unless somebody changed them: the meeting,
+// or the occurrence, then stays, without its guests. When they cannot be
+// deleted, the run stays in the journal for that alone.
 func (l *Local) nothingSent(ctx context.Context, w *write, run *store.InviteRun, why mail.Result) error {
 	detail := inviteCause(why.Cause)
 	if why.DraftLeft {
@@ -544,48 +471,39 @@ func (l *Local) nothingSent(ctx context.Context, w *write, run *store.InviteRun,
 	w.log.Warn("the email to a meeting's guests was not sent: nothing was changed", "calendar", w.calID, "step", run.Step,
 		"cause", detail, "error", unclassified(why.Cause), "draft_left", why.DraftLeft, "delete_cause", deleteCause(why.DeleteErr, inviteCause))
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
-		r.Step, r.Emails[0].Outcome = store.InviteStepSending, store.InviteOutcomeNotSent
+		r.Step, r.Emails[0].Outcome, r.Emails[0].Why = store.InviteStepSending, store.InviteOutcomeNotSent, detail
 	})
 	if err != nil {
-		w.log.Warn("that the guests of a meeting were not emailed could not be recorded: its save goes on later", "calendar", w.calID)
+		w.log.Warn("that the guests of a meeting were not emailed could not be recorded: its save ends later", "calendar", w.calID)
 		l.noteInvites(ctx, w.calID, l.inviteEntry(run.Title, store.ActivityInvitationOutcomeUnknown, run.Emails[0].To,
-			"it was not sent, and pcb could not record it: it may be sent later"))
+			"it was not sent, and pcb could not record it: pcb checks it again"))
 		return invitationUnknown()
 	}
-	return l.undoRun(ctx, w, run, detail)
+	return l.undoRun(ctx, w, run)
 }
 
 // undoRun ends run, whose first email is recorded as not sent, as nothingSent
-// says. detail is why, for the activity; "" when it has said it already.
-func (l *Local) undoRun(ctx context.Context, w *write, run *store.InviteRun, detail string) error {
+// says. The activity says why once.
+func (l *Local) undoRun(ctx context.Context, w *write, run *store.InviteRun) error {
+	first, detail := &run.Emails[0], ""
+	if first.Said != store.InviteOutcomeNotSent {
+		detail = first.Why
+	}
 	kept, err := l.undoCreate(ctx, w, run)
 	if kept {
-		detail = strings.TrimPrefix(detail+keptDetail, "; ")
+		detail = strings.TrimPrefix(detail+keptDetail(run), "; ")
 	}
 	if detail != "" { // before the run goes: nothing would say it after
-		l.noteInvites(ctx, w.calID, l.inviteEntry(run.Title, store.ActivityInvitationNotSent, run.Emails[0].To, detail))
+		l.noteInvites(ctx, w.calID, l.inviteEntry(run.Title, store.ActivityInvitationNotSent, first.To, detail))
+		first.Said = store.InviteOutcomeNotSent
 	}
 	if err != nil {
 		w.log.Warn("a meeting made to invite its guests could not be deleted yet", "calendar", w.calID, "cause", inviteCause(err))
-		l.postponeRun(ctx, run, store.InviteStepSending)
+		l.postponeRun(ctx, run, store.InviteStepSending, err)
 	} else if err := l.removeRun(ctx, run); err != nil {
 		w.log.Warn("a meeting's save that was not sent could not be dropped from the journal", "calendar", w.calID)
 	}
-	return invitationNotSent(kept)
-}
-
-// keptDetail ends the activity's detail of a new meeting undoCreate kept.
-const keptDetail = "; the meeting was changed meanwhile, so it was kept without its guests, who were not invited"
-
-// invitationNotSent refuses a save none of whose emails left. kept: the meeting
-// it made stays (undoCreate).
-func invitationNotSent(kept bool) error {
-	reason := "the email to the guests could not be sent, so the change was not saved"
-	if kept {
-		reason = "the email to the guests could not be sent, and the meeting was changed meanwhile: it was kept without its guests"
-	}
-	return answerFailed(&WriteRefusal{Code: RefuseInvitationNotSent, Status: http.StatusBadGateway, Reason: reason},
-		"save the change again; pcb's log says why it was not sent")
+	return invitationNotSent(run, kept)
 }
 
 // invitationUnknown refuses a save whose first email may have left.
@@ -623,7 +541,7 @@ func (l *Local) writeEmails(run *store.InviteRun, g cache.Group) ([]store.Invite
 			in.Changed = append(in.Changed, mail.Field(f))
 		}
 		for _, ev := range evs {
-			id, err := sharedEventID(g, e.RecurrenceID)
+			id, err := sharedEventID(g, e, ev)
 			if err != nil {
 				return nil, err
 			}
@@ -652,45 +570,34 @@ func mailKind(k store.InviteEmailKind) mail.InviteKind {
 	return 0
 }
 
-// sharedEventID is Proton's ID, the same for every guest, of the row of g an
-// email is about: the exception row at rid, or the master (nil).
-func sharedEventID(g cache.Group, rid *int64) (string, error) {
-	var found *cache.StoredRow
-	for i := range g.Rows {
-		r := &g.Rows[i]
-		same := rid == nil && r.RecurrenceID == nil || rid != nil && r.RecurrenceID != nil && *rid == *r.RecurrenceID
-		if same && (found == nil || r.LastEdit >= found.LastEdit) { // the one the render serves
-			found = r
-		}
-	}
-	var f struct{ SharedEventID string }
-	if found == nil || json.Unmarshal(found.Raw, &f) != nil || f.SharedEventID == "" {
-		return "", errors.New("the event the email is about has no row")
-	}
-	return f.SharedEventID, nil
-}
-
 // sendEmails sends what is left of run's emails, in order, and moves it to
 // InviteStepTold. An email whose send was called is read back, never sent
 // again. While none has left, one that did not ends the run (nothingSent), and
 // one that may have left stops it; after that a failure only leaves its guests
 // untold. t is what a run left in the journal found: an email that must not
 // leave any more is given up, and one that could not be tried stops the run
-// where it is, to go on at its next try.
+// where it is, to go on at its next try, or, at the last one, is given up too:
+// what the others say is then written.
 func (l *Local) sendEmails(ctx context.Context, w *write, run *store.InviteRun, book *guestBook, t takenUp) error {
 	send, cancel := context.WithTimeout(ctx, cmp.Or(l.answerSend, inviteSend))
 	defer cancel()
 	left := false
-	var entries []store.ActivityEntry
 	for i := range run.Emails {
 		var res mail.Result
-		tried, again := !settled(run.Emails[i]), unsettled(run.Emails[i])
+		tried := !settled(run.Emails[i])
 		if tried {
-			var later error
-			if res, later = l.settleEmail(send, w.account, run, i, book, t.on && !t.over, t.stop(left)); later != nil {
+			later := ctx.Err() // pcb stops: the next start goes on
+			for later == nil {
+				at := t.about(run.Emails[i], l.o.Now())
+				if res, later = l.settleEmail(ctx, send, w.account, run, i, book, at.on && !at.over, at.stop(left)); later == nil || t.drafts != nil || !lastTry(ctx, run, later) {
+					break
+				}
+				t.drafts, later = later, nil // this one, and those left
+			}
+			if later != nil {
 				w.log.Warn("the emails to a meeting's guests cannot be sent yet", "calendar", w.calID, "cause", inviteCause(later), "error", unclassified(later))
-				l.postponeRun(ctx, run, store.InviteStepSending)
-				l.noteInvites(ctx, w.calID, entries...)
+				l.sayOutcomes(ctx, run)
+				l.postponeRun(ctx, run, store.InviteStepSending, later)
 				return later
 			}
 			if t.on && lastDraft(run, res) {
@@ -706,52 +613,60 @@ func (l *Local) sendEmails(ctx context.Context, w *write, run *store.InviteRun, 
 			left = true
 		case left:
 		case e.Outcome == store.InviteOutcomeNotSent && !tried:
-			return l.undoRun(ctx, w, run, "")
+			return l.undoRun(ctx, w, run)
 		case e.Outcome == store.InviteOutcomeNotSent:
 			return l.nothingSent(ctx, w, run, res)
 		default:
-			l.postponeRun(ctx, run, store.InviteStepSending)
-			if !again { // said once, whatever the number of tries
-				l.noteInvites(ctx, w.calID, l.emailEntry(run, e, res))
-			}
+			l.sayOutcomes(ctx, run)
+			l.postponeRun(ctx, run, store.InviteStepSending, res.Cause)
 			return invitationUnknown()
 		}
-		if tried {
-			entries = append(entries, l.emailEntry(run, e, res))
-		}
 	}
+	var skipped []store.ActivityEntry
 	if len(run.Skipped) > 0 {
-		entries = append(entries, l.inviteEntry(run.Title, store.ActivityGuestsNotTold, run.Skipped, skippedDetail))
+		skipped = append(skipped, l.inviteEntry(run.Title, store.ActivityGuestsNotTold, run.Skipped, skippedDetail))
 	}
+	l.sayOutcomes(ctx, run, skipped...)
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
-		r.Step, r.Attempts, r.NextTry = store.InviteStepTold, 0, l.o.Now().Add(answerBackoff(0))
+		r.Step, r.NextTry = store.InviteStepTold, l.o.Now().Add(answerBackoff(0))
+		triesAnew(r)
 	})
 	if err != nil {
 		w.log.Warn("a meeting's save could not record that its emails were sent", "calendar", w.calID)
 	}
-	l.noteInvites(ctx, w.calID, entries...)
 	return nil
 }
 
 // skippedDetail is why the activity names a run's Skipped.
 const skippedDetail = "Proton cannot send to them"
 
-// emailEntry is the activity entry of e, just settled as res says.
-func (l *Local) emailEntry(run *store.InviteRun, e *store.InviteEmail, res mail.Result) store.ActivityEntry {
+// sayOutcomes tells the activity, before others, what became of the emails of run
+// that it does not say yet: a run taken up says what one that died did not. The
+// journal knows that it is said with its next write.
+func (l *Local) sayOutcomes(ctx context.Context, run *store.InviteRun, others ...store.ActivityEntry) {
+	var entries []store.ActivityEntry
+	for i := range run.Emails {
+		if e := &run.Emails[i]; e.Said != e.Outcome && (settled(*e) || e.Outcome == store.InviteOutcomeUnknown) {
+			entries = append(entries, l.emailEntry(run, e))
+			e.Said = e.Outcome
+		}
+	}
+	l.noteInvites(ctx, run.CalendarID, append(entries, others...)...)
+}
+
+// emailEntry is the activity entry of what became of e.
+func (l *Local) emailEntry(run *store.InviteRun, e *store.InviteEmail) store.ActivityEntry {
 	switch {
 	case e.Outcome == store.InviteOutcomeSent:
 		kind := map[store.InviteEmailKind]store.ActivityKind{store.InviteEmailCancel: store.ActivityCancellationSent,
 			store.InviteEmailUpdate: store.ActivityUpdateSent, store.InviteEmailInvitation: store.ActivityInvitationSent}[e.Kind]
 		return l.inviteEntry(run.Title, kind, e.To, "")
 	case e.Outcome != store.InviteOutcomeNotSent:
-		return l.inviteEntry(run.Title, store.ActivityInvitationOutcomeUnknown, e.To, inviteCause(res.Cause))
+		return l.inviteEntry(run.Title, store.ActivityInvitationOutcomeUnknown, e.To, e.Why)
 	}
-	detail := inviteCause(res.Cause)
+	detail := e.Why
 	if e.Kind == store.InviteEmailInvitation {
 		detail = "not invited, so not added to the meeting: " + detail
-	}
-	if res.DraftLeft {
-		detail += "; the email's draft is still in Proton Mail"
 	}
 	return l.inviteEntry(run.Title, store.ActivityGuestsNotTold, e.To, detail)
 }
@@ -799,43 +714,62 @@ func (j inviteJournal) Sending(ctx context.Context) error {
 	})
 }
 
-// settleEmail sends run's email i, or reads it back when its send was called
-// already, and records what became of it. stop, when set, is why one never
+// settleEmail sends run's email i within send, or reads it back when its send was
+// called already, and records what became of it. stop, when set, is why one never
 // called is given up instead. resumed: when it could not be tried, or failed
 // before its send was called for a cause that passes, nothing is decided and
-// later is why.
-func (l *Local) settleEmail(ctx context.Context, account string, run *store.InviteRun, i int, book *guestBook, resumed bool, stop error) (res mail.Result, later error) {
-	e := run.Emails[i]
-	switch {
+// later is why; and a guest Proton cannot send to is left out (leaveOutLost). So
+// too for one that would ask for another draft beside the schedule (errDraftNotDue).
+func (l *Local) settleEmail(ctx, send context.Context, account string, run *store.InviteRun, i int, book *guestBook, resumed bool, stop error) (res mail.Result, later error) {
+	switch e := run.Emails[i]; {
 	case unsettled(e):
-		res = l.resolveDraft(context.WithoutCancel(ctx), account, e.DraftID, e.SendAt)
+		res = l.resolveDraft(ctx, account, e.DraftID, e.SendAt)
 	case stop != nil:
-		res = l.giveUpDraft(ctx, account, e.DraftID, stop)
+		if res, later = l.stopDraft(ctx, account, e.DraftID, stop); later != nil {
+			return res, later
+		}
 	default:
-		res = l.sendInvitation(ctx, account, run, i, book, resumed)
-		if resumed && l.passes(ctx, run, i, res) {
+		if resumed {
+			sent, err := l.leaveOutLost(send, account, run, i, book)
+			if err != nil {
+				return mail.Result{}, err
+			}
+			res = sent
+			if e := run.Emails[i]; res.Outcome == 0 && e.Unanswered && e.DraftID == "" && tryOf(ctx).asked {
+				return mail.Result{}, errDraftNotDue
+			}
+		}
+		if res.Outcome == 0 {
+			res = l.sendInvitation(ctx, send, account, run, i, book, resumed)
+		}
+		if resumed && l.passes(send, run, i, res) {
 			if res.DraftID != "" && !res.DraftLeft { // deleted: the next try makes another
 				run.Emails[i].DraftID, run.Emails[i].Outcome = "", ""
 			}
 			if draftUnanswered(res) {
 				run.Unanswered++ // recorded with the next try (postponeRun)
+				run.Emails[i].Unanswered, tryOf(ctx).lost = true, true
 			}
 			return res, res.Cause
 		}
 	}
-	outcome := store.InviteOutcomeUnknown
+	outcome, why := store.InviteOutcomeUnknown, inviteCause(res.Cause)
 	switch res.Outcome {
 	case mail.OutcomeSent:
-		outcome = store.InviteOutcomeSent
+		outcome, why = store.InviteOutcomeSent, ""
 	case mail.OutcomeNotSent:
 		outcome = store.InviteOutcomeNotSent
+		if res.DraftLeft {
+			why += "; the email's draft is still in Proton Mail"
+		}
 	case mail.OutcomeUnknown:
 	}
 	err := l.advanceRun(ctx, run, func(r *store.InviteRun, _ *store.InviteLog) {
 		e := &r.Emails[i]
-		e.Outcome = outcome
+		e.Outcome, e.Why = outcome, why
 		if r.Step == store.InviteStepWritten && e.Kind == store.InviteEmailInvitation && outcome == store.InviteOutcomeNotSent {
-			r.Step, r.Attempts = store.InviteStepTold, 0 // written with its guests, whom another write takes off
+			r.Step = store.InviteStepTold // written with its guests, whom another write takes off
+			triesAnew(r)
 		}
 	})
 	if err != nil {
@@ -846,13 +780,21 @@ func (l *Local) settleEmail(ctx context.Context, account string, run *store.Invi
 
 // passes reports whether res, of run's email i, says only that it could not be
 // sent now: its send was not called, for want of a session, of keys, of a human
-// verification or of an answer of Proton's. Not so the last draft it may ask
+// verification, of the permission to send or of an answer of Proton's. Not so the last draft it may ask
 // for (lastDraft).
 func (l *Local) passes(ctx context.Context, run *store.InviteRun, i int, res mail.Result) bool {
 	if res.Outcome != mail.OutcomeNotSent || !notCalled(run.Emails[i]) || lastDraft(run, res) {
 		return false
 	}
-	return draftUnanswered(res) || errors.Is(res.Cause, errNotTried) || errors.Is(res.Cause, mail.ErrDraftUnread) || humanVerificationAsked(res.Cause) || api.SessionWide(ctx, res.Cause)
+	return draftUnanswered(res) || errors.Is(res.Cause, errNotTried) || errors.Is(res.Cause, mail.ErrDraftUnread) || humanVerificationAsked(res.Cause) ||
+		mailDenied(res.Cause) || api.SessionWide(ctx, res.Cause)
+}
+
+// mailDenied reports whether err is Proton's answer to a session without the mail
+// scope, which only another login gives.
+func mailDenied(err error) bool {
+	var ae *api.Error
+	return errors.As(err, &ae) && ae.Status == http.StatusForbidden && ae.Code == api.CodeInsufficientScope
 }
 
 // draftUnanswered reports whether res is of a draft Proton may have made
@@ -869,9 +811,9 @@ func lastDraft(run *store.InviteRun, res mail.Result) bool {
 
 // sendInvitation sends run's email i, whose send was never called, to its
 // guests, each as book says; those book lacks are looked up. When ctx's time
-// ran out during the send, it is read back here (as sendReply). resumed: a
+// ran out during the send, it is read back here on base (as sendReply). resumed: a
 // draft it could not try to send is left for the next try.
-func (l *Local) sendInvitation(ctx context.Context, account string, run *store.InviteRun, i int, book *guestBook, resumed bool) mail.Result {
+func (l *Local) sendInvitation(base, ctx context.Context, account string, run *store.InviteRun, i int, book *guestBook, resumed bool) mail.Result {
 	e := &run.Emails[i]
 	notTried := func(cause error) mail.Result {
 		cause = errors.Join(errNotTried, cause)
@@ -908,7 +850,7 @@ func (l *Local) sendInvitation(ctx context.Context, account string, run *store.I
 		return mail.Send(ctx, c, from, kr, to, msg, e.DraftID, inviteJournal{l, run, i}, l.o.Now)
 	})
 	if res.Outcome == mail.OutcomeUnknown && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return l.resolveDraft(context.WithoutCancel(ctx), account, e.DraftID, e.SendAt)
+		return l.resolveDraft(base, account, e.DraftID, e.SendAt)
 	}
 	return res
 }
@@ -941,19 +883,18 @@ func (l *Local) completeBook(ctx context.Context, account string, emails []strin
 // another write: run then goes back to InviteStepTold (settleEmail). Else it
 // ends, or waits for the next try.
 func (l *Local) resolveLate(ctx context.Context, w *write, run *store.InviteRun) {
-	var entries []store.ActivityEntry
+	var unread error
 	for i := range run.Emails {
 		if !unsettled(run.Emails[i]) {
 			continue
 		}
-		res, _ := l.settleEmail(ctx, w.account, run, i, &guestBook{}, true, nil)
-		if e := &run.Emails[i]; !unsettled(*e) {
-			entries = append(entries, l.emailEntry(run, e, res))
+		if res, _ := l.settleEmail(ctx, ctx, w.account, run, i, &guestBook{}, true, nil); unsettled(run.Emails[i]) {
+			unread = cmp.Or(unread, res.Cause)
 		}
 	}
-	l.noteInvites(ctx, w.calID, entries...)
+	l.sayOutcomes(ctx, run)
 	if run.Step == store.InviteStepWritten {
-		l.endWritten(ctx, w, run)
+		l.endWritten(ctx, w, run, unread)
 	}
 }
 
@@ -968,34 +909,48 @@ func unsettled(e store.InviteEmail) bool {
 }
 
 // recordInvited makes the write of run, whose emails are over, and ends it. A
-// write that fails, or an email whose outcome is not known, keeps it.
+// write that fails, or an email whose outcome is not known, keeps it. One that a
+// change made in Proton overtook is not made (endOvertaken).
 func (l *Local) recordInvited(ctx context.Context, w *write, run *store.InviteRun, book guestBook) {
-	err := l.writeInvited(ctx, w, run, book)
-	if err != nil {
-		w.log.Warn("the guests of a meeting were told, and the change is not in Proton", "calendar", w.calID,
-			"cause", inviteCause(err), "error", unclassified(err), "over", errors.Is(err, errMeetingGone))
-		detail := inviteCause(err)
-		if errors.Is(err, errMeetingGone) {
-			detail = errMeetingGone.Error()
-		}
-		if run.Attempts == 0 || errors.Is(err, errMeetingGone) { // said once, whatever the number of tries
-			l.noteInvites(ctx, w.calID, l.inviteEntry(run.Title, store.ActivityInvitationNotRecorded, nil, detail))
-		}
-	}
-	switch {
+	var overtaken overtakenError
+	switch err := l.writeInvited(ctx, w, run, book); {
 	case err == nil:
-		l.endWritten(ctx, w, run)
+		l.sayReplaced(ctx, run)
+		l.endWritten(ctx, w, run, nil)
+	case errors.As(err, &overtaken):
+		l.endOvertaken(ctx, w, run, overtaken.now)
 	case errors.Is(err, errMeetingGone):
+		l.sayUnrecorded(ctx, run, err)
 		l.endRun(ctx, w, run)
 	default:
-		l.postponeRun(ctx, run, store.InviteStepTold)
+		l.notRecorded(ctx, run, err)
 	}
 }
 
-// endWritten ends run, which Proton holds, unless an email of it is unsettled.
-func (l *Local) endWritten(ctx context.Context, w *write, run *store.InviteRun) {
+// notRecorded keeps run, whose emails are over and whose write failed for err.
+func (l *Local) notRecorded(ctx context.Context, run *store.InviteRun, err error) {
+	l.sayUnrecorded(ctx, run, err)
+	l.postponeRun(ctx, run, store.InviteStepTold, err)
+}
+
+// sayUnrecorded tells the log and the activity that Proton does not hold what the
+// guests of run were told, for err: once, whatever the number of tries, and at
+// its end.
+func (l *Local) sayUnrecorded(ctx context.Context, run *store.InviteRun, err error) {
+	over := errors.Is(err, errMeetingGone)
+	l.serveLog().Warn("the guests of a meeting were told, and the change is not in Proton", "calendar", run.CalendarID,
+		"cause", inviteCause(err), "error", unclassified(err), "over", over)
+	if (!run.Unrecorded || over) && ctx.Err() == nil {
+		l.noteInvites(ctx, run.CalendarID, l.inviteEntry(run.Title, store.ActivityInvitationNotRecorded, nil, inviteCause(err)))
+		run.Unrecorded = true
+	}
+}
+
+// endWritten ends run, which Proton holds, unless an email of it is unsettled:
+// unread is why it could not be read back, nil when it was not asked.
+func (l *Local) endWritten(ctx context.Context, w *write, run *store.InviteRun, unread error) {
 	if slices.ContainsFunc(run.Emails, unsettled) {
-		l.postponeRun(ctx, run, store.InviteStepWritten)
+		l.postponeRun(ctx, run, store.InviteStepWritten, unread)
 		return
 	}
 	l.endRun(ctx, w, run)
@@ -1005,17 +960,20 @@ func (l *Local) endRun(ctx context.Context, w *write, run *store.InviteRun) {
 	if err := l.removeRun(ctx, run); err != nil {
 		w.log.Warn("a meeting's save that is over could not be dropped from the journal", "calendar", w.calID)
 	}
-	l.forgetNotTold(ctx, w, run.UID)
+	l.forgetNotTold(ctx, w, run.UID, run)
 }
 
 // writeInvited writes run's Body, or deletes its meeting, over the rows as
 // Proton holds them now: nobody is told anything, the guests dropped
 // are left out, and an answer given since they were told stays. nil when Proton
 // holds it, already or from now on; errMeetingGone when there is nothing to
-// write it to. book is runInvite's. The calendar's lock is held (w).
+// write it to, and overtakenError when somebody changed the meeting there with what
+// is as new for its guests. book is runInvite's: what it needs of the guests is in it, looked up
+// before (lookUpGuests, lookUpAgain), as a crowd would outlast the budget here. The
+// calendar's lock is held (w).
 func (l *Local) writeInvited(ctx context.Context, w *write, run *store.InviteRun, book guestBook) error {
 	ctx = WithAccountURL(ctx)
-	pre, cancel := l.preSendContext(ctx)
+	pre, cancel := l.inviteBudget(ctx, "write", l.preSendBudget())
 	defer cancel()
 	g, p, err := l.planInvited(pre, w, run, &book)
 	if err == nil && len(p.Ops) > 0 {
@@ -1026,6 +984,11 @@ func (l *Local) writeInvited(ctx context.Context, w *write, run *store.InviteRun
 	}
 	if len(p.Ops) == 0 {
 		return nil
+	}
+	if run.Replaced { // else a write whose answer is lost would never be said to replace it
+		if err := l.advanceRun(ctx, run, func(*store.InviteRun, *store.InviteLog) {}); err != nil {
+			w.log.Warn("that a meeting's save replaces a change made in Proton could not be recorded", "calendar", w.calID)
+		}
 	}
 	return l.execute(ctx, w, run.UID, g, p, run.Body == nil)
 }
@@ -1050,6 +1013,17 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 		return g, p, err
 	}
 	st, err := l.read(ctx, w, run.UID, "")
+	var overtaken error // planError would not let it through
+	unchanged := func(g Group, body ical.Incoming) error {
+		newer, older, strayed := changedInProton(run, g, body)
+		switch {
+		case newer:
+			overtaken = overtakenError{seenOf(g)}
+		case older:
+			run.Replaced, run.Strayed = true, strayed
+		}
+		return overtaken
+	}
 	switch {
 	case err != nil:
 		return g, p, err
@@ -1058,17 +1032,31 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 	case !st.live:
 		return g, p, errMeetingGone
 	case run.Body == nil:
-		p, err = l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) { return PlanDelete(g) })
-		return st.group, p, err
+		p, err = l.plan(w, st.group, func(g Group, _ *calendar.Access) (WritePlan, error) {
+			if err := unchanged(withoutPersonal(g), ical.Incoming{}); err != nil {
+				return WritePlan{}, err
+			}
+			return PlanDelete(g)
+		})
+		return st.group, p, cmp.Or(overtaken, err)
 	}
 	body, err := ical.ParseJournalled(run.Body)
 	if err != nil {
 		return g, p, planFault()
 	}
+	var told InviteWrite // what of it the journal keeps
+	told.Statuses, told.Deleted = run.Statuses, run.Deleted
+	if run.Cancelled != nil {
+		evs, err := eventsOf(run.Cancelled)
+		if err != nil || len(evs) != 1 {
+			return g, p, planFault()
+		}
+		told.Cancelled = &evs[0]
+	}
 	out := dropped(run)
 	body = withoutGuests(body, out)
-	for _, e := range run.Emails { // the guests who may be given the event's key
-		if e.Kind != store.InviteEmailInvitation {
+	for _, e := range run.Emails { // the guests who may be given a row's key
+		if !needsKeys(run, e) {
 			continue
 		}
 		to := slices.DeleteFunc(slices.Clone(e.To), func(email string) bool { return containsFold(out, email) })
@@ -1077,7 +1065,10 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 		}
 	}
 	p, err = l.planWith(ctx, w, run.UID, st.group, true, true, book.canon(), func(g Group, d Defaults) (WritePlan, error) {
-		d.Statuses = run.Statuses
+		if err := unchanged(g, body); err != nil {
+			return WritePlan{}, err
+		}
+		d = told.defaults(d)
 		d.GuestKey = func(email string) *crypto.KeyRing {
 			if rcp := book.recipients[strings.ToLower(email)]; rcp.Internal {
 				return rcp.Key
@@ -1086,7 +1077,7 @@ func (l *Local) planInvited(ctx context.Context, w *write, run *store.InviteRun,
 		}
 		return PlanTold(g, body, d)
 	})
-	return st.group, p, err
+	return st.group, p, cmp.Or(overtaken, err)
 }
 
 // withoutGuests is in without the ATTENDEE lines of emails.

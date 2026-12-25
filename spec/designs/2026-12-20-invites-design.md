@@ -167,7 +167,7 @@ pcb compares the client's body with the stored event (`ical.AttendeeChanges` and
 - **The order is Proton's** (§7.1): a new meeting is created without its guests, then the emails leave, then the guests are written; a change sends first and writes second; a delete sends first and deletes second.
 - **The answer to the calendar app:**
 
-The emails go in §7.2's order. A failed email does not stop the ones after it, once one has left [call]. A send that times out is resolved at once through its draft (`mail.Resolve`), as for answers. **The rule: once any email has surely left, Proton is written**, so that Proton never lags behind what guests were told.
+The emails go in §7.2's order. A failed email does not stop the ones after it, once one has left [call]. A send that times out is resolved at once through its draft (`mail.Resolve`), as for answers. **The rule: once any email has surely left, Proton is written**, so that Proton never lags behind what guests were told. One exception, added while building: a newer change made in Proton meanwhile is left alone (SPEC §9).
 
 | What happened | Answer | Then |
 |---|---|---|

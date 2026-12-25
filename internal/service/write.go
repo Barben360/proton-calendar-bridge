@@ -159,16 +159,16 @@ const (
 // preparation, each in pre-send budgets; its create, sent and read back, and
 // read again when the cache could not store it; its emails (inviteSend) and the
 // read back of one cut short, or the delete of its draft; then its row read
-// again and deleted. Around them the records of the run, each of which may wait
-// for its file's lock (answersLogTimeout): prepared, created, composed, drafted,
-// sending, the outcome, not sent, the end, and the activity.
+// again and deleted. Around them the records of the run, in its journal and the
+// activity, share one budget, however many its emails (inviteRecords). A save
+// that adds changed dates to a series takes as long.
 //
-// The others take less: a change, whose three emails at most make fifteen records,
-// has no create, and its write is a preparation and a write's two budgets; deleting
-// an invitation that is declined first is two preparations, the email and its
-// read back, the status write, then a delete's three budgets.
+// The others take less: a change without a create, whose write is a preparation
+// and a write's two budgets; deleting an invitation that is declined first is
+// two preparations, the email and its read back, the status write, then a
+// delete's three budgets.
 const MaxWriteDuration = (3+lookupBudgets)*preSendBudget + (sendBudget + 2*readBackTimeout) +
-	(inviteSend + readBackTimeout) + (readBackTimeout + sendBudget + readBackTimeout) + 9*answersLogTimeout
+	(inviteSend + readBackTimeout) + (readBackTimeout + sendBudget + readBackTimeout) + inviteRecords
 
 func writeFail(code exitcode.Code, cause error, hint string) *exitcode.Error {
 	return &exitcode.Error{Code: code, Err: cause, Hint: hint}
@@ -403,6 +403,8 @@ type write struct {
 	typ            calendar.Type // the cached type, for the gate
 	log            *slog.Logger
 	unlock         func()
+	// unstored: the last write landed, and the cache does not hold it (execute).
+	unstored bool
 }
 
 // onWriter runs fn on Serve's cache handle, held so that Serve does not
@@ -784,13 +786,14 @@ func (l *Local) planWith(ctx context.Context, w *write, uid string, g cache.Grou
 			notTold = append(notTold, n.Email)
 		}
 	}
-	least := 0
-	if invites && len(g.Rows) == 0 {
-		least = l.newerThan(uid)
+	var kept store.InviteLog // unread, it says nothing (inviteUnsettled)
+	if invites {
+		kept, _ = l.invites.Load()
 	}
 	return l.plan(w, g, func(g Group, a *calendar.Access) (WritePlan, error) {
 		d := writeDefaults(ctx, a, l.o.Now(), own, answers, invites)
-		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold, d.LeastSequence = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold, least
+		d.Keyless, d.Alias, d.Addresses, d.Organizer, d.Canonical, d.NotTold = keyless, rec.Alias, addresses, l.addressOf(a), canonical, notTold
+		d.setTold(kept, w.calID, uid, d.Now)
 		if l.defaultsHook != nil {
 			l.defaultsHook(d)
 		}
@@ -898,10 +901,11 @@ func (l *Local) PutObject(ctx context.Context, calID, name string, body []byte, 
 	case len(p.Ops) == 0:
 		return PutResult{}, nil
 	}
+	l.keepTold(ctx, w, p.LastTold)
 	if err := l.execute(ctx, w, in.UID, st.group, p, false); err != nil {
 		return PutResult{}, err
 	}
-	l.forgetNotTold(ctx, w, in.UID)
+	l.forgetNotTold(ctx, w, in.UID, nil)
 	return PutResult{Created: p.Created}, nil
 }
 
@@ -1239,7 +1243,7 @@ func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Preco
 		return false, l.unsent(ctx, pre, calID, err)
 	}
 	defer w.unlock()
-	uid, st, p, err := l.prepareDelete(pre, w, name, cond)
+	uid, st, p, err := l.prepareDelete(pre, w, name, cond, nil)
 	if err != nil {
 		return false, l.unsent(ctx, pre, calID, err)
 	}
@@ -1263,22 +1267,28 @@ func (l *Local) deleteObject(ctx context.Context, calID, name string, cond Preco
 	if err := l.execute(ctx, w, uid, st.group, p, true); err != nil {
 		return false, err
 	}
-	l.forgetNotTold(ctx, w, uid)
+	l.forgetNotTold(ctx, w, uid, nil)
 	if p.Untold != nil {
-		w.log.Warn("a meeting was deleted without telling its guests: its parts are not proven to be the account's", "calendar", calID)
-		l.noteInvites(ctx, calID, l.inviteEntry(p.Untold.Title, store.ActivityGuestsNotTold, nil, untoldDetail))
+		cause, detail := "its parts are not proven to be the account's", untoldDetail
+		if p.Untold.TooMany {
+			cause, detail = "its dates, whose series is gone, would take too many emails", tooManyDetail
+		}
+		w.log.Warn("a meeting was deleted without telling its guests: "+cause, "calendar", calID)
+		l.noteInvites(ctx, calID, l.inviteEntry(p.Untold.Title, store.ActivityGuestsNotTold, nil, detail))
 	}
 	return false, nil
 }
 
-// untoldDetail is why the guests of a deleted meeting were not told
-// (WritePlan.Untold).
-const untoldDetail = "deleted without an email: pcb could not check who its guests are"
+// Why the guests of a deleted meeting were not told (WritePlan.Untold).
+const (
+	untoldDetail  = "deleted without an email: pcb could not check who its guests are"
+	tooManyDetail = "deleted without an email: its series is gone, and telling the guests of each date would take more than six emails"
+)
 
 // prepareDelete is DeleteObject up to the Sync call, on pre (ctx with the
 // pre-send budget): the UID name serves, its refresh, the checks and the
-// plan.
-func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond Precondition) (string, objectState, planned, error) {
+// plan, with canonical as Defaults.Canonical.
+func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond Precondition, canonical func(string) string) (string, objectState, planned, error) {
 	named, err := l.read(pre, w, "", name)
 	if err != nil {
 		return "", objectState{}, planned{}, err
@@ -1315,7 +1325,7 @@ func (l *Local) prepareDelete(pre context.Context, w *write, name string, cond P
 		return "", objectState{}, planned{}, err
 	}
 	guests := false
-	p, err := l.planWith(pre, w, uid, st.group, answers, invites, nil, withoutJournal(unread, nil, &guests, PlanDeleteTelling))
+	p, err := l.planWith(pre, w, uid, st.group, answers, invites, canonical, withoutJournal(unread, nil, &guests, PlanDeleteTelling))
 	if guests {
 		return "", objectState{}, planned{}, storeError(unread, l.keyFile())
 	}
@@ -1446,6 +1456,7 @@ func (l *Local) execute(ctx context.Context, w *write, uid string, before cache.
 			// write created at first sight, ruling M4-R37's residual).
 			w.log.Warn("a write landed but the cache could not store it; the next sync pass will", "calendar", w.calID)
 		}
+		w.unstored = stored != nil
 		return nil
 	case stored != nil:
 		return stored

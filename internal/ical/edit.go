@@ -452,6 +452,79 @@ func OccurrenceAt(master Component, rid int64) (Component, bool) {
 // OccurrenceAt's).
 func Excludes(master Component, rid int64) bool { return hasExdate(master, ridOf(master, rid)) }
 
+// RecurrenceID is c's RECURRENCE-ID as Incoming.Exceptions keys it (Unix
+// seconds, midnight UTC for a DATE); ok is false when it has none, or none
+// that can be read.
+func RecurrenceID(c Component) (rid int64, ok bool) {
+	t, ok := overrideRID(&c)
+	return ridAt(t), ok
+}
+
+// Exdates are the occurrences c's EXDATEs name, as RecurrenceID gives them,
+// each once, in order. A value that cannot be read is left out.
+func Exdates(c Component) []int64 {
+	var out []int64
+	for _, p := range c.Props() {
+		if !strings.EqualFold(p.Name, "EXDATE") {
+			continue
+		}
+		for v := range strings.SplitSeq(p.Value, ",") {
+			if t, err := decodeTime(p, v); err == nil {
+				out = append(out, ridAt(t))
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// TimedExdates is c with each EXDATE that names a day (VALUE=DATE) naming that
+// day's occurrence instead, when c starts at a time: at the clock and in the zone
+// of its DTSTART, as Expand reads it. Exdates, Excludes and OccurrenceAt then
+// know it. Without such an EXDATE it is c itself.
+func TimedExdates(c Component) Component {
+	start, ok := c.Get("DTSTART")
+	if !ok || len(start.Value) < len(localLayout) {
+		return c
+	}
+	clock := start.Value[len(dateLayout):] // "T100000", or with its Z
+	days := func(p Property) bool {
+		v, _ := param(p.Params, "VALUE")
+		return strings.EqualFold(p.Name, "EXDATE") && strings.EqualFold(v, "DATE")
+	}
+	if !slices.ContainsFunc(c.Props(), days) {
+		return c
+	}
+	out := c.Clone()
+	for i, it := range out.Items {
+		if it.Comp != nil || !days(it.Prop) {
+			continue
+		}
+		var at []string
+		for v := range strings.SplitSeq(it.Prop.Value, ",") {
+			at = append(at, v+clock)
+		}
+		out.Items[i].Prop = Property{Name: it.Prop.Name, Params: start.Params, Value: strings.Join(at, ",")}
+	}
+	return out
+}
+
+// WithoutExdates is c without its EXDATEs: the rule alone.
+func WithoutExdates(c Component) Component {
+	out := c.Clone()
+	out.removeProps(func(p Property) bool { return strings.EqualFold(p.Name, "EXDATE") })
+	return out
+}
+
+// ridAt is ridOf's inverse.
+func ridAt(t Time) int64 {
+	if t.Date != "" {
+		day, _ := time.Parse(time.DateOnly, t.Date)
+		return day.Unix()
+	}
+	return t.At.Unix()
+}
+
 // ridOf is rid in the value type of master's DTSTART: a date or an
 // instant.
 func ridOf(master Component, rid int64) Time {

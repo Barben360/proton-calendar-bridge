@@ -265,7 +265,7 @@ func (l *Local) declineAndDelete(ctx context.Context, calID, uid, name string, a
 		return told, failed(l.unsent(ctx, pre, calID, err))
 	}
 	defer w.unlock()
-	uid, st, p, err := l.prepareDelete(pre, w, name, Precondition{})
+	uid, st, p, err := l.prepareDelete(pre, w, name, Precondition{}, nil)
 	if errors.Is(err, ErrNoSuchObject) {
 		return told, nil
 	}

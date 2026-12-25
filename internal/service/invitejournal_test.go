@@ -9,12 +9,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/filelock"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/mail"
@@ -98,8 +100,8 @@ func TestInviteJournalFails(t *testing.T) {
 			}{
 				{"prepared", want{500, true, nil, nil}, want{500, true, nil, nil}},
 				{"created", want{bad, true, nil, nil}, want{left, true, nil, nil}},
-				{"composed", want{bad, true, nil, nil}, want{left, false, nil, nil}},
-				{"0 drafted", want{bad, true, nil, nil}, want{left, false, nil, nil}},
+				{"composed", want{bad, true, nil, nil}, want{left, true, nil, nil}},
+				{"0 drafted", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 				{"0 sending", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 				{"0 sent", want{201, false, nil, nil}, want{201, false, nil, nil}},
 				{"told", want{201, false, nil, nil}, want{201, false, nil, nil}},
@@ -112,8 +114,8 @@ func TestInviteJournalFails(t *testing.T) {
 			once, on want
 		}{
 			{"prepared", want{500, true, nil, nil}, want{500, true, nil, nil}},
-			{"composed", want{bad, true, nil, nil}, want{left, false, nil, nil}},
-			{"0 drafted", want{bad, true, nil, nil}, want{left, false, nil, nil}},
+			{"composed", want{bad, true, nil, nil}, want{left, true, nil, nil}},
+			{"0 drafted", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sending", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sent", want{good, false, nil, nil}, want{good, false, nil, []string{bob, dora}}},
 			{"1 drafted", want{good, false, []string{bob}, nil}, want{good, false, nil, []string{bob, dora}}},
@@ -130,8 +132,8 @@ func TestInviteJournalFails(t *testing.T) {
 			once, on want
 		}{
 			{"prepared", want{500, true, nil, nil}, want{500, true, nil, nil}},
-			{"composed", want{bad, true, nil, nil}, want{left, false, nil, nil}},
-			{"0 drafted", want{bad, true, nil, nil}, want{left, false, nil, nil}},
+			{"composed", want{bad, true, nil, nil}, want{left, true, nil, nil}},
+			{"0 drafted", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sending", want{bad, true, nil, nil}, want{left, true, nil, nil}},
 			{"0 sent", want{good, false, nil, nil}, want{good, false, nil, nil}},
 			{"told", want{good, false, nil, nil}, want{good, false, nil, nil}},
@@ -325,6 +327,8 @@ func TestInviteSwitchedOffDuringTheEmails(t *testing.T) {
 				if late {
 					// The journal is being written: the switch must wait for it, and
 					// may not take the one it can read for the last.
+					waits := make(chan struct{}, 1)
+					a.svc.OnForgetWait(func() { waits <- struct{}{} })
 					a.svc.SetInviteFault(func(log store.InviteLog) error {
 						if len(log.NotTold) > 0 {
 							once.Do(func() {
@@ -332,7 +336,7 @@ func TestInviteSwitchedOffDuringTheEmails(t *testing.T) {
 								select {
 								case err := <-forgotten:
 									forgotten <- err
-								case <-time.After(200 * time.Millisecond):
+								case <-waits: // for the lock, which this write holds
 								}
 							})
 						}
@@ -527,41 +531,31 @@ func (a *inviteRig) webTitle(t *testing.T) {
 // meeting makes it give up.
 func TestInviteTakenUpWithoutProton(t *testing.T) {
 	t.Parallel()
-	create := func(*testing.T, *inviteRig) string { return newMeeting(bob, dora) }
 	change := func(t *testing.T, a *inviteRig) string {
 		return adding(titled(dropping(t, a.body(t), bob)), sent(dora))
 	}
 	isDraftRead := func(req *http.Request) bool {
 		return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/mail/v4/messages/")
 	}
-	all, made := []string{"cancel:" + bob, "update:" + cat, "request:" + dora}, []string{"request:" + bob + "," + dora}
+	all := []string{"cancel:" + bob, "update:" + cat, "request:" + dora}
 	for _, tc := range []struct {
 		name   string
-		body   func(*testing.T, *inviteRig) string
 		nth    int
 		at     func(*http.Request) bool // where pcb dies
 		down   func(*inviteRig, *http.Request) bool
 		status int
-		before []string // sent when pcb dies
-		emails []string // in the end
 	}{
-		{"before the first draft, no lookups", change, 0, isDraft, onlyReq(isLookup), 500, nil, all},
-		{"before the second draft, no lookups", change, 1, isDraft, onlyReq(isLookup), 500, all[:1], all},
-		{"before the second draft, no drafts", change, 1, isDraft, onlyReq(isDraft), 429, all[:1], all},
-		{"before the second draft, no calendar", change, 1, isDraft, func(a *inviteRig, req *http.Request) bool { return a.isReadBack(req) }, 500, all[:1], all},
-		{"before the second draft, a human verification", change, 1, isDraft, onlyReq(isDraft), http.StatusUnprocessableEntity, all[:1], all},
-		{"before the second attachment, its draft unread", change, 1, isAttachment, onlyReq(isDraftRead), 500, all[:1], all},
-		{"before the second draft, no attachments", change, 1, isDraft, onlyReq(isAttachment), 500, all[:1], all},
-		{"a new meeting, before the draft, no lookups", create, 0, isDraft, onlyReq(isLookup), 429, nil, made},
+		{"before the second draft, no lookups", 1, isDraft, onlyReq(isLookup), 500},
+		{"before the second draft, no drafts", 1, isDraft, onlyReq(isDraft), 429},
+		{"before the second draft, no calendar", 1, isDraft, func(a *inviteRig, req *http.Request) bool { return a.isReadBack(req) }, 500},
+		{"before the second draft, a human verification", 1, isDraft, onlyReq(isDraft), http.StatusUnprocessableEntity},
+		{"before the second attachment, its draft unread", 1, isAttachment, onlyReq(isDraftRead), 500},
+		{"before the second draft, no attachments", 1, isDraft, onlyReq(isAttachment), 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			o := inviteOptions{seed: withDora, guests: []string{bob, cat}}
-			if len(tc.emails) == 1 {
-				o.guests = nil
-			}
-			a := newInviteRig(t, o)
-			a.dies(t, tc.body(t, a), tc.nth, tc.at)
+			a := newInviteRig(t, inviteOptions{seed: withDora, guests: []string{bob, cat}})
+			a.dies(t, change(t, a), tc.nth, tc.at)
 			a.hook(nil, func(req *http.Request) (*http.Response, error) {
 				switch {
 				case !tc.down(a, req):
@@ -584,22 +578,18 @@ func TestInviteTakenUpWithoutProton(t *testing.T) {
 				}
 				a.clk.advance(wait)
 			}
-			if got := a.emails(); !slices.Equal(got, tc.before) {
-				t.Errorf("sent %v without Proton, want %v", got, tc.before)
+			if got := a.emails(); !slices.Equal(got, all[:1]) {
+				t.Errorf("sent %v without Proton, want %v", got, all[:1])
 			}
 			a.hook(nil, nil)
 			if err := a.takeUp(t); err != nil {
 				t.Errorf("taken up: %v", err)
 			}
 			a.wantSettled(t)
-			if got := a.emails(); !slices.Equal(got, tc.emails) {
-				t.Errorf("sent %v, want %v", got, tc.emails)
+			if got := a.emails(); !slices.Equal(got, all) {
+				t.Errorf("sent %v, want %v", got, all)
 			}
-			if len(tc.emails) == 1 {
-				a.wantGuests(t, bob, dora)
-			} else {
-				a.wantGuests(t, cat, dora)
-			}
+			a.wantGuests(t, cat, dora)
 			if got := a.untold(t); len(got) != 0 {
 				t.Errorf("not told %v, want nobody", got)
 			}
@@ -1000,4 +990,28 @@ func (a *inviteRig) compatToken(t *testing.T) string {
 	token := a.served(t, t.Context(), a.cal).token
 	a.record(t, func(l *store.InviteLog) { *l = log })
 	return token
+}
+
+// The records of a save share a budget (ruling R29): past it, one that must wait
+// for the journal's lock fails at once, and the save with it.
+func TestInviteRecordsShareABudget(t *testing.T) {
+	t.Parallel()
+	a := newInviteRig(t, inviteOptions{guests: []string{bob}})
+	body := titled(a.body(t))
+	a.svc.SetInviteRecords(0)
+	unlock, err := filelock.Lock(context.Background(), filepath.Join(a.dirs.State, "invites.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	rec := a.save(t, body)
+	spent := time.Since(start)
+	unlock()
+	if rec.Code < 500 || spent >= 10*time.Second { // a record's own limit
+		t.Errorf("answered %d after %s, want a failure without a wait", rec.Code, spent)
+	}
+	a.wantNothing(t)
+	// A free file is written whatever is left.
+	wantAnswer(t, a.save(t, body), http.StatusNoContent, "")
+	a.wantSettled(t)
 }

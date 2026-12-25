@@ -199,18 +199,7 @@ When an answer fails, pcb says which part did:
 | 429 `pcb:too-many-answers` | the account sent 20 answers within the hour | wait for the time in `Retry-After` |
 | 503 `pcb:answer-in-flight` | an earlier answer to this invitation is not finished, and pcb could not finish it now | wait for the time in `Retry-After` |
 
-pcb also has answers for the saves that email a meeting's guests. Nothing turns this on yet, so you will not see them:
-
-| Answer to the calendar app | What happened | What to do |
-|---|---|---|
-| 403 `pcb:guest-unreachable` | Proton cannot send to a guest you added, whom the answer names; nothing was saved | correct the address or remove the guest |
-| 403 `pcb:too-many-guests` | the meeting has more guests than your Proton account may invite, or the change would email more than 300, the most pcb emails in a day; nothing was saved | remove guests, or make the change in Proton's web app |
-| 403 `pcb:invites-move` | another of your calendars holds this meeting, and one with guests cannot be moved; nothing was saved | leave the meeting in its calendar |
-| 403 `pcb:invites-address` | the calendar's address is not active, so Proton sends nothing from it; nothing was saved | enable the address in your Proton account's settings |
-| 502 `pcb:invitation-not-sent` | the email did not leave, so the change was not saved | save it again; pcb's log says why it did not leave |
-| 504 `pcb:invitation-outcome-unknown` | pcb cannot tell yet whether the email left; the change is not saved yet | do not save it again yet: Proton Mail's Sent folder shows whether the email left |
-| 429 `pcb:too-many-invitations` | too many emails to guests within the hour (30) or the day (300 recipients) | wait for the time in `Retry-After` |
-| 503 `pcb:invitation-in-flight` | an earlier save of this meeting is not finished, or another email of yours is being sent | wait for the time in `Retry-After` |
+pcb also has answers for the saves that email a meeting's guests; they are in [a meeting with guests is not saved or deleted](troubleshooting.md#a-meeting-with-guests-is-not-saved-or-deleted). Nothing turns this on yet, so you will not see them.
 
 When the email left but Proton did not record your answer, the save is answered as done (204), since the organizer has your answer: pcb keeps it as unfinished and logs `an answer could not be recorded yet`.
 

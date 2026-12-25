@@ -120,7 +120,8 @@ func (p WritePlan) needsLookup() bool { return p.Invite != nil || len(p.Unresolv
 //
 // Lock order: the turn, then the calendar's lock, as Local.answer.
 func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.Incoming, cond Precondition, first firstPlan) (PutResult, error) {
-	quiet := first.Invite == nil
+	ctx = l.withRecordBudget(ctx)
+	quiet := first.Invite == nil && !first.Undecided
 	if !quiet {
 		unlock, err := l.inviteTurn(ctx, calID, uid, first.w.account)
 		if err != nil {
@@ -148,7 +149,7 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 		t.state, t.plan, err = l.preparePut(ctx, pre, w, name, *in, cond, book.canon())
 	} else {
 		var now string
-		now, t.state, t.plan, err = l.prepareDelete(pre, w, name, cond)
+		now, t.state, t.plan, err = l.prepareDelete(pre, w, name, cond, book.canon())
 		if err == nil && now != uid {
 			err = preconditionFailed()
 		}
@@ -174,7 +175,9 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 			t.plan.Invite.Groups = nil
 		}
 		if len(t.plan.Invite.Groups) == 0 {
+			told := t.plan.LastTold
 			if t.plan, err = l.planUntold(pre, t); err == nil {
+				t.plan.LastTold = told
 				err = l.sendable(pre)
 			}
 			if err != nil {
@@ -186,10 +189,11 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 		if len(t.plan.Ops) == 0 {
 			return PutResult{}, nil
 		}
+		l.keepTold(ctx, w, t.plan.LastTold)
 		if err := l.execute(ctx, w, uid, t.state.group, t.plan, in == nil); err != nil {
 			return PutResult{}, err
 		}
-		l.forgetNotTold(ctx, w, uid)
+		l.forgetNotTold(ctx, w, uid, nil)
 		if detail == unwrittenDetail {
 			w.log.Warn("a meeting was deleted without telling its guests: pcb could not write their email", "calendar", calID)
 		}
@@ -216,6 +220,9 @@ func (l *Local) invite(ctx context.Context, calID, name, uid string, in *ical.In
 			return PutResult{}, err
 		}
 	}
+	l.inviteFirst.Store(run.ID, true)
+	defer l.wakeInvites() // what the save leaves is inviteLoop's from its first wait on
+	defer l.inviteFirst.Delete(run.ID)
 	if err := l.runInvite(ctx, w, run, *t.plan.Invite, t.book); err != nil {
 		return PutResult{}, err
 	}
@@ -259,7 +266,7 @@ func (l *Local) inviteTurn(ctx context.Context, calID, uid, account string) (fun
 	case err != nil && ctx.Err() != nil:
 		return nil, l.fail(ctx.Err()) // the caller hung up
 	case err != nil:
-		return nil, invitationInFlight(0)
+		return nil, invitationInFlight()
 	}
 	err = l.onWriter(func(_ *cache.Cache, s *served) error {
 		if s.account != account {
@@ -314,15 +321,18 @@ func (l *Local) invitesStillOn() error {
 // inviteUnsettled is RefuseInvitationInFlight while an earlier save of the
 // meeting uid is in the journal: an email whose outcome is not known, or a
 // write still owed, which would undo any other save, whoever makes it and
-// whatever the switches say by then. unread is why the journal cannot tell.
+// whatever the switches say by then. One given up owes nothing any more. The
+// refusal has it tried once more (askInvite), so the client is told to come back
+// soon. unread is why the journal cannot tell.
 func (l *Local) inviteUnsettled(calID, uid string) (unread, err error) {
 	log, err := l.invites.Load()
 	if err != nil {
 		return err, nil
 	}
 	for _, r := range log.Runs {
-		if r.CalendarID == calID && r.UID == uid {
-			return nil, invitationInFlight(r.NextTry.Sub(l.o.Now()))
+		if r.CalendarID == calID && r.UID == uid && r.GivenUp.IsZero() {
+			l.askInvite(r.ID, false)
+			return nil, invitationInFlight()
 		}
 	}
 	return nil, nil
@@ -388,6 +398,9 @@ func (l *Local) lookUpGuests(ctx context.Context, calID, uid string, in *ical.In
 			return want, book, err
 		}
 		again, err := l.planWith(look, first.w, uid, first.group, true, true, book.canon(), func(g Group, d Defaults) (WritePlan, error) {
+			if in == nil {
+				return PlanDeleteTelling(g, d)
+			}
 			return Plan(g, *in, d)
 		})
 		if err != nil {
@@ -574,7 +587,7 @@ func (l *Local) planUntold(ctx context.Context, t telling) (planned, error) {
 		if told.Delete {
 			return PlanDelete(g)
 		}
-		return PlanTold(g, told.Body, d)
+		return PlanTold(g, told.Body, told.defaults(d))
 	})
 }
 
@@ -726,11 +739,11 @@ func inviteRefusal(code, reason, hint string) error {
 	return writeFail(exitcode.Usage, &WriteRefusal{Code: code, Status: http.StatusForbidden, Reason: reason}, hint)
 }
 
-// invitationInFlight refuses a save while the meeting's last one is unsettled,
-// next being the time until its next try, or while the account sends another
-// email (0). It asks for the first wait of the backoff at least.
-func invitationInFlight(next time.Duration) error {
-	wait := max(answerBackoff(0), next)
+// invitationInFlight refuses a save while the meeting's last one is unsettled, or
+// while the account sends another email. The client may come back once the first can
+// be asked for again: it is tried at once otherwise (askInvite).
+func invitationInFlight() error {
+	const wait = askInviteAgain
 	return answerFailed(&WriteRefusal{Code: RefuseInvitationInFlight, Status: http.StatusServiceUnavailable, RetryAfter: wait,
 		Reason: "an earlier email to guests or organizers is not finished yet"}, "retry in "+wait.Round(time.Second).String())
 }

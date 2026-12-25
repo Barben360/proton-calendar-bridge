@@ -1051,6 +1051,86 @@ func TestApplyEditAlarmsAloneKeepsSequence(t *testing.T) {
 	}
 }
 
+// RecurrenceID and Exdates give the seconds an exception row is kept under.
+func TestRecurrenceIDAndExdates(t *testing.T) {
+	event := func(lines ...string) Component {
+		ev := Component{Name: "VEVENT"}
+		for _, l := range lines {
+			p, ok := splitLine(l)
+			if !ok {
+				t.Fatalf("line %q", l)
+			}
+			ev.add(p)
+		}
+		return ev
+	}
+	at := func(m time.Month, d, h int) int64 { return time.Date(2026, m, d, h, 0, 0, 0, time.UTC).Unix() }
+	for _, tt := range []struct {
+		line string
+		want int64
+	}{
+		{"RECURRENCE-ID;TZID=Europe/Paris:20261019T100000", at(10, 19, 8)},
+		{"RECURRENCE-ID;TZID=Europe/Paris:20261026T100000", at(10, 26, 9)}, // the clocks changed
+		{"RECURRENCE-ID:20261019T080000Z", at(10, 19, 8)},
+		{"RECURRENCE-ID;VALUE=DATE:20261019", at(10, 19, 0)},
+	} {
+		if got, ok := RecurrenceID(event("UID:u", tt.line)); !ok || got != tt.want {
+			t.Errorf("%s: %d, %t; want %d", tt.line, got, ok, tt.want)
+		}
+	}
+	if _, ok := RecurrenceID(event("UID:u")); ok {
+		t.Error("a series has a RECURRENCE-ID")
+	}
+	got := Exdates(event("EXDATE;TZID=Europe/Paris:20261026T100000,20261019T100000", "exdate:20261019T080000Z,never", "EXDATE;VALUE=DATE:20261102"))
+	if want := []int64{at(10, 19, 8), at(10, 26, 9), at(11, 2, 0)}; !slices.Equal(got, want) {
+		t.Errorf("Exdates = %d, want %d", got, want)
+	}
+	if got := Exdates(event("UID:u")); len(got) != 0 {
+		t.Errorf("Exdates without a line = %d", got)
+	}
+}
+
+// An EXDATE by its day names that day's occurrence of a timed series, whose clock
+// and zone it takes; one of an all-day series stays a day.
+func TestTimedExdates(t *testing.T) {
+	event := func(lines ...string) Component {
+		ev := Component{Name: "VEVENT"}
+		for _, l := range lines {
+			p, ok := splitLine(l)
+			if !ok {
+				t.Fatalf("line %q", l)
+			}
+			ev.add(p)
+		}
+		return ev
+	}
+	const rule = "RRULE:FREQ=WEEKLY"
+	paris := "DTSTART;TZID=Europe/Paris:20261019T100000"
+	for _, tt := range []struct {
+		name       string
+		start, was string
+		want       string
+	}{
+		{"in the series' zone", paris, "EXDATE;VALUE=DATE:20261026,20261102", "EXDATE;TZID=Europe/Paris:20261026T100000,20261102T100000"},
+		{"in UTC", "DTSTART:20261019T080000Z", "exdate;value=date:20261026", "exdate:20261026T080000Z"},
+		{"a time", paris, "EXDATE:20261026T090000Z", "EXDATE:20261026T090000Z"},
+		{"all-day", "DTSTART;VALUE=DATE:20261019", "EXDATE;VALUE=DATE:20261026", "EXDATE;VALUE=DATE:20261026"},
+	} {
+		in := event("UID:u", tt.start, rule, tt.was)
+		before := string(in.Bytes())
+		got := TimedExdates(in)
+		if want := string(event("UID:u", tt.start, rule, tt.want).Bytes()); string(got.Bytes()) != want {
+			t.Errorf("%s:\n%s\nwant\n%s", tt.name, got.Bytes(), want)
+		}
+		if string(in.Bytes()) != before {
+			t.Errorf("%s: the event given was changed", tt.name)
+		}
+		if out := string(WithoutExdates(in).Bytes()); out != string(event("UID:u", tt.start, rule).Bytes()) || string(in.Bytes()) != before {
+			t.Errorf("%s: without its EXDATEs\n%s", tt.name, out)
+		}
+	}
+}
+
 // OccurrenceAt and Excludes name an occurrence by Unix seconds, midnight
 // UTC for a DATE.
 func TestOccurrenceAt(t *testing.T) {

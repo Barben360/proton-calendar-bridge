@@ -421,17 +421,17 @@ func TestInviteRefusals(t *testing.T) {
 			a.counted(t, 1, 199, a.clk.Now().Add(-2*time.Hour))
 		}, req: retitle, status: 429, code: "too-many-invitations", retry: "75600"},
 		{name: "the meeting's last save is unsettled", o: inviteOptions{guests: []string{bob}}, prep: unsettled(10 * time.Minute), req: retitle,
-			status: 503, code: "invitation-in-flight", retry: "600"},
+			status: 503, code: "invitation-in-flight", retry: "30"},
 		{name: "unsettled, its next try overdue", o: inviteOptions{guests: []string{bob}}, prep: unsettled(-time.Minute), req: retitle,
 			status: 503, code: "invitation-in-flight", retry: "30"},
 		{name: "a delete, unsettled", o: inviteOptions{guests: []string{bob}}, prep: unsettled(10 * time.Minute),
 			req:    func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder { return a.remove(t) },
-			status: 503, code: "invitation-in-flight", retry: "600"},
+			status: 503, code: "invitation-in-flight", retry: "30"},
 		{name: "a save that tells nobody, unsettled: the late write would undo it", o: inviteOptions{guests: []string{bob}}, prep: unsettled(10 * time.Minute),
 			req: func(t *testing.T, a *inviteRig) *httptest.ResponseRecorder {
 				return a.save(t, adding(a.body(t), "TRANSP:TRANSPARENT"))
 			},
-			status: 503, code: "invitation-in-flight", retry: "600"},
+			status: 503, code: "invitation-in-flight", retry: "30"},
 		{name: "the canonical addresses cannot be read", o: inviteOptions{guests: []string{bob}},
 			prep: func(_ *testing.T, a *inviteRig) { a.hook(nil, failing(http.StatusInternalServerError, isCanonical)) }, req: add(dan),
 			status: 503, retry: "30", noKeys: true},
@@ -864,8 +864,8 @@ func TestInviteInFlightWhoeverSaves(t *testing.T) {
 				return nil
 			}
 			wantAnswer(t, rec, http.StatusServiceUnavailable, "invitation-in-flight")
-			if got := rec.Header().Get("Retry-After"); got != "600" {
-				t.Errorf("Retry-After %q, want 600", got)
+			if got := rec.Header().Get("Retry-After"); got != "30" {
+				t.Errorf("Retry-After %q, want 30", got)
 			}
 			return &service.WriteRefusal{Code: service.RefuseInvitationInFlight}
 		}

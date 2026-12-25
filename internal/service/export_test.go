@@ -85,9 +85,17 @@ func (l *Local) SetWriteFault(fn func(stage string) error) { l.writeFault = fn }
 // write. Set it while no save runs.
 func (l *Local) SetInviteFault(fn func(store.InviteLog) error) { l.inviteFault = fn }
 
+// SetInviteRecords sets how long the records of a save that emails guests may
+// take together. Set it while no save runs.
+func (l *Local) SetInviteRecords(d time.Duration) { l.records = d }
+
 // ForgetNotTold is what turning the invites switch off does, once state.json
 // says so.
 func (l *Local) ForgetNotTold(ctx context.Context) error { return l.dropNotTold(ctx) }
+
+// OnForgetWait makes fn run when ForgetNotTold is about to take the lock of the
+// invitations' journal. Set it while neither it nor the worker runs.
+func (l *Local) OnForgetWait(fn func()) { l.dropHook = fn }
 
 // HasAlias reports whether the event uid has an alias record.
 func (l *Local) HasAlias(uid string) bool {
@@ -330,8 +338,9 @@ func (l *Local) OnTell(fn func(emails, skipped []string, recipients map[string]m
 }
 
 // OnInviteBudget gives fn, as a meeting's save starts to wait for its turn
-// ("turn") or its guests' lookups ("lookups"), what ends that step's budget at
-// once. Set it while no write runs.
+// ("turn"), its guests' lookups ("lookups") or what comes before the Sync call of
+// the write its emails announced ("write"), what ends that step's budget at once.
+// Set it while no write runs.
 func (l *Local) OnInviteBudget(fn func(stage string, spend func())) { l.budgetHook = fn }
 
 // SettleAnswer ends the unfinished answer id, as its background steps do.
@@ -378,30 +387,42 @@ func (l *Local) HoldAlarms(calID, uid string, eventIDs ...string) (left func() [
 }
 
 // ResumeInvite takes up the run the journal holds for the meeting uid of
-// calendar calID, from its step, with nothing but the journal: as what finishes
-// the runs left there does.
+// calendar calID, from its step, as inviteLoop does.
 func (l *Local) ResumeInvite(ctx context.Context, calID, uid string) error {
 	release, err := l.lockAnswers(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
-	w, err := l.beginWrite(ctx, calID)
-	if err != nil {
-		return err
-	}
-	defer w.unlock()
 	log, err := l.invites.Load()
 	if err != nil {
 		return err
 	}
 	for _, run := range log.Runs {
-		if run.CalendarID == calID && run.UID == uid {
-			return l.runInvite(ctx, w, &run, InviteWrite{}, guestBook{})
+		if run.CalendarID == calID && run.UID == uid && run.GivenUp.IsZero() {
+			return l.resumeInvite(ctx, &run)
 		}
 	}
 	return errRunGone
 }
+
+// HoldInviteLoop, called before Serve, keeps the unfinished saves' worker from
+// running: ResumeInvite takes up the runs.
+func (l *Local) HoldInviteLoop(held bool) { l.inviteHeld = held }
+
+// WakeInvites is what turning the invites switch off does to the unfinished
+// saves' worker.
+func (l *Local) WakeInvites() { l.wakeInvites() }
+
+// SetInviteTimer replaces the timer of the unfinished saves' worker, as
+// SetAnswerTimer the answers' one.
+func (l *Local) SetInviteTimer(f func(d time.Duration) <-chan time.Time) { l.inviteTick = f }
+
+// GiveUpTries and GiveUpRefusals expose when a run is given up.
+const (
+	GiveUpTries    = giveUpTries
+	GiveUpRefusals = giveUpRefusals
+)
 
 // InviteFault is what SetInviteFault set.
 func (l *Local) InviteFault() func(store.InviteLog) error { return l.inviteFault }

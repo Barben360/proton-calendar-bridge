@@ -854,62 +854,24 @@ func TestPlanInviteScheduleAgent(t *testing.T) {
 	}
 }
 
-// One occurrence of a meeting with guests cannot be told of yet: refused as
-// today's guest changes are, never saved in silence. Without guests, a series
-// is written as before.
-func TestPlanInviteOneOccurrenceRefused(t *testing.T) {
+// A series over is deleted without a word, dates and all; a change of its rule
+// covers an EXDATE that goes with it; one without guests is any series.
+func TestPlanInviteSeriesAsAWhole(t *testing.T) {
 	d := inviteDefaults(t)
-	exdate := "EXDATE;TZID=Europe/Paris:20261129T100000"
-	series := func(extra ...string) seed {
-		p := organisedParts(seriesParts("SEQUENCE:2"), bobStored, catStored)
-		for _, l := range extra {
-			p[ical.SharedSigned] = strings.Replace(p[ical.SharedSigned], "\r\nEND:VEVENT", "\r\n"+l+"\r\nEND:VEVENT", 1)
-		}
-		return seed{id: "row-m", parts: p, attendees: guestStatuses}
+	over := d
+	over.Now = time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	if p, err := PlanDeleteTelling(group(t, seriesSeed(), xSeed("SEQUENCE:2")), over); err != nil || describe(p) != "[delete:row-m delete:row-x]" {
+		t.Errorf("deleted once over: ops %s, %v; want both rows deleted", describe(p), err)
 	}
-	body := append(seriesBody("SEQUENCE:2"), organizerLine, bobServed, catServed)
-	exception := append(exceptionBody(22, "SEQUENCE:2"), organizerLine, bobServed, catServed)
-	x22 := seed{id: "row-x22", rid: rid(22), parts: organisedParts(exceptionParts(22, "SEQUENCE:2"), bobStored, catStored), attendees: guestStatuses}
-	for name, c := range map[string]struct {
-		g    Group
-		body string
-	}{
-		"an occurrence changed":            {group(t, series()), cal(body, exception)},
-		"an occurrence deleted":            {group(t, series()), cal(append(slices.Clone(body), exdate))},
-		"an occurrence brought back":       {group(t, series(exdate)), cal(body)},
-		"a changed occurrence deleted":     {group(t, series(), x22), cal(body)},
-		"a new series with one changed":    {Group{UID: planUID}, cal(body, exception)},
-		"an occurrence without its series": {group(t, x22), cal(exception)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := Plan(c.g, parse(t, c.body), d)
-			refusedWith(t, err, RefuseAttendeeChange)
-		})
+	b := with(t, seriesSent(), map[string]string{"RRULE:FREQ=WEEKLY;COUNT=10": "RRULE:FREQ=WEEKLY;COUNT=4"})
+	if p, err := Plan(group(t, seriesSeed(exdate(29))), parse(t, cal(b)), d); err != nil || told(p.Invite) != "update:bob,cat:time" {
+		t.Errorf("the rule changed, an occurrence back: told %q, %v; want update:bob,cat:time", told(p.Invite), err)
 	}
-	t.Run("a series with a changed occurrence deleted", func(t *testing.T) {
-		_, err := PlanDeleteTelling(group(t, series(), x22), d)
-		refusedWith(t, err, RefuseAttendeeChange)
-		over := d
-		over.Now = time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-		if p, err := PlanDeleteTelling(group(t, series(), x22), over); err != nil || describe(p) != "[delete:row-m delete:row-x22]" {
-			t.Errorf("once over: ops %s, %v; want both rows deleted", describe(p), err)
-		}
-	})
-	t.Run("the whole series changed", func(t *testing.T) {
-		b := with(t, append(slices.Clone(body), exdate), map[string]string{"RRULE:FREQ=WEEKLY;COUNT=10": "RRULE:FREQ=WEEKLY;COUNT=4"})
-		p, err := Plan(group(t, series(exdate)), parse(t, cal(b)), d)
-		if err != nil || told(p.Invite) != "update:bob,cat:time" {
-			t.Fatalf("told %q, %v; want update:bob,cat:time", told(p.Invite), err)
-		}
-	})
-	t.Run("without guests", func(t *testing.T) {
-		g := group(t, seed{id: "row-m", parts: seriesParts("SEQUENCE:1")})
-		in := parse(t, cal(append(seriesBody("SEQUENCE:1"), exdate), append(exceptionBody(22, "SEQUENCE:1"), "ATTENDEE;ROLE=CHAIR:mailto:"+meEmail)))
-		p, err := Plan(g, in, d)
-		if err != nil || describe(p) != "[update:row-m create]" || p.Invite != nil {
-			t.Errorf("ops %s, told %q, %v; want the series written", describe(p), told(p.Invite), err)
-		}
-	})
+	g := group(t, seed{id: "row-m", parts: seriesParts("SEQUENCE:1")})
+	in := parse(t, cal(append(seriesBody("SEQUENCE:1"), exdate(29)), append(exceptionBody(22, "SEQUENCE:1"), "ATTENDEE;ROLE=CHAIR:mailto:"+meEmail)))
+	if p, err := Plan(g, in, d); err != nil || describe(p) != "[update:row-m create]" || p.Invite != nil {
+		t.Errorf("without guests: ops %s, told %q, %v; want the series written", describe(p), told(p.Invite), err)
+	}
 }
 
 // A meeting pcb cannot read, or whose guests are not proven to be the ones

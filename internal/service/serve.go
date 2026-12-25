@@ -216,6 +216,7 @@ func (l *Local) serveOn(ctx context.Context, o ServeOptions, interval time.Durat
 		_ = db.Close()
 	}()
 	defer l.startAnswers(pctx)() // its end comes first: it uses the handle
+	defer l.startInvites(pctx)() // the same
 	if o.Ready != nil && !o.WaitForLogin {
 		o.Ready()
 	}

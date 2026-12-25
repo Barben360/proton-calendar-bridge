@@ -54,7 +54,7 @@ func logoutOutcome(res service.LogoutResult) string {
 	case !res.Revoked:
 		text = "Logged out locally; Proton could not be told: end the session in " + service.SessionsPage + "."
 	}
-	if d := res.AnswersDropped.Text(); d != "" {
+	if d := res.DroppedText(); d != "" {
 		text += "\n" + d
 	}
 	return text

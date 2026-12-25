@@ -91,6 +91,9 @@ type Local struct {
 	alarmsHeld    uint64                  // how many holdAlarms ran: each one's order (guarded by alarmsMu)
 	answerAsked   sync.Map                // the intents (by ID) to try now, whatever their next try (askAnswer)
 	answerWake    chan struct{}           // an answer ended or was left unfinished: answerLoop looks again (capacity 1)
+	inviteFirst   sync.Map                // the IDs of the runs a save is making now (Health lists none of them)
+	inviteAsks    inviteAsks              // the runs to try now, whatever their next try
+	inviteWake    chan struct{}           // a save left a run, or the switch went off: inviteLoop looks again (capacity 1)
 	mgr           *gpa.Manager
 
 	clients *access.Store               // CalDAV app passwords, <state>/clients.json, sealed by o.Sealer; survives logout (ruling M3-R17)
@@ -152,15 +155,19 @@ type Local struct {
 	// Tests only: a write's pre-send budget when set (preSendBudget
 	// otherwise), and a failure injected at a write's cache steps (fault).
 	preSend       time.Duration
+	records       time.Duration // what the records of a save that emails guests may take together (inviteRecords)
 	answerSend    time.Duration // the send budget of an answer, or of a save's emails, when set (sendBudget, inviteSend otherwise)
 	agendaBudget  int           // the agenda's render budget when set (renderBudget otherwise)
 	writeFault    func(stage string) error
 	inviteFault   func(store.InviteLog) error            // fails a write of the invitations' journal, given what it would hold
 	answerWaiting func()                                 // runs when an answer is about to wait for an unfinished one
 	defaultsHook  func(Defaults)                         // sees what each write is planned with
+	dropHook      func()                                 // sees dropNotTold about to wait for the invitations' journal
 	tellHook      func(telling)                          // sees what a save is about to tell a meeting's guests
 	budgetHook    func(stage string, spend func())       // may end the budget of a step of a meeting's save
 	answerTick    func(d time.Duration) <-chan time.Time // replaces answerLoop's timer
+	inviteTick    func(d time.Duration) <-chan time.Time // replaces inviteLoop's timer
+	inviteHeld    bool                                   // inviteLoop does nothing: the test takes up the runs itself
 	humanHook     func()                                 // runs once a needs-login mark is decided, before its write
 	keyPassHook   func([]byte)                           // sees a login's key passphrase before it is sealed
 	skipSRP       func(username string) *auth.Pending    // replaces Login's SRP step when set
@@ -234,10 +241,12 @@ func NewLocal(o Options) (*Local, error) {
 		clients: access.NewStore(o.Dirs.State, o.Now),
 		limiter: o.Limiter,
 
+		records:       inviteRecords,
 		answerMu:      make(chan struct{}, 1),
 		answerSettled: make(chan struct{}),
 		answerDone:    map[string]*store.ActivityEntry{},
 		answerWake:    make(chan struct{}, 1),
+		inviteWake:    make(chan struct{}, 1),
 		alarmsWaiting: map[*waitingAlarms]bool{},
 
 		touching:     map[string]bool{},
@@ -488,7 +497,9 @@ func (l *Local) Logout(ctx context.Context, req LogoutRequest) (LogoutResult, er
 		return LogoutResult{}, storeError(werr, l.keyFile())
 	}
 	l.forgetAliases()
-	// And the journal of invitations: nothing in it is sent from a later login.
+	// And the journal of invitations: nothing in it is sent from a later login,
+	// and the person is told what is dropped.
+	res.InvitesDropped = droppedInvites(l.invites.Load())
 	if werr := l.invites.Wipe(wipe); werr != nil {
 		return LogoutResult{}, storeError(werr, l.keyFile())
 	}

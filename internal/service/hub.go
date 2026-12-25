@@ -1389,7 +1389,9 @@ func (h *Hub) SetAliases(ctx context.Context, selector string, on bool) (Account
 // calendar app sends neither replies nor invitations), then Proton to allow
 // mail, as SetAnswers does; nothing is written when either fails. Turning it
 // off writes at once, and forgets the guests an email did not reach, those of a
-// save being sent too, without waiting for it.
+// save being sent too, without waiting for it, and the saves pcb stopped trying to
+// finish. Of those in progress, one no email of which left ends as not sent, and
+// another is finished, by a running Serve or the next.
 func (h *Hub) SetInvites(ctx context.Context, selector string, on bool) (AccountInfo, error) {
 	needAnswers := func() error {
 		return usage("inviting guests needs the answers switch on", "turn answering on first: pcb account answers on")
@@ -1422,10 +1424,12 @@ func (h *Hub) SetInvites(ctx context.Context, selector string, on bool) (Account
 	return info, err
 }
 
-// forgetNotTold drops the guests of a's meetings whom an email did not reach:
-// the invites switch is off, so that no save tells them any more. If that
-// fails they are not shown all the same while it stays off.
+// forgetNotTold drops the guests of a's meetings whom an email did not reach, and
+// the saves given up: the invites switch is off, so that no save tells them any
+// more. If that fails they are not shown all the same while it stays off, and
+// inviteLoop, which is woken for the saves in progress, tries again.
 func (h *Hub) forgetNotTold(ctx context.Context, a *hubAccount) {
+	defer a.local.wakeInvites()
 	if err := a.local.dropNotTold(ctx); err != nil {
 		h.log().Warn("the invites switch is off but the guests not told could not be forgotten", "account", a.id, "error_class", errorClass(err))
 	}

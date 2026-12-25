@@ -1189,8 +1189,9 @@ func TestAccountSwitchWaitsThenServesTheNewAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "windows" {
-		// The pump's pass saw the logout (the wipe is all it could see),
-		// and Serve already waits: no pass is left to meet the switch.
+		// The pump's pass saw the logout (the session revoked at Proton, or
+		// the wipe that follows), and Serve already waits: no pass is left
+		// to meet the switch.
 		// The pump's first tick may run a pass that succeeds before the
 		// revocation is seen: drain until the first failing one.
 		for {
@@ -1198,7 +1199,7 @@ func TestAccountSwitchWaitsThenServesTheNewAccount(t *testing.T) {
 			if p.Err == nil {
 				continue
 			}
-			if m := p.Err.Error(); !strings.Contains(m, "logged out") && !strings.Contains(m, "no stored Proton session") {
+			if m := p.Err.Error(); !strings.Contains(m, "logged out") && !strings.Contains(m, "no stored Proton session") && !strings.Contains(m, "the Proton session has ended") {
 				t.Fatalf("pass that freed the cache: %v, want the logout as its cause", p.Err)
 			}
 			break

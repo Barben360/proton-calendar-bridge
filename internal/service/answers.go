@@ -555,11 +555,12 @@ func (l *Local) intentByID(id string) (*store.AnswerIntent, error) {
 }
 
 // updateAnswers runs fn on the answers' log, even when ctx is cancelled,
-// within answersLogTimeout. Only during Serve, which a logout stops before
-// it wipes the log: an answer still running then never writes it again.
+// within answersLogTimeout (recordContext). Only during Serve, which a logout
+// stops before it wipes the log: an answer still running then never writes it
+// again.
 func (l *Local) updateAnswers(ctx context.Context, fn func(*store.AnswerLog) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answersLogTimeout)
-	defer cancel()
+	ctx, done := recordContext(ctx)
+	defer done()
 	return l.onWriter(func(*cache.Cache, *served) error {
 		if err := l.answers.Update(ctx, fn); err != nil {
 			return storeError(err, l.keyFile())
@@ -1277,6 +1278,14 @@ func answerCause(err error) string {
 
 // inviteCause is answerCause for an email to guests.
 func inviteCause(err error) string {
+	for _, own := range []error{errInterrupted, errMeetingOver, errMeetingGone} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+	if errors.Is(err, mail.ErrUnreachable) {
+		return skippedDetail
+	}
 	text, _ := describeCause(err, "the email")
 	return text
 }

@@ -1908,6 +1908,7 @@ func TestInvitesOffForgetsThoseNotTold(t *testing.T) {
 			if err := journal.Update(t.Context(), func(l *store.InviteLog) error {
 				l.NotTold = []store.NotTold{{CalendarID: "c", UID: "u", Email: "bob@example.org", Since: e.clk.Now()}}
 				l.Sent = []store.SentCount{{At: e.clk.Now(), Recipients: 1}}
+				l.Runs = []store.InviteRun{{ID: "given up", Started: e.clk.Now(), GivenUp: e.clk.Now()}, {ID: "in progress", Started: e.clk.Now()}}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -1915,14 +1916,14 @@ func TestInvitesOffForgetsThoseNotTold(t *testing.T) {
 			if _, err := h.SetInvites(t.Context(), userA, true); err != nil {
 				t.Fatal(err)
 			}
-			if n := len(held().NotTold); n != 1 {
-				t.Fatalf("%d guests not told once the switch is on, want 1", n)
+			if log := held(); len(log.NotTold) != 1 || len(log.Runs) != 2 {
+				t.Fatalf("the journal holds %+v once the switch is on, want all of it", log)
 			}
 			if _, err := off(h)(t.Context(), userA, false); err != nil {
 				t.Fatal(err)
 			}
-			if log := held(); len(log.NotTold) != 0 || len(log.Sent) != 1 {
-				t.Errorf("the journal holds %+v, want nobody not told, and the rate kept", log)
+			if log := held(); len(log.NotTold) != 0 || len(log.Sent) != 1 || len(log.Runs) != 1 || log.Runs[0].ID != "in progress" {
+				t.Errorf("the journal holds %+v, want nobody not told, no save given up, the one in progress and the rate kept", log)
 			}
 		})
 	}

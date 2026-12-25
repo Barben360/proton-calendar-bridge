@@ -58,6 +58,7 @@ Only `pcb login` offers it. `pcb-ui` and the login page an AI agent opens never 
 - `pcb logout` keeps the CalDAV clients and the key; `pcb uninstall --delete-data` removes them.
 - `pcb logout` also deletes the answers to invitations pcb has not finished and their activity, and turns the account's answers switch off: an answer given under one session is never emailed from a later one. When it drops unfinished answers it says so, one line per kind: those that may or may not have been emailed (check Proton Mail's Sent folder; one not sent is left in Drafts), those that left by email (or needed none) but that your Proton calendar does not hold yet, and those dropped before any email left (answer them again once signed in). Signing out in pcb-ui says the same.
 - It also turns the aliases switch off and deletes what pcb kept about the invitations sent to your aliases (`aliases.sealed`). Their events stay in your calendar.
+- It deletes what pcb kept about [the emails to your meetings' guests](#email-to-the-guests-of-your-meetings) (`invites.sealed`) and turns that switch off. When something was unfinished it says so, one line per kind: changes that may or may not have been emailed (check Proton Mail's Sent folder; one not sent is left in Drafts), changes your guests were told of but that your Proton calendar does not hold, changes dropped before any email left (make them again once signed in), and how many guests were not told or not invited.
 
 ## The sealing key
 
@@ -185,7 +186,7 @@ Full rules (renewal, hostnames, your own certificate): [Thunderbird](thunderbird
 
 ## Email sent for your answers
 
-pcb sends email in one case only: with an account's **answers** switch on (`pcb account answers on`, off by default), it emails the organizer of an invitation when you answer it from a calendar app or through an agent. The email leaves from your Proton address that was invited, at most 20 an hour for each account. pcb keeps that count in memory only, so restarting it starts the count again from zero.
+pcb sends email in two cases only, each behind a switch of the account that is off by default: your answers to invitations, here, and [the guests of your own meetings](#email-to-the-guests-of-your-meetings). With the **answers** switch on (`pcb account answers on`), it emails the organizer of an invitation when you answer it from a calendar app or through an agent. The email leaves from your Proton address that was invited, at most 20 an hour for each account. pcb keeps that count in memory only, so restarting it starts the count again from zero.
 
 - **Encryption.** pcb asks Proton for the organizer's keys, as Proton Mail does: the email is end-to-end encrypted to a Proton address, or to another address Proton knows a key for. Otherwise it leaves unencrypted, as a reply from Proton's apps would.
 - **Your Proton contacts are not read.** A key you pinned for an organizer there, or an "encrypt" or "sign" setting, is not applied: a reply Proton Mail would have encrypted with such a key can leave unencrypted.
@@ -194,6 +195,30 @@ pcb sends email in one case only: with an account's **answers** switch on (`pcb 
 - **Your mailbox.** To send your answers, pcb reads no message but the reply it wrote itself, to learn whether it left. The one change it makes besides sending is deleting its own draft when that draft was not sent, or when the answer is given up before it was (you turned the switch off, or the organizer changed the event). A draft Proton may still be sending is left alone for 15 minutes. The sent reply stays in your Sent folder.
 - **Each answer is sent once.** pcb writes down every step of an answer, sealed, in the account's `answers.sealed` before taking it, and never sends an email that may already have left. `pcb serve` finishes after a restart what was left unfinished, from these steps: an email not sent yet leaves then, one that may have left is only looked up. This does not hold if you restore an older copy of `answers.sealed` (a backup of the state directory, a snapshot): pcb then no longer knows what it sent since.
 - The log never names the organizer or the event.
+
+## Email to the guests of your meetings
+
+pcb can invite the guests of the meetings you organize, and tell them of your changes, when you save the meeting in a calendar app. This is built but has no command or button yet: until it has one, pcb sends none of these emails.
+
+- **Who gets one.** The guests of the meeting and those you take off it, when something they see changes, and nobody else. The email leaves from the Proton address of the calendar the meeting is in. A guest your calendar app says it emails itself gets none from pcb.
+- **What it carries.** The title, the time, the place, the description, the video call link, the event's link and how the meeting repeats; your address and display name; the guests' names, addresses and answers. All of it is in the attached calendar file, the main lines in the text too. Guests told the same thing share one email, so they see each other's addresses. A cancellation to somebody you take off names only those taken off with them. Your reminders and your calendar app's own lines are left out.
+- **Encryption.** As for [your answers](#email-sent-for-your-answers), guest by guest: end to end to a Proton address, or to another address Proton knows a key for; unencrypted to the others. The subject, with the title and the start, is never end-to-end encrypted: Proton can read it, even for a Proton guest. Your Proton contacts and Proton Mail's "sign external messages" setting are not read.
+- **The event's key.** No email carries it. A guest with a Proton account gets it through Proton, encrypted to their own key, as when you invite them in Proton's web app: that is how the meeting opens in their calendar. No other guest gets it.
+- **How many.** At most 30 emails an hour and 300 recipients a day for each account. Restarting pcb does not start these counts again.
+- **Each email leaves once.** pcb writes down every step, sealed, before taking it, and never sends again an email that may have left. As for your answers, this does not hold if you restore an older copy of the file.
+- **Your mailbox.** For these emails, pcb reads no message but those it wrote, to learn whether they left, and deletes its own draft when it was not sent. A few unsent drafts can stay in your Drafts, when Proton does not say whether it made one or does not delete it. The emails sent stay in your Sent folder.
+- **The log** gives neither the guests' addresses nor the meeting's title.
+
+pcb keeps what it needs to finish in the account's `invites.sealed`, sealed as the session is:
+
+| What | Until |
+|---|---|
+| a change being sent: the emails, their guests' addresses, the meeting and the guests' answers | it is finished; if pcb stops trying, until nobody is left who was told something else than your calendar says or, if no email left, until the meeting next changes, or the meeting is over |
+| a guest who was not told, or not invited: address, meeting title | they are told or no longer on the meeting, you change it in Proton's web app, or it is over |
+| the last version number told of a meeting or of a date, without title or address | the meeting is over |
+| when each email left and to how many | a day |
+
+For a meeting that repeats without end, "over" means a year after the change; a guest who was not told stays until one of the other cases in their line. Turning the switch off forgets the guests not told and the changes pcb stopped trying to finish; `pcb logout` deletes the file. The titles and the guests' addresses are also in the activity: the last 100 entries, sealed in `answers.sealed`, until `pcb logout`.
 
 ## Email read for your aliases
 

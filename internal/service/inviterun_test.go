@@ -51,7 +51,7 @@ func line(ics, name string) string {
 	return ""
 }
 
-// held is the meeting's one row as Proton holds it, opened.
+// held is a row of the meeting as Proton holds it, opened.
 type held struct {
 	id, shared string
 	ev         ical.Component
@@ -77,8 +77,14 @@ func (a *inviteRig) held(t *testing.T) held {
 	if len(rows) != 1 {
 		t.Fatalf("Proton holds %d rows of the meeting, want 1", len(rows))
 	}
+	return a.opened(t, rows[0])
+}
+
+// opened is row, one of the meeting's.
+func (a *inviteRig) opened(t *testing.T, row events.Row) held {
+	t.Helper()
 	addr := a.f.AddressKeyRing()
-	g := service.OpenGroup(cache.Group{UID: meetUID, Rows: []cache.StoredRow{{ID: rows[0].ID, UID: meetUID, Raw: rows[0].Raw}}},
+	g := service.OpenGroup(cache.Group{UID: meetUID, Rows: []cache.StoredRow{{ID: row.ID, UID: meetUID, Raw: row.Raw}}},
 		service.GroupKeys{Calendar: a.f.CalendarKeyRing(a.cal), Own: func(string) *crypto.KeyRing { return addr }})
 	var parts [][]byte
 	for _, p := range g.Rows[0].Event.Parts {
@@ -95,10 +101,10 @@ func (a *inviteRig) held(t *testing.T) held {
 			Status int
 		}
 	}
-	if err := json.Unmarshal(rows[0].Raw, &f); err != nil {
+	if err := json.Unmarshal(row.Raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	h := held{id: rows[0].ID, shared: f.SharedEventID, ev: ev, statuses: map[string]int{}}
+	h := held{id: row.ID, shared: f.SharedEventID, ev: ev, statuses: map[string]int{}}
 	byToken := map[string]string{}
 	for _, email := range h.guests() {
 		byToken[mail.AttendeeToken(meetUID, email)] = email
@@ -509,7 +515,8 @@ func isAttachment(req *http.Request) bool {
 }
 
 // Wherever pcb dies, what the journal says by then is enough to go on: no email
-// leaves twice, Proton is written if one left, and nothing is if none did.
+// leaves twice, Proton is written if one left, and nothing is if none did: none
+// leaves any more then, as the client was not told that its save succeeded.
 func TestInviteTakenUpFromTheJournal(t *testing.T) {
 	t.Parallel()
 	create := func(*testing.T, *inviteRig) string { return newMeeting(bob, dora) }
@@ -530,9 +537,9 @@ func TestInviteTakenUpFromTheJournal(t *testing.T) {
 	}{
 		{"before the create", create, 0, false, (*inviteRig).syncs, store.InviteStepPrepared, nil},
 		{"the create done", create, 0, true, (*inviteRig).syncs, store.InviteStepPrepared, nil},
-		{"before the draft of a new meeting", create, 0, false, drafts, store.InviteStepSending, made},
-		{"the draft made", create, 0, true, drafts, store.InviteStepSending, made},
-		{"before the ICS is attached", create, 0, false, attaches, store.InviteStepSending, made},
+		{"before the draft of a new meeting", create, 0, false, drafts, store.InviteStepSending, nil},
+		{"the draft made", create, 0, true, drafts, store.InviteStepSending, nil},
+		{"before the ICS is attached", create, 0, false, attaches, store.InviteStepSending, nil},
 		{"the first email gone", create, 0, true, sends, store.InviteStepSending, made},
 		{"before the write of the guests", create, 1, false, (*inviteRig).syncs, store.InviteStepTold, made},
 		{"the guests written", create, 1, true, (*inviteRig).syncs, store.InviteStepTold, made},

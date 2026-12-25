@@ -2009,6 +2009,74 @@ func TestLogoutCountsTheAnswersItDrops(t *testing.T) {
 
 }
 
+// A logout drops the journal of invitations, and says what was in it: the
+// unfinished saves by how far each got, those given up too, and the guests not
+// told. One whose meeting Proton holds already is not counted. A journal that
+// cannot be read is dropped all the same, and said to be unknown.
+func TestLogoutCountsTheInvitationsItDrops(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, protontest.Options{})
+	journal := store.NewInvites(e.dirs.State, &seal.KeyFile{Path: e.cfg.Secrets.KeyFile})
+	journal.Now = e.clk.Now
+	login := func() {
+		t.Helper()
+		e.clk.advance(time.Hour) // logins are paced
+		e.login(t, e.req())
+	}
+	logout := func() *service.DroppedInvites {
+		t.Helper()
+		res, err := e.svc.Logout(t.Context(), service.LogoutRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(journal.Path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("invites.sealed remains after the logout: %v", err)
+		}
+		return res.InvitesDropped
+	}
+	login()
+	if d := logout(); d != nil {
+		t.Errorf("without a journal: %+v dropped, want nothing", d)
+	}
+
+	login()
+	run := func(id string, step store.InviteStep, givenUp bool, outcomes ...store.InviteOutcome) store.InviteRun {
+		r := store.InviteRun{ID: id, Step: step, Started: e.clk.Now()}
+		if givenUp {
+			r.GivenUp = e.clk.Now()
+		}
+		for _, o := range outcomes {
+			r.Emails = append(r.Emails, store.InviteEmail{To: []string{"bob@example.org"}, Outcome: o})
+		}
+		return r
+	}
+	if err := journal.Update(t.Context(), func(l *store.InviteLog) error {
+		l.Runs = []store.InviteRun{
+			run("prepared", store.InviteStepPrepared, false, ""),
+			run("drafted", store.InviteStepSending, false, store.InviteOutcomeDrafted),
+			run("unknown", store.InviteStepSending, false, store.InviteOutcomeSent, store.InviteOutcomeUnknown),
+			run("told", store.InviteStepTold, false, store.InviteOutcomeSent),
+			run("told, given up", store.InviteStepTold, true, store.InviteOutcomeSent),
+			run("held", store.InviteStepWritten, false, store.InviteOutcomeSent),
+		}
+		l.NotTold = []store.NotTold{{UID: "u", Email: "bob@example.org"}, {UID: "u", Email: "cat@example.org"}, {UID: "v", Email: "bob@example.org"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if d, want := logout(), (service.DroppedInvites{NotSent: 2, OutcomeUnknown: 1, NotRecorded: 2, NotTold: 3}); d == nil || *d != want {
+		t.Errorf("dropped %+v, want %+v", d, want)
+	}
+
+	login()
+	if err := os.WriteFile(journal.Path, []byte("not sealed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d := logout(); d == nil || *d != (service.DroppedInvites{Unreadable: true}) {
+		t.Errorf("an unreadable journal: %+v, want Unreadable", d)
+	}
+}
+
 // A logout with no unfinished answer says nothing of them; one whose log
 // cannot be read still wipes it, and says that what it held is unknown.
 func TestLogoutAnswersNoneOrUnreadable(t *testing.T) {
