@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	"golang.org/x/time/rate"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/buildinfo"
@@ -434,6 +435,12 @@ func (c *Client) send(ctx context.Context, method, target string, payload []byte
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-only body
+	// Once go-proton-api has set gopenpgp's clock (a login, a session
+	// renewal) it stands still until it is set again, and a key made after
+	// it is not valid yet: every answer moves it, as go-proton-api's do.
+	if at, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		crypto.UpdateTime(at.Unix())
+	}
 	if answered, ok := ctx.Value(answersKey{}).(func()); ok {
 		answered()
 	}
