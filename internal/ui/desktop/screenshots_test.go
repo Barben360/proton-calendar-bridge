@@ -51,6 +51,9 @@ func screenshotView() ui.View {
 					{At: synced.Add(-26 * time.Hour), Text: `Kickoff: "declined" sent to carol@example.org`},
 				},
 				URL: "http://127.0.0.1:1080/dav/1a2b3c4d/", Username: "alice@proton.me",
+				Trusted: []service.TrustedMemberView{
+					{Email: "bob@partner.org", Fingerprint: "9F3A1B2C4D5E6F7011223344556677888999AABB", Added: synced.Add(-72 * time.Hour)},
+				},
 				Calendars: []ui.CalendarView{
 					{Name: "Personal", Color: "#3F51B5"},
 					{Name: "Work", Color: "#DB3251"},
@@ -87,10 +90,11 @@ func TestScreenshots(t *testing.T) {
 		setup func(f *fixture)
 	}{
 		{"account", func(f *fixture) {
-			// Taller than the default window, so the switches and the calendars show. The
-			// read-only calendar's info icon shows, but the pointer stays
-			// off it: its tooltip would cover the calendar above.
-			f.w.win.Resize(fyne.NewSize(880, 1250))
+			// Taller than the default window, so the switches, the trusted
+			// members and the calendars show. The read-only calendar's info
+			// icon shows, but the pointer stays off it: its tooltip would
+			// cover the calendar above.
+			f.w.win.Resize(fyne.NewSize(880, 1520))
 			f.w.selectAccount("1a2b3c4d")
 			if tips := f.infoTips(); len(tips) != 1 {
 				t.Fatalf("%d info icons in the account picture, want 1", len(tips))

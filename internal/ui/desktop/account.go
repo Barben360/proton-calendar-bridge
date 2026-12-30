@@ -2,7 +2,11 @@ package desktop
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -12,6 +16,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/Barben360/proton-calendar-bridge/internal/ctl"
+	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
 	"github.com/Barben360/proton-calendar-bridge/internal/ui"
 )
@@ -120,7 +125,15 @@ type accountPane struct {
 	invProton          *fyne.Container // Proton's own setting and its sentence, shown once signed in
 	activity           *fyne.Container // RECENT ACTIVITY, shown while the answers switch is on or entries exist
 	activityRows       *fyne.Container
-	drawnActivity      []string        // what activityRows draws
+	drawnActivity      []string                    // what activityRows draws
+	trustGroup         *fyne.Container             // TRUSTED MEMBERS, always shown
+	trustRows          *fyne.Container             // the member rows, rebuilt when the list changes
+	drawnTrusted       []service.TrustedMemberView // what trustRows draws, for drawnTrustID
+	drawnTrustID       string
+	trustEmail         *widget.Entry // the add form: the member's address
+	trustKeyFile       *widget.Entry // and the path of their armored public key
+	trustAddBtn        *widget.Button
+	trustHint          *widget.Label
 	mcp                *widget.Select  // off, read-only, read-write (mcpChoices)
 	mcpSilent          bool            // setAccount is selecting: no call
 	agentRow           *fyne.Container // the agent command and the mode's hint, hidden when MCP is off
@@ -205,7 +218,24 @@ func newAccountPane(w *Window) *accountPane {
 	p.newPw.Importance = widget.LowImportance
 	p.answersLock = &lockable{Disableable: p.answers}
 	p.aliasesLock = &lockable{Disableable: p.aliases}
-	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.aliasesLock, p.answersLock, p.newPw, p.pw.showBtn, p.pw.copyBtn)
+	p.trustRows = vbox(0)
+	p.trustEmail = widget.NewEntry()
+	p.trustEmail.PlaceHolder = "member@example.org"
+	p.trustKeyFile = widget.NewEntry()
+	p.trustKeyFile.PlaceHolder = "path to their public key file"
+	p.trustAddBtn = widget.NewButton("Add", p.trustAdd)
+	p.trustHint = wrapped("Events these members wrote can be edited like your own, unless they organised the meeting " +
+		"with attendees: those stay invitations. Check the fingerprint with the member; changes take effect at the next sign-in.")
+	p.trustHint.Importance = widget.LowImportance
+	p.trustHint.SizeName = theme.SizeNameCaptionText
+	p.trustGroup = group("TRUSTED MEMBERS",
+		p.trustRows,
+		divided(groupRow(key("Email"), keyWidth, p.trustEmail)),
+		divided(groupRow(key("Key file"), keyWidth, p.trustKeyFile, vcenter(p.trustAddBtn))),
+		pad(0, 6, 4, 8, p.trustHint),
+	)
+	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.aliasesLock, p.answersLock, p.newPw, p.pw.showBtn, p.pw.copyBtn,
+		p.trustEmail, p.trustKeyFile, p.trustAddBtn)
 	p.pw.b = p.b
 	p.calendars, p.alertBox = vbox(0), vbox(8)
 	p.progBar, p.progWait = widget.NewProgressBar(), widget.NewProgressBarInfinite()
@@ -249,15 +279,19 @@ func newAccountPane(w *Window) *accountPane {
 		divided(pad(2, 2, 4, 4, p.newPw)),
 	)
 	p.calGroup = group("CALENDARS", p.calendars)
-	body := vbox(18, header, p.b.label, p.alertBox, p.progress, adapters, p.invites, p.activity, p.conn, p.calGroup)
+	body := vbox(18, header, p.b.label, p.alertBox, p.progress, adapters, p.invites, p.activity, p.trustGroup, p.conn, p.calGroup)
 	p.root = container.NewStack(container.NewVScroll(pad(4, 24, 28, 28, body)))
 	return p
 }
 
-// setAccount draws av. A shown password hides when it is another account.
+// setAccount draws av. A shown password hides, and the trusted-members add
+// form clears, when it is another account: one pane serves every account, so
+// what was typed for one must not be submitted to another.
 func (p *accountPane) setAccount(av ui.AccountView) {
 	if av.ID != p.av.ID {
 		p.pw.hide()
+		p.trustEmail.SetText("")
+		p.trustKeyFile.SetText("")
 	}
 	p.av = av
 	p.addr.SetText(av.Address)
@@ -288,6 +322,7 @@ func (p *accountPane) setAccount(av ui.AccountView) {
 	p.user.SetText(av.Username)
 	p.fp.SetText(av.Fingerprint)
 	p.showInvitations(av)
+	p.drawTrusted(av)
 	if av.CalDAV {
 		p.conn.Show()
 	} else {
@@ -341,6 +376,125 @@ func (p *accountPane) showInvitations(av ui.AccountView) {
 	} else {
 		p.invProton.Hide()
 	}
+}
+
+// sameTrusted tells whether two trusted lists draw the same: nil (not read)
+// and empty (read, none) draw differently, which slices.Equal alone would
+// not see.
+func sameTrusted(a, b []service.TrustedMemberView) bool {
+	return (a == nil) == (b == nil) && slices.Equal(a, b)
+}
+
+// groupedFingerprint spaces a fingerprint into groups of four, the shape
+// fingerprints are read out and compared in. Fingerprints are hex ASCII, so
+// grouping by byte is grouping by character.
+func groupedFingerprint(fp string) string {
+	var b strings.Builder
+	for i, r := range fp {
+		if i > 0 && i%4 == 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// drawTrusted draws av's trusted members, unless the pane already shows
+// these for this account: the window redraws often, and rebuilding the rows
+// would drop a half-pressed click on a Remove button. The add entries are
+// not rebuilt, so what the person typed survives a redraw. The fingerprint
+// is shown in full, wrapped in a plain label (textLine does not wrap),
+// rather than cut as mono() cuts: checking it with the member is the point
+// of the list, so it keeps the foreground colour and has a Copy.
+func (p *accountPane) drawTrusted(av ui.AccountView) {
+	if av.ID == p.drawnTrustID && sameTrusted(av.Trusted, p.drawnTrusted) {
+		return
+	}
+	p.drawnTrustID, p.drawnTrusted = av.ID, slices.Clone(av.Trusted)
+	var rows []fyne.CanvasObject
+	switch {
+	case av.Trusted == nil:
+		rows = append(rows, groupRow(nil, 0, newTextLine("The trusted list cannot be read; pcb trust list says why.",
+			theme.ColorNameDisabled, theme.SizeNameText, fyne.TextStyle{})))
+	case len(av.Trusted) == 0:
+		rows = append(rows, groupRow(nil, 0, newTextLine("No trusted members.",
+			theme.ColorNameDisabled, theme.SizeNameText, fyne.TextStyle{})))
+	}
+	for i, m := range av.Trusted {
+		email, fingerprint := m.Email, m.Fingerprint // the row's buttons call for this member
+		fp := widget.NewLabel(groupedFingerprint(fingerprint))
+		fp.TextStyle = fyne.TextStyle{Monospace: true}
+		fp.Wrapping = fyne.TextWrapWord
+		copyBtn := widget.NewButtonWithIcon("Copy", theme.ContentCopyIcon(), func() {
+			p.w.app.Clipboard().SetContent(fingerprint)
+		})
+		copyBtn.Importance = widget.LowImportance
+		rm := widget.NewButton("Remove", func() { p.trustRemove(email) })
+		rm.Importance = widget.LowImportance
+		row := groupRow(nil, 0, vbox(2, key(m.Email), fp), vcenter(copyBtn), vcenter(rm))
+		if i > 0 {
+			row = divided(row)
+		}
+		rows = append(rows, row)
+	}
+	p.trustRows.Objects = rows
+	p.trustRows.Refresh()
+}
+
+// trustAdd adds the member the entries name: their email, and the file their
+// armored public key is read from. The service refuses a key that does not
+// parse or holds private material, with the reason; the list redraws when
+// the hub announces the change. A success tells the member's fingerprint, to
+// check with them as pcb trust add prints it.
+func (p *accountPane) trustAdd() {
+	id := p.av.ID
+	email := strings.TrimSpace(p.trustEmail.Text)
+	path := strings.TrimSpace(p.trustKeyFile.Text)
+	if email == "" || path == "" {
+		p.w.showErr(&exitcode.Error{Code: exitcode.Usage,
+			Err:  errors.New("the member's email and the key file are both needed"),
+			Hint: "export the member's public key (Proton's web app, gpg --export) and pass its path"})
+		return
+	}
+	var view service.TrustedMemberView
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return &exitcode.Error{Code: exitcode.Usage, Err: fmt.Errorf("cannot read the key file: %w", err)}
+		}
+		view, err = p.w.act.TrustAdd(ctx, id, email, string(raw))
+		return err
+	}, func(err error) {
+		if err != nil {
+			p.w.showErr(err)
+			return
+		}
+		if p.av.ID == id { // the pane may show another account by now
+			p.trustEmail.SetText("")
+			p.trustKeyFile.SetText("")
+		}
+		p.w.inform("Trusted member", trustAddedText(view))
+	})
+}
+
+// trustAddedText is the confirmation an add shows: the member, the
+// fingerprint to check with them, and when the change takes effect.
+func trustAddedText(v service.TrustedMemberView) string {
+	return v.Email + "\nKey fingerprint: " + groupedFingerprint(v.Fingerprint) +
+		"\nCheck it with the member before relying on it.\nTakes effect at the next sign-in."
+}
+
+// trustRemove removes the member whose row's button calls it. The list
+// redraws when the hub announces the change.
+func (p *accountPane) trustRemove(email string) {
+	id := p.av.ID
+	p.w.run(p.b, "Working…", func(ctx context.Context) error {
+		return p.w.act.TrustRemove(ctx, id, email)
+	}, func(err error) {
+		if err != nil {
+			p.w.showErr(err)
+		}
+	})
 }
 
 // showProgress draws the running pass pv, or hides the progress (nil): a

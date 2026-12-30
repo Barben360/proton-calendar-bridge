@@ -41,6 +41,7 @@ The install line puts `pcb` and `pcb-ui` in `~/.local/bin` with a desktop entry;
 ## What it does for you
 
 - **Your calendars in your calendar app**, read and write, over CalDAV: create, edit, move and delete events, single occurrences included. Each change goes to Proton and is read back before the app gets its answer. Thunderbird is the app it is tested with; any app that speaks CalDAV connects the same way.
+- **The events other members wrote in a calendar shared with you**, when you trust them: give pcb their public keys and your calendar app can edit their events too (a meeting they organised with attendees stays an invitation). pcb verifies the parts they authored before re-signing them, and still refuses anything unsigned or unverifiable ([how](docs/thunderbird.md#trusted-members-of-shared-calendars)).
 - **Your calendars for AI agents**, through MCP: Claude Code or any MCP client lists, searches and, when you allow it, edits events. You decide per agent what it may do, and a delete asks you first, and is refused when the agent's client cannot ask, unless you allow it.
 - **Answers invitations** when you switch it on: accept, maybe or decline in your calendar app or through an agent, and pcb emails the organizer once, from the address you were invited on (Proton, Google Calendar or any other organizer), and records your answer in Proton. Organising meetings with attendees is not supported yet.
 - **Signs in the way Proton asks**: password, 2FA code, CAPTCHA, and the mailbox password of an account in Proton's two-password mode.
@@ -53,8 +54,8 @@ The install line puts `pcb` and `pcb-ui` in `~/.local/bin` with a desktop entry;
 `pcb-ui` puts the bridge in your tray: add an account (password, 2FA code, mailbox password for a two-password account, CAPTCHA), copy the connection into your calendar app, switch CalDAV or MCP per account, and get a notification when an account needs you. It follows your desktop's light or dark theme.
 
 <p align="center">
-<img alt="pcb-ui showing an account: its adapters, its CalDAV connection to copy into a calendar app, and its calendars" src="docs/assets/ui/account-light.png#gh-light-mode-only" width="720">
-<img alt="pcb-ui showing an account: its adapters, its CalDAV connection to copy into a calendar app, and its calendars" src="docs/assets/ui/account-dark.png#gh-dark-mode-only" width="720">
+<img alt="pcb-ui showing an account: its adapters, its trusted members, its CalDAV connection to copy into a calendar app, and its calendars" src="docs/assets/ui/account-light.png#gh-light-mode-only" width="720">
+<img alt="pcb-ui showing an account: its adapters, its trusted members, its CalDAV connection to copy into a calendar app, and its calendars" src="docs/assets/ui/account-dark.png#gh-dark-mode-only" width="720">
 </p>
 
 More pictures and every setting: [docs/desktop.md](docs/desktop.md).
