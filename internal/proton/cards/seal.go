@@ -24,12 +24,15 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
 )
 
-// ErrUntrustedSessionKey means a row's session key is not proven ours: a
-// part encrypted under it is not signed by one of our addresses, or no
-// shared or calendar encrypted part under it proves it (ical.ProvesKey).
+// ErrUntrustedSessionKey means a row's session key is not proven by a key we
+// hold: a part encrypted under it is not signed by a key held for its author
+// (one of our addresses, or a declared trusted member's since issue #188), or
+// no shared or calendar encrypted part under it proves it (ical.ProvesKey).
 // Reusing it could encrypt an update to a key the server chose (research G,
-// rulings M4-R14, M4-R19).
-var ErrUntrustedSessionKey = errors.New("session key not proven ours")
+// rulings M4-R14, M4-R19). With a trusted member the proof widens from
+// "signed by us" to "signed by an author we trust" — the primary defence
+// stays the key-packet pinning (M4-R17); see SessionKeys.
+var ErrUntrustedSessionKey = errors.New("session key not proven by a key we hold")
 
 // ErrNeedsNewSessionKey means an update would encrypt a part under a session
 // key the row lacks (ruling M4-R15): an update sends no key packet, so Seal
@@ -47,7 +50,8 @@ var ErrMisroutedProperty = errors.New("a signed part holds an encrypted-only pro
 // Seal). A key is returned only when (rulings M4-R14, M4-R19):
 //   - every encrypted part under it (shared: the shared encrypted and
 //     attendees parts; calendar: the calendar encrypted part) is Verified,
-//     so ours; and
+//     so signed by a key held for its author — one of our addresses, or a
+//     declared trusted member's since issue #188; and
 //   - one of its shared or calendar encrypted parts (never the attendees
 //     part) proves it: ical.ProvesKey, which asks for Proton's fragment
 //     form, the row's UID and an encrypted-only property routed to that
@@ -61,10 +65,13 @@ var ErrMisroutedProperty = errors.New("a signed part holds an encrypted-only pro
 //
 // This is a secondary defence against a server that substitutes a key
 // packet; Task 7's key-packet pinning is the primary one (SPEC §5.3). The
-// proof rules out the texts the server holds with our signature: our
-// cleartext signed parts (Seal never signs an encrypted-only property in
+// proof rules out the texts the server holds with a held key's signature:
+// our cleartext signed parts (Seal never signs an encrypted-only property in
 // clear, ErrMisroutedProperty), attendees parts, mail-signed .ics files and
-// another event's parts. It cannot rule out a plaintext the server guesses,
+// another event's parts — and, since issue #188, a trusted member's. That
+// widening is inherent to editing a shared calendar's events (Proton refuses
+// new key packets on an update, so the row's keys must be reused); the
+// pinning is unchanged. It cannot rule out a plaintext the server guesses,
 // or learnt elsewhere, for the same UID.
 func (e Event) SessionKeys() (shared, calendar *crypto.SessionKey, err error) {
 	shared, errShared := e.shared.trustedKey("shared", e.uid)

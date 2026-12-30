@@ -510,6 +510,9 @@ func (f *Fake) buildParts(cal *calendarRec, r *eventRec) (map[string]any, error)
 			return nil, err
 		}
 	}
+	if r.ev.SignKey != nil { // a second member of a shared calendar (issue #188)
+		signKR = r.ev.SignKey
+	}
 	author := r.ev.Author
 	if author == "" {
 		author = f.author(cal)

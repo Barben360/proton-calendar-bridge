@@ -26,7 +26,7 @@ func TestConcurrentOpensShareKeyRings(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			for j := 0; j < 10; j++ {
-				if _, err := cards.Open(raws[(i+j)%len(raws)], r.calKR, addrs, r.own); err != nil {
+				if _, err := cards.Open(raws[(i+j)%len(raws)], r.calKR, addrs, r.own, nil); err != nil {
 					t.Error(err)
 				}
 			}

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/acl"
 	"github.com/Barben360/proton-calendar-bridge/internal/acl/acltest"
 	"github.com/Barben360/proton-calendar-bridge/internal/config"
@@ -936,14 +938,14 @@ func TestExpiredTOTPAddIsRemovedLazily(t *testing.T) {
 
 // Ruling R11, at open: an abandoned add's directory goes once it is older
 // than the login TTL and a margin; a younger one may be another process's
-// add in flight and stays (unlisted). One that holds answers.sealed holds
-// data, so it is not an abandoned add, however old.
+// add in flight and stays (unlisted). One that holds answers.sealed or
+// trusted.sealed holds data, so it is not an abandoned add, however old.
 func TestOpenHubRemovesOldAbandonedAdds(t *testing.T) {
 	t.Parallel()
 	e := newHubEnv(t)
 	_ = e.open(t).Close()
-	old, young, answers := "0000000a", "0000000b", "0000000c"
-	for id, age := range map[string]time.Duration{old: 7 * time.Minute, young: time.Minute, answers: 7 * time.Minute} {
+	old, young, answers, trusted := "0000000a", "0000000b", "0000000c", "0000000d"
+	for id, age := range map[string]time.Duration{old: 7 * time.Minute, young: time.Minute, answers: 7 * time.Minute, trusted: 7 * time.Minute} {
 		dir := store.AccountDir(e.dirs.State, id)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -951,8 +953,15 @@ func TestOpenHubRemovesOldAbandonedAdds(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "state.lock"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if id == answers {
+		switch id {
+		case answers:
 			if err := os.WriteFile(filepath.Join(dir, "answers.sealed"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		case trusted:
+			// issue #188: a trust list written on a pending add keeps the
+			// directory from the abandoned-add sweep, as answers.sealed does.
+			if err := os.WriteFile(filepath.Join(dir, "trusted.sealed"), []byte("{}"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -962,11 +971,11 @@ func TestOpenHubRemovesOldAbandonedAdds(t *testing.T) {
 		}
 	}
 	h := e.open(t)
-	if got := h.Accounts(); len(got) != 1 || got[0].ID != answers {
-		t.Errorf("Accounts = %+v, want only %s listed", got, answers)
+	if got := h.Accounts(); len(got) != 2 || got[0].ID != answers || got[1].ID != trusted {
+		t.Errorf("Accounts = %+v, want only %s and %s listed", got, answers, trusted)
 	}
-	if got := e.accountDirs(t); !slices.Equal(got, []string{young, answers}) {
-		t.Fatalf("accounts/ = %v, want only the young %s and %s, which holds answers", got, young, answers)
+	if got := e.accountDirs(t); !slices.Equal(got, []string{young, answers, trusted}) {
+		t.Fatalf("accounts/ = %v, want the young %s and the data-holding %s, %s", got, young, answers, trusted)
 	}
 }
 
@@ -1039,6 +1048,59 @@ func TestOnChangeRunsOutsideTheHubLock(t *testing.T) {
 	}
 	if calls.Load() != 4 || seen.Load() != 0 {
 		t.Fatalf("after a remove: %d calls, %d accounts seen, want 4 and 0", calls.Load(), seen.Load())
+	}
+}
+
+// A trust change notifies outside the account's gate, as OnChange promises:
+// a callback that calls the Hub back — here removing the very account, which
+// takes that gate for writing — must not deadlock. It did when the notify ran
+// under the gate's read lock: the writer waited for the reader that waited
+// for the callback.
+func TestTrustChangeNotifiesOutsideTheAccountGate(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	key, err := crypto.GenerateKey("Bob", "bob@example.org", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := key.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := make(chan error, 1)
+	var firing atomic.Bool // the Remove below notifies again: fire once
+	h.OnChange(func() {
+		if firing.CompareAndSwap(false, true) {
+			_, err := h.Remove(context.Background(), ra.Account, service.LogoutRequest{})
+			removed <- err
+		}
+	})
+	added := make(chan error, 1)
+	go func() {
+		_, err := h.TrustAdd(context.Background(), ra.Account, "bob@example.org", pub)
+		added <- err
+	}()
+	select {
+	case err := <-added:
+		if err != nil {
+			t.Fatalf("TrustAdd: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("TrustAdd deadlocked with a callback that calls the Hub back: the notify ran under the account's gate")
+	}
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatalf("the callback's Remove: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the callback's Remove did not run")
+	}
+	if n := len(h.Accounts()); n != 0 {
+		t.Errorf("%d accounts after the callback's Remove, want 0", n)
 	}
 }
 

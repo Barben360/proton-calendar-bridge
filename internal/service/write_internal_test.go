@@ -2,9 +2,15 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
+
+	"github.com/Barben360/proton-calendar-bridge/internal/ical"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/cards"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/events"
+	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
 )
 
 // fieldsHold is the row-field half of a write's confirmation: the
@@ -73,6 +79,113 @@ func TestFieldsHoldComparesEachFieldSent(t *testing.T) {
 	} {
 		if got := fieldsHold(c.row, c.body); got != c.want {
 			t.Errorf("%s: fieldsHold = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Issue #188: partsHold accepts a row whose parts a declared trusted member
+// signed when their plaintext is what pcb sent — the read-back question of
+// design §6, modeled both ways — and refuses without the trusted key, with a
+// different plaintext, or with a bad signature.
+func TestPartsHoldWithTrustedMembers(t *testing.T) {
+	gen := func(name, email string) *crypto.Key {
+		k, err := crypto.GenerateKey(name, email, "x25519", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	ringOf := func(k *crypto.Key) *crypto.KeyRing {
+		kr, err := crypto.NewKeyRing(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kr
+	}
+	me, stranger, cal := gen("Me", "me@pcb.test"), gen("Stranger", "stranger@pcb.test"), gen("Cal", "cal@pcb.test")
+	meKR, calKR, strangerKR := ringOf(me), ringOf(cal), ringOf(stranger)
+	strangerPub, err := stranger.ToPublic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	strangerPubKR := ringOf(strangerPub)
+	sign := func(kr *crypto.KeyRing, text []byte) string {
+		sig, err := kr.SignDetached(crypto.NewPlainMessage(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		armored, err := sig.GetArmored()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return armored
+	}
+	const uid = "u@pcb.test"
+	frag := func(lines ...string) []byte {
+		return []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VEVENT\r\nEND:VCALENDAR")
+	}
+	shared := frag("UID:"+uid, "DTSTAMP:20261130T090000Z", "DTSTART:20261115T100000Z", "SEQUENCE:2")
+	calendar := frag("UID:"+uid, "DTSTAMP:20261130T090000Z", "STATUS:CONFIRMED")
+	we, err := cards.Seal(map[ical.PartKind][]byte{ical.SharedSigned: shared, ical.CalendarSigned: calendar},
+		cards.SealKeys{Signer: meKR, CalendarPrimary: calKR})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The row as Proton serves it: the parts pcb sent, but authored and
+	// signed by the stranger (Proton kept the original author), or by us.
+	row := func(author string, signKR *crypto.KeyRing, sharedText, calendarText []byte, calendarSig string) events.Row {
+		m := map[string]any{
+			"ID": "row1", "UID": uid, "Author": author,
+			"SharedEvents":    []any{map[string]any{"Type": 2, "Data": string(sharedText), "Signature": sign(signKR, sharedText), "Author": author}},
+			"CalendarEvents":  []any{map[string]any{"Type": 2, "Data": string(calendarText), "Signature": calendarSig, "Author": author}},
+			"AttendeesEvents": []any{}, "PersonalEvents": []any{},
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events.Row{ID: "row1", UID: uid, Raw: raw}
+	}
+	body := events.Body{WireEvent: we}
+	keys := func(trusted bool) GroupKeys {
+		k := GroupKeys{Calendar: calKR, Own: func(email string) *crypto.KeyRing {
+			if email == "me@pcb.test" {
+				return meKR
+			}
+			return nil
+		}}
+		if trusted {
+			k.Trusted = func(email string) *crypto.KeyRing {
+				if email == "stranger@pcb.test" {
+					return strangerPubKR
+				}
+				return nil
+			}
+		}
+		return k
+	}
+	strangerRow := row("stranger@pcb.test", strangerKR, shared, calendar, sign(strangerKR, calendar))
+	ourRow := row("me@pcb.test", meKR, shared, calendar, sign(meKR, calendar))
+	// The read-back question of design §6, the failing shape: Proton kept
+	// the original author but the parts carry OUR signature (we re-sealed
+	// them), so they verify with neither key — the write answers unconfirmed,
+	// never confirmed.
+	keptAuthorRow := row("stranger@pcb.test", meKR, shared, calendar, sign(meKR, calendar))
+	for _, c := range []struct {
+		name string
+		row  events.Row
+		k    GroupKeys
+		want bool
+	}{
+		{"the stranger's row, trusted: holds", strangerRow, keys(true), true},
+		{"the stranger's row, no trusted key: refused", strangerRow, keys(false), false},
+		{"our row, no trusted key needed: holds", ourRow, keys(false), true},
+		{"the author kept but our signature: refused even trusted", keptAuthorRow, keys(true), false},
+		{"the stranger's row, tampered plaintext re-signed: refused", row("stranger@pcb.test", strangerKR, frag("UID:"+uid, "DTSTAMP:20261130T090000Z", "DTSTART:20261115T100000Z", "SEQUENCE:2", "SUMMARY:Tampered"), calendar, sign(strangerKR, calendar)), keys(true), false},
+		{"the stranger's row, garbage signature: refused", row("stranger@pcb.test", strangerKR, shared, calendar, "not armored"), keys(true), false},
+	} {
+		if got := partsHold(c.row, body, cache.Pin{}, c.k); got != c.want {
+			t.Errorf("%s: partsHold = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
