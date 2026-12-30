@@ -62,11 +62,13 @@ type stubHub struct {
 	logoutFor  []string
 	removed    []string
 	restarted  []string
-	caldav     []string                       // "selector=on|off"
-	mcp        []string                       // "selector=on|off"
-	answers    []string                       // "selector=on|off"
-	aliases    []string                       // "selector=on|off"
-	views      map[string]service.AnswersView // by account ID
+	caldav     []string                               // "selector=on|off"
+	mcp        []string                               // "selector=on|off"
+	answers    []string                               // "selector=on|off"
+	aliases    []string                               // "selector=on|off"
+	trust      []string                               // "selector=add email|remove email"
+	trusted    map[string][]service.TrustedMemberView // by account ID
+	views      map[string]service.AnswersView         // by account ID
 }
 
 // newHub is a hub of one account, idA, whose login is st.
@@ -213,6 +215,58 @@ func (h *stubHub) Answers(_ context.Context, selector string) (service.AnswersVi
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.views[i.ID], nil
+}
+
+func (h *stubHub) TrustList(_ context.Context, selector string) ([]service.TrustedMemberView, error) {
+	i, err := h.find(selector)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.trusted[i.ID]), nil
+}
+
+func (h *stubHub) TrustAdd(_ context.Context, selector, email, armoredKey string) (service.TrustedMemberView, error) {
+	i, err := h.find(selector)
+	if err != nil {
+		return service.TrustedMemberView{}, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.trust = append(h.trust, selector+"=add "+email)
+	if h.trusted == nil {
+		h.trusted = map[string][]service.TrustedMemberView{}
+	}
+	view := service.TrustedMemberView{Email: email, Fingerprint: "fp-of-" + email, Added: time.Unix(1, 0).UTC()}
+	list := h.trusted[i.ID]
+	for j, m := range list {
+		if m.Email == email {
+			list[j] = view
+			h.trusted[i.ID] = list
+			return view, nil
+		}
+	}
+	h.trusted[i.ID] = append(list, view)
+	return view, nil
+}
+
+func (h *stubHub) TrustRemove(_ context.Context, selector, email string) ([]service.TrustedMemberView, error) {
+	i, err := h.find(selector)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.trust = append(h.trust, selector+"=remove "+email)
+	list := h.trusted[i.ID]
+	for j, m := range list {
+		if m.Email == email {
+			h.trusted[i.ID] = slices.Delete(list, j, j+1)
+			return slices.Clone(h.trusted[i.ID]), nil
+		}
+	}
+	return nil, fmt.Errorf("not a trusted member: %s", email)
 }
 
 func (h *stubHub) SetMCP(_ context.Context, selector string, mode service.MCPMode) (service.AccountInfo, error) {
@@ -1556,5 +1610,65 @@ func TestCtlAnswers(t *testing.T) {
 	resp, _ := raw(t, s.path, http.MethodPut, "/v2/accounts/"+idA+"/answers", strings.NewReader(`{}`))
 	if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "GET, POST" {
 		t.Errorf("PUT: HTTP %d, Allow %q; want 405 and every method of the path", resp.StatusCode, resp.Header.Get("Allow"))
+	}
+}
+
+// The trust routes reach their Hub methods with the body's fields, answer
+// the views, and refuse a body without its email or key (issue #188).
+func TestTrustRoutesReachTheHub(t *testing.T) {
+	t.Parallel()
+	hub := newHub(service.Status{Phase: "ready"})
+	s := serve(t, &ctl.Server{Hub: hub, Daemon: daemon()})
+	c := dial(t, s.path)
+	ctx := t.Context()
+
+	if list, err := c.TrustList(ctx, idA); err != nil || len(list) != 0 {
+		t.Fatalf("TrustList empty = %+v, %v", list, err)
+	}
+	view, err := c.TrustAdd(ctx, idA, "bob@example.org", "armored-public-key")
+	if err != nil || view.Email != "bob@example.org" || view.Fingerprint == "" {
+		t.Fatalf("TrustAdd = %+v, %v", view, err)
+	}
+	if list, err := c.TrustList(ctx, idA); err != nil || len(list) != 1 || list[0].Email != "bob@example.org" {
+		t.Fatalf("TrustList = %+v, %v", list, err)
+	}
+	left, err := c.TrustRemove(ctx, idA, "bob@example.org")
+	if err != nil || len(left) != 0 {
+		t.Fatalf("TrustRemove = %+v, %v", left, err)
+	}
+	hub.mu.Lock()
+	trust := slices.Clone(hub.trust)
+	hub.mu.Unlock()
+	if !slices.Equal(trust, []string{idA + "=add bob@example.org", idA + "=remove bob@example.org"}) {
+		t.Errorf("hub trust calls = %v", trust)
+	}
+
+	// A body without its fields is no request (400), and nothing reaches the Hub.
+	for _, target := range []string{"trust", "trust/remove"} {
+		for _, body := range []string{``, `{}`, `{"email":""}`, `{"email":"bob@example.org"}`} {
+			if target == "trust/remove" && body == `{"email":"bob@example.org"}` {
+				continue // a valid remove body
+			}
+			resp, env := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/"+target, strings.NewReader(body))
+			if resp.StatusCode != http.StatusBadRequest || env["ok"] != false {
+				t.Errorf("POST %s, body %q: HTTP %d, envelope %v; want 400", target, body, resp.StatusCode, env)
+			}
+		}
+	}
+	// trust add also needs its key.
+	resp, env := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/trust", strings.NewReader(`{"email":"bob@example.org"}`))
+	if resp.StatusCode != http.StatusBadRequest || env["ok"] != false {
+		t.Errorf("POST trust without key: HTTP %d, envelope %v; want 400", resp.StatusCode, env)
+	}
+
+	// An unknown account is exit 2 on the trust routes too.
+	if _, err := c.TrustList(ctx, "zzzzzzzz"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustList of an unknown account = %v; want exit 2", err)
+	}
+	if _, err := c.TrustAdd(ctx, "zzzzzzzz", "bob@example.org", "key"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustAdd of an unknown account = %v; want exit 2", err)
+	}
+	if _, err := c.TrustRemove(ctx, "zzzzzzzz", "bob@example.org"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustRemove of an unknown account = %v; want exit 2", err)
 	}
 }

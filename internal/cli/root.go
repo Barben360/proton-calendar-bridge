@@ -22,7 +22,7 @@ func NewRoot() *cobra.Command {
 
 func newRoot(a *app) *cobra.Command {
 	root := Root("pcb", "Proton Calendar to CalDAV bridge",
-		a.newVersion(), a.newDoctor(), a.newUpdateCheck(), a.newCrashReports(), a.newLogin(), a.newLogout(), a.newStatus(), a.newAccount(), a.newCalendar(), a.newSync(), a.newEvent(), a.newClient(), a.newMCP(), a.newServe(),
+		a.newVersion(), a.newDoctor(), a.newUpdateCheck(), a.newCrashReports(), a.newLogin(), a.newLogout(), a.newStatus(), a.newAccount(), a.newCalendar(), a.newSync(), a.newEvent(), a.newClient(), a.newTrust(), a.newMCP(), a.newServe(),
 		a.newInstall(), a.newUninstall(), a.newService())
 	root.PersistentFlags().Bool("non-interactive", false, "never prompt: exit 10 naming what is missing")
 	addSelector(root)
