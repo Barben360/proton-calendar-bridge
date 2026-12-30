@@ -16,10 +16,10 @@ import (
 )
 
 // sealedFile is a JSON value of type T sealed in a file, under its own lock.
-// It is what answers.sealed, aliases.sealed and invites.sealed share: the
-// envelope, its version, the sealing, the lock and the rules on failure. aad
-// is the prefix of the additional data the sealer authenticates (the sealer's
-// name follows), so that one file cannot be passed for another.
+// It is what answers.sealed, aliases.sealed, invites.sealed and trusted.sealed
+// share: the envelope, its version, the sealing, the lock and the rules on
+// failure. aad is the prefix of the additional data the sealer authenticates
+// (the sealer's name follows), so that one file cannot be passed for another.
 type sealedFile[T any] struct {
 	path, lock, aad string
 	version         int
@@ -46,11 +46,11 @@ func (f sealedFile[T]) load() (T, error) {
 	}
 	switch {
 	case env.Version > f.version:
-		return zero, &UnsupportedError{Newer: true}
+		return zero, &UnsupportedError{Newer: true, Path: f.path}
 	case env.Version < f.version:
 		return zero, fmt.Errorf("%s: envelope version %d: %w", f.path, env.Version, seal.ErrCorrupt)
 	case env.Sealer != f.sealer.Name():
-		return zero, &UnsupportedError{Sealer: env.Sealer}
+		return zero, &UnsupportedError{Sealer: env.Sealer, Path: f.path}
 	}
 	plain, err := f.sealer.Open(env.Data, f.aadFor(env.Sealer))
 	if err != nil {
