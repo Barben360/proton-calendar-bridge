@@ -149,16 +149,27 @@ Thunderbird shows what Proton stored, which can differ from what it sent. The fu
 
 Writes are refused (HTTP 403) when pcb cannot store them faithfully or safely:
 
-- **Calendars you may not write:** holidays and subscribed calendars, calendars shared with you view-only or as free/busy, calendars whose key signature does not check out. `pcb calendar list` shows them `read_only`. A calendar shared with you with edit rights is written like your own, except the events another member wrote: those you can delete but not edit (pcb cannot verify their author). An event another member organised with attendees is an invitation (see Invitations below): only your reminders on it change. With edit rights you can delete it, which removes it for everyone who sees that calendar.
+- **Calendars you may not write:** holidays and subscribed calendars, calendars shared with you view-only or as free/busy, calendars whose key signature does not check out. `pcb calendar list` shows them `read_only`. A calendar shared with you with edit rights is written like your own, except the events another member wrote: those you can delete but not edit, unless you trust that member ([below](#trusted-members-of-shared-calendars)). An event another member organised with attendees is an invitation (see Invitations below): only your reminders on it change. With edit rights you can delete it, which removes it for everyone who sees that calendar.
 - **Attendees:** adding or removing attendees, or an attendee on a new event. Sending invitations is not supported, and **pcb never notifies attendees** of your own events in v1: moving an occurrence of a meeting keeps its attendees but sends them nothing.
 - **Invitations:** any change to an event someone else organises but its reminders and, with the answers switch on, your answer (see Invitations below), and deleting a single occurrence of it (`pcb:invitation`). The whole invitation can be deleted.
 - **Recurrence rules Proton cannot hold:** hourly or finer, a count above 49, an end after 2037-12-31, `RDATE`, `EXRULE`, "this and all future occurrences" sent as one change, and the other forms in the recurrence section of the [property mapping](../spec/mapping.md).
 - **A series whose start is not one of its own occurrences** (Proton would drop that start, Thunderbird show it): refused when a write creates one or changes the start or rule of an existing one; other edits pass. Put the start on one of the rule's days in that same edit, or delete the series and create it again.
 - **Times:** floating times (no time zone), and time zones Go's database does not know.
-- **Events pcb cannot rewrite safely:** one it cannot decrypt or verify, one written by another person, one whose key material changed since pcb first saw it.
+- **Events pcb cannot rewrite safely:** one it cannot decrypt or verify, one written by another person you have not trusted, one whose key material changed since pcb first saw it.
 - **Per-user data pcb cannot rewrite yet** (`pcb:personal-part`, typically alarms stored by older Proton clients): edits are refused, edit it in the Proton web app; deleting it works.
 
 `pcb serve` logs each refused write at warning level: `refused a CalDAV write`, with its code, calendar, href and reason, never the event's content. So a change Thunderbird keeps retrying silently shows up there. The same code and href is logged at most once per 10 minutes; the next line after that carries `repeated=N`, the refusals left out.
+
+### Trusted members of shared calendars
+
+A calendar shared with you with edit rights holds events written by its other members, and pcb refuses to edit those: it cannot verify who wrote them. You can change that, member by member: give pcb a member's address and public key, and pcb verifies the parts they authored with that key before re-signing them, so your calendar app can edit their events like your own. A meeting they organised with attendees stays an invitation, as before: only your reminders and your answer on it change ([Invitations](#invitations)).
+
+- Add a member with `pcb trust add member@example.org --key-file public-key.asc`, or in the TRUSTED MEMBERS box of the account in `pcb-ui` (their email and the path of the key file). The key file holds the member's armored public key: ask them to send it to you (exported from Proton's web app, or with `gpg --export` on their machine). pcb refuses a file that holds no key, several keys, or a private key.
+- **Check the fingerprint pcb prints against the member's own before relying on it** (the confirmation `pcb-ui` shows after an add repeats it): the key file could have been swapped on its way to you. `pcb trust list` shows each member's fingerprint again, and `pcb-ui` shows it in full next to each member, with a Copy button.
+- A part unsigned or not verifying is still refused, and so is any author neither yours nor trusted: trusting a member never makes pcb accept a forgery, and events by members you have not trusted stay read-only for edits, as before.
+- The change takes effect at the next sign-in, as an address-key rotation does: sign out and in again, or restart the bridge. `pcb trust list` shows the list at once.
+- `pcb trust remove member@example.org` makes pcb refuse that member's events' edits again, at the next sign-in. The list survives signing out; removing the account deletes it with the account.
+- Deleting another member's event needs no trust: a delete re-signs nothing, so it works as before.
 
 ### Invitations
 

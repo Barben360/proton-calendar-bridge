@@ -68,7 +68,8 @@ Success means:
 
 Goals: CalDAV read/write for owned calendars and for calendars shared with the
 account with edit rights (issue #99: the write gate follows the member's Write
-bit; the other members' events are read, not edited, and not verified);
+bit; the other members' events are read, not edited, and not verified, unless
+the account trusts that member, §5.3);
 read-only for subscribed and holidays calendars and for view-only shares; login with password, password + TOTP, or two-password mode (a mailbox
 password after the 2FA code, never stored) [decided 0010, 0021]; a CLI for everything about the bridge itself (install, service,
 login, status, doctor, CalDAV client credentials, uninstall); several Proton
@@ -223,7 +224,9 @@ a second account is a second `service.Local` in the same process, held by
   `TestSubmitTOTPWrongCodesLeaveNothing`].
 - **Sign out, remove.** `pcb logout` signs one account out: session revoked, `secrets.sealed` and
   `pcb.db` wiped, the login reset, the directory, the address and `clients.json` kept (CalDAV passwords
-  stay valid and viewable, decision 0013); it is listed as `logged-out`. `answers.sealed` is wiped after
+  stay valid and viewable, decision 0013); it is listed as `logged-out`. `trusted.sealed` (the trusted
+  members of shared calendars, §5.3) is kept too, like `clients.json`: the list is configuration, and
+  removing the account deletes it with the directory. `answers.sealed` is wiped after
   `secrets.sealed` (the answers in progress and the activity log go with the session they were made
   under: a reply is never sent from a later login; a failed wipe returns the error and leaves the intents
   until `pcb logout` runs again, idempotent), and the answers switch is reset to off (`state.json` keeps
@@ -431,25 +434,27 @@ per-event session keys for shared and calendar parts [verified: proton-cal
 docs/crypto.md, Proton security-model blog]. Unlocked keys live in memory
 only; the salted key passphrase is sealed in C2.
 
-Signature policy [call] (M3-R33, narrowed by M3-R36): verify every part
-authored by one of our addresses. Such a part with a bad signature, or a
-shared or calendar part of ours (shared signed, shared encrypted, calendar
-signed, calendar encrypted) sent without a signature, marks the event
-unverified; an attendees or personal part of ours marks it only when it is
-signed and the signature fails. In CalDAV each affected VEVENT (the master or
+Signature policy [call] (M3-R33, narrowed by M3-R36, widened by the
+trusted-members design below): verify every part authored by one of our
+addresses or by a trusted member. Such a part with a bad signature, or a
+shared or calendar part of ours or of a trusted member's (shared signed,
+shared encrypted, calendar signed, calendar encrypted) sent without a
+signature, marks the event unverified; an attendees or personal part of
+ours or of a trusted member's marks it only when it is signed and the
+signature fails. In CalDAV each affected VEVENT (the master or
 an exception) carries `X-PCB-INTEGRITY:unverified`, and `pcb serve` logs the
 count (`unverified`, §15); the event is never silently accepted or dropped.
 Scope of the marker [call, M3 final re-review]: it catches corrupted parts
 and edits that break or strip our signatures, not a server that rewrites a
-part's `Author` to an address not ours or adds an unsigned cleartext
-attendees or personal part (those parts merge EXDATE, RDATE, ATTENDEE,
+part's `Author` to an address neither ours nor trusted or adds an unsigned
+cleartext attendees or personal part (those parts merge EXDATE, RDATE, ATTENDEE,
 VALARM and missing single-value properties). Binding the author to the
 signing key and refusing unsigned parts wait for E10 (`OPEN.md`,
 `spec/experiments/E10-signatures.md`).
-A part authored by an address that is not ours (an invitation, another
-member of a shared calendar) is not verified in v1 and never marks the
-event: there is no public-key lookup, and invitations and shared calendars
-are out of scope (`OPEN.md`). An `X-PCB-INTEGRITY` a part carries itself is
+A part authored by an address neither ours nor trusted (an invitation, a
+member of a shared calendar the account has not trusted) is still not
+verified and never marks the event: there is no public-key lookup, only the
+members the account explicitly trusted are verified (below). An `X-PCB-INTEGRITY` a part carries itself is
 dropped [verified: `TestObjectReads/UnverifiedSignatureIsMarked`,
 `TestUnverifiedOnlyForOwnAuthoredParts`, `TestOpenTellsOwnAuthoredParts`,
 `TestMarkIntegrity`]. Which parts are signed by which key [assumed → E10]:
@@ -528,7 +533,8 @@ calendar key, and reads our update. Defences:
   `TestPinsOutliveTheirRow`, `TestPinsDieWithTheEpochOnly`,
   `TestUpgradePinsTheStoredRows`].
 - **Secondary, a signature proof (`cards.Event.SessionKeys`):** a key is
-  reused only when every part encrypted under it verifies as ours and one of
+  reused only when every part encrypted under it verifies with a key held
+  for its author — ours, or a trusted member's (below) — and one of
   its shared or calendar encrypted parts (never the attendees part) proves
   it (`ical.ProvesKey`): Proton's fragment form (one VCALENDAR holding one
   VEVENT, and no VCALENDAR-level property but VERSION, PRODID or CALSCALE,
@@ -551,16 +557,30 @@ calendar key, and reads our update. Defences:
     invitation or RSVP, which carries METHOD at VCALENDAR level as iTIP
     requires, RFC 5546; a proof may not carry it);
   - another event's parts (the UID must be the row's).
-- **Group checks:** a write to a group with any part of ours that is not
-  `Verified`, unsigned parts of every kind included, or any part authored by
-  an address not ours, is refused before planning (M4-R18, M4-R19; not the
-  render's `unverifiedParts`, which spares unsigned attendees and personal
-  parts), so an injected line or an unsigned cleartext attendees part never
-  reaches `Patch`.
+- **Trusted members of shared calendars** (issue #188,
+  `spec/designs/2026-12-30-trusted-members-design.md`): an account may hold
+  a sealed per-account list of members of calendars shared with it — their
+  address and armored public key, managed with `pcb trust add|list|remove`
+  and the control API — and `cards.Open` then verifies a part authored by
+  one of them with that key, as it does our own parts: `Verified` means
+  verifies with a key held for the author, ours or a trusted member's. The
+  session-key proof, the group checks and the read-back read "ours" that
+  way; an author neither ours nor trusted is still refused (403
+  `pcb:not-ours`), and a part unsigned or not verifying is still refused
+  (403 `pcb:unverified`). The list takes effect at the next sign-in, as an
+  address-key rotation does, and the primary defence, key-packet pinning,
+  is unchanged.
+- **Group checks:** a write to a group with any part of ours or of a trusted
+  member's that is not `Verified`, unsigned parts of every kind included, or
+  any part authored by an address neither ours nor trusted, is refused
+  before planning (M4-R18, M4-R19; not the render's `unverifiedParts`, which
+  spares unsigned attendees and personal parts), so an injected line or an
+  unsigned cleartext attendees part never reaches `Patch`.
 - **Confirmation by plaintext (M4-R32):** a write is answered success only
   when the rows read back open with the pinned packets (an update) or the
-  packets sent (a create), every part is ours and verifies, and each part's
-  plaintext is the one sent [verified: `TestReadBackComparesPlaintext`].
+  packets sent (a create), every part verifies with a key held for its
+  author (ours or a trusted member's), and each part's plaintext is the one
+  sent [verified: `TestReadBackComparesPlaintext`].
 
 Residual risks, accepted (M4-R17, M4-R19, M4-R35 to M4-R37). Proton's own
 clients reuse keys under the same trust model:
@@ -595,6 +615,13 @@ clients reuse keys under the same trust model:
    organizer's invitation the account answers in Proton's web app (E20); an
    invitation's parts are never written, and its alarms, the one write it
    takes, check no pin (above), so that case is not refused.
+9. The session-key proof widened to trusted members (above): a key proven
+   only by a trusted member's part is reused, and the invites path reaches
+   the same widened proof (wrapping the row's shared key to newly added
+   guests, emailing the guests of a deleted meeting). The member is a
+   legitimate writer of the share and pinning is unchanged; restricting the
+   proof per consumer would need a second `SessionKeys` variant, not done in
+   v1 [call, flagged for the author's review].
 
 Rows an update refuses rather than risk a substituted key (fail closed, 403,
 M4-R19, M4-R20): a shared encrypted part holding only UID and DTSTAMP (an
@@ -822,7 +849,7 @@ Layout v2 (M6, decision 0014; `internal/store/layout.go`, `internal/service/hub.
   serve.lock  sync.lock  layout.lock  sealer.lock  login.lock  last-login  layout.json  sealer-choice.json  pcb.sock  tls/  logs/
   accounts/<local-id>/
     state.json  state.lock  secrets.sealed  secrets.lock  clients.json  clients.lock  pcb.db (+ -wal, -shm)  sync.lock
-    answers.sealed  answers.lock  aliases.sealed  aliases.lock  invites.sealed  invites.lock
+    answers.sealed  answers.lock  aliases.sealed  aliases.lock  invites.sealed  invites.lock  trusted.sealed  trusted.lock
 ```
 
 - `<local-id>`: 8 random lowercase hex characters, drawn when an account is added and never reused
@@ -1308,8 +1335,8 @@ ignored (M4-R9). Refused (each with its code in `spec/mapping.md`):
 - bodies that are not one VCALENDAR of VEVENTs of one UID, or over 100
   VEVENTs;
 - events pcb cannot rewrite faithfully or safely: placeholders,
-  undecryptable or unverified parts, parts of another author, someone else's
-  invitation, untrusted session keys, a change needing a key the row lacks
+  undecryptable or unverified parts, parts of an author neither ours nor
+  trusted, someone else's invitation, untrusted session keys, a change needing a key the row lacks
   (`spec/mapping.md` §8);
 - writes to read-only calendars (`DAV:need-privileges`);
 - edits of a row that holds a personal part (`pcb:personal-part`, until live check L.4 #10; a DELETE is not refused).
@@ -2138,7 +2165,7 @@ pcb version
 ```
 Several accounts per process since M6 (decision 0014, §4.1); the "one account per daemon in v1" rule is gone.
 The account selector (`--account A`, else `PCB_ACCOUNT`) is taken by `logout`, `login resume`, `status`, `calendar list`,
-`event list`, `sync`, `client add|list|show|rotate|remove` and `account caldav|mcp|answers|aliases|restart|remove`; every other command
+`event list`, `sync`, `client add|list|show|rotate|remove`, `trust add|list|remove` and `account caldav|mcp|answers|aliases|restart|remove`; every other command
 refuses `--account` (exit 2, `pcb login takes no --account: the username decides ...`).
 Secrets are entered only at a terminal, a file descriptor or the
 environment, never argv; tokens are printed once.
@@ -2539,7 +2566,7 @@ Render counters and the read path (initial-version audit; `internal/service/rend
 Control socket (M5, `internal/ctl`; M5-Rpre1, R2, P2 to P5):
 - `pcb serve` listens on `<state>/pcb.sock` (§7.1). The API is HTTP/1.1 under `/v2/` since M6 (`/v1/` is gone and answers 404, as does any unclean path), internal and versioned:
   `GET /v2/accounts`, `GET /v2/status` (every account; one account that cannot be read still gets its entry, with an `account-unreadable` alert, instead of failing the others),
-  `POST /v2/login` (the username decides, §4.1), and per account, `{id}` being its local ID: `POST /v2/accounts/{id}/login/totp`, `/logout` (an optional body `{"discard": true}` is the confirmed discard of a store pcb cannot read, §7.3; an empty body is the zero request), `/remove`, `/caldav` and `/mcp` (M8; body `{"on": bool}`, required), `/answers` (phase 2: `POST` with the body `{"on": bool}`, required, is `Hub.SetAnswers`; `GET /v2/accounts/{id}/answers` is `Hub.Answers`, the switch and the activity), `/aliases` (`POST` with the same body, `Hub.SetAliases`) and `/restart`. Each of them goes through the Hub (ruling R14), so its rules apply. `Daemon` carries `kind`, `serve` or `ui` (M7), and a `pcb-ui` daemon adds `POST /v2/ui/show` (below). Each answer is one `output.Envelope`:
+  `POST /v2/login` (the username decides, §4.1), and per account, `{id}` being its local ID: `POST /v2/accounts/{id}/login/totp`, `/logout` (an optional body `{"discard": true}` is the confirmed discard of a store pcb cannot read, §7.3; an empty body is the zero request), `/remove`, `/caldav` and `/mcp` (M8; body `{"on": bool}`, required), `/answers` (phase 2: `POST` with the body `{"on": bool}`, required, is `Hub.SetAnswers`; `GET /v2/accounts/{id}/answers` is `Hub.Answers`, the switch and the activity), `/aliases` (`POST` with the same body, `Hub.SetAliases`), `/trust` (`GET` is `Hub.TrustList`; `POST` with the body `{"email": ..., "key": ...}`, the member's armored public key, is `Hub.TrustAdd`), `/trust/remove` (`POST` with the body `{"email": ...}`, `Hub.TrustRemove`) and `/restart`. Each of them goes through the Hub (ruling R14), so its rules apply. `Daemon` carries `kind`, `serve` or `ui` (M7), and a `pcb-ui` daemon adds `POST /v2/ui/show` (below). Each answer is one `output.Envelope`:
   200 ok, 422 a command error (its exit code, message and hint), 400, 403, 404, 405 or 413 a transport error. Request bodies
   are at most 64 KiB and never logged (the log line holds method, path, status and exit). Client timeouts: 2 s to
   dial, 10 s for status, 180 s for login. Secrets travel only in request bodies.

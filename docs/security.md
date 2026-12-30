@@ -56,6 +56,7 @@ Only `pcb login` offers it. `pcb-ui` and the login page an AI agent opens never 
 - When the stored secrets were written by a newer pcb or another sealer, pcb cannot revoke the session. It says so, asks you to end the session in the Proton web app (Settings, Security, Sessions), then to type `discard` (or run `pcb logout --yes`) to remove the local files.
 - If another process is syncing, the logout finishes and tells you to run it again once that process stops.
 - `pcb logout` keeps the CalDAV clients and the key; `pcb uninstall --delete-data` removes them.
+- It also keeps the trusted members of shared calendars (`trusted.sealed`): the list is your configuration, like the CalDAV clients, and a change to it takes effect at the next sign-in. Removing the account deletes it with the account.
 - `pcb logout` also deletes the answers to invitations pcb has not finished and their activity, and turns the account's answers switch off: an answer given under one session is never emailed from a later one. When it drops unfinished answers it says so, one line per kind: those that may or may not have been emailed (check Proton Mail's Sent folder; one not sent is left in Drafts), those that left by email (or needed none) but that your Proton calendar does not hold yet, and those dropped before any email left (answer them again once signed in). Signing out in pcb-ui says the same.
 - It also turns the aliases switch off and deletes what pcb kept about the invitations sent to your aliases (`aliases.sealed`). Their events stay in your calendar.
 - It deletes what pcb kept about [the emails to your meetings' guests](#email-to-the-guests-of-your-meetings) (`invites.sealed`) and turns that switch off. When something was unfinished it says so, one line per kind: changes that may or may not have been emailed (check Proton Mail's Sent folder; one not sent is left in Drafts), changes your guests were told of but that your Proton calendar does not hold, changes dropped before any email left (make them again once signed in), and how many guests were not told or not invited.
@@ -164,6 +165,15 @@ Each CalDAV app password is 24 random bytes (base64url), kept in `clients.json` 
 - sealed with the key that seals your Proton session, so `pcb client show` can print it again.
 
 Whoever can read both the state directory and that key can read these passwords; the same access already exposes the Proton session. Clients created by a version from before passwords could be shown again keep only their hash. Managing them: [Thunderbird](thunderbird.md#caldav-app-passwords). Why they can be shown again: [viewable CalDAV credentials](../spec/decisions/0013-viewable-caldav-credentials.md).
+
+## Trusted members of shared calendars
+
+Trusting a member ([Thunderbird](thunderbird.md#trusted-members-of-shared-calendars)) means pcb will re-sign the parts that member authored, so the binding between their address and their public key is the whole security of the feature:
+
+- The list lives in the account's `trusted.sealed`, sealed with the same key as your Proton session: another local process cannot add a member unnoticed. It survives signing out and is deleted with the account.
+- Only public keys are accepted, when added and when loaded: a key carrying private material is refused, so trusting a member never puts their private key on your machine, and a file holding several keys is refused outright.
+- The fingerprint is shown at add, in `pcb trust list` and in pcb-ui: check it with the member through a channel you trust before relying on it — the key file could have been swapped on its way to you. pcb cannot check it for you; it has no way to look a member's key up.
+- A part unsigned or not verifying is still refused, and so is any author neither yours nor trusted: trusting a member widens whose parts pcb may re-sign, never what it accepts as genuine.
 
 ## Brute-force limits
 
