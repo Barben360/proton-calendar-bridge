@@ -129,9 +129,9 @@ func (c *Client) get(ctx context.Context, u string) (string, *time.Duration, err
 	if err != nil {
 		return "", nil, fmt.Errorf("pks: lookup: %w", err)
 	}
-	defer res.Body.Close()
-	switch {
-	case res.StatusCode == http.StatusOK:
+	defer res.Body.Close() //nolint:errcheck // read-only body
+	switch res.StatusCode {
+	case http.StatusOK:
 		body, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
 		if err != nil {
 			return "", nil, fmt.Errorf("pks: read answer: %w", err)
@@ -140,9 +140,9 @@ func (c *Client) get(ctx context.Context, u string) (string, *time.Duration, err
 			return "", nil, ErrTooLarge
 		}
 		return string(body), nil, nil
-	case res.StatusCode == http.StatusNotFound:
+	case http.StatusNotFound:
 		return "", nil, ErrNotFound
-	case res.StatusCode == http.StatusTooManyRequests:
+	case http.StatusTooManyRequests:
 		wait := api.ParseRetryAfter(res.Header, c.o.Now())
 		return "", &wait, nil
 	default:

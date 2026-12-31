@@ -18,16 +18,11 @@ const testArmor = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxoMEAPublicKeyBody\n-
 
 // lookupServer answers /pks/lookup with status and body, recording the
 // requests it saw.
-func lookupServer(t *testing.T, status int, body string, extra http.Header) (*httptest.Server, *[]string) {
+func lookupServer(t *testing.T, status int, body string) (*httptest.Server, *[]string) {
 	t.Helper()
 	var seen []string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.URL.String()+" UA="+r.Header.Get("User-Agent"))
-		for k, vs := range extra {
-			for _, v := range vs {
-				w.Header().Add(k, v)
-			}
-		}
 		w.WriteHeader(status)
 		fmt.Fprint(w, body)
 	}))
@@ -37,7 +32,7 @@ func lookupServer(t *testing.T, status int, body string, extra http.Header) (*ht
 
 func TestLookupReturnsTheArmoredKey(t *testing.T) {
 	t.Parallel()
-	ts, seen := lookupServer(t, 200, testArmor, nil)
+	ts, seen := lookupServer(t, 200, testArmor)
 	c := pks.New(pks.Options{BaseURL: ts.URL})
 	got, err := c.Lookup(context.Background(), "Bob@Example.org")
 	if err != nil {
@@ -63,7 +58,7 @@ func TestLookupReturnsTheArmoredKey(t *testing.T) {
 
 func TestLookupNotFound(t *testing.T) {
 	t.Parallel()
-	ts, _ := lookupServer(t, 404, "No key found", nil)
+	ts, _ := lookupServer(t, 404, "No key found")
 	c := pks.New(pks.Options{BaseURL: ts.URL})
 	_, err := c.Lookup(context.Background(), "nobody@example.org")
 	if !errors.Is(err, pks.ErrNotFound) {
@@ -73,7 +68,7 @@ func TestLookupNotFound(t *testing.T) {
 
 func TestLookupHTTPError(t *testing.T) {
 	t.Parallel()
-	ts, _ := lookupServer(t, 500, "boom", nil)
+	ts, _ := lookupServer(t, 500, "boom")
 	c := pks.New(pks.Options{BaseURL: ts.URL})
 	_, err := c.Lookup(context.Background(), "bob@example.org")
 	if err == nil || errors.Is(err, pks.ErrNotFound) {
@@ -165,7 +160,7 @@ func TestLookupRefusesRedirect(t *testing.T) {
 
 func TestLookupCapsTheBody(t *testing.T) {
 	t.Parallel()
-	ts, _ := lookupServer(t, 200, strings.Repeat("x", 2<<20), nil)
+	ts, _ := lookupServer(t, 200, strings.Repeat("x", 2<<20))
 	c := pks.New(pks.Options{BaseURL: ts.URL})
 	_, err := c.Lookup(context.Background(), "bob@example.org")
 	if !errors.Is(err, pks.ErrTooLarge) {
