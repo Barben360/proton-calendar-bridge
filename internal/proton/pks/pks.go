@@ -46,10 +46,10 @@ const defaultTimeout = 30 * time.Second
 // without it); the other zero fields take the documented defaults.
 type Options struct {
 	BaseURL   string
-	HTTP      *http.Client // default: 30 s timeout, redirects never followed, no cookie jar
-	UserAgent string       // default "pcb/<buildinfo.Version>"
+	HTTP      *http.Client                                     // default: 30 s timeout, redirects never followed, no cookie jar
+	UserAgent string                                           // default "pcb/<buildinfo.Version>"
 	Sleep     func(ctx context.Context, d time.Duration) error // default: a context-aware timer
-	Now       func() time.Time                                // default: time.Now, for Retry-After dates
+	Now       func() time.Time                                 // default: time.Now, for Retry-After dates
 }
 
 // Client fetches public keys. It is safe for concurrent use.

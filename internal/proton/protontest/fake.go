@@ -136,7 +136,7 @@ type Fake struct {
 	relockers map[string]*relocker    // username → its user keys' relocker (TwoPassword)
 
 	cal  calendars
-	mail mailState // under mu
+	mail mailState         // under mu
 	pks  map[string]string // canonical email → armored public key, SetPKSKey (issue #190)
 }
 

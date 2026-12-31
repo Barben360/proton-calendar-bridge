@@ -449,7 +449,7 @@ func TestTrustLookupFetchesTheFingerprintAndPinsNothing(t *testing.T) {
 func TestTrustLookupRefusals(t *testing.T) {
 	t.Parallel()
 	priv, pub := armoredPair(t, "Bob", "bob@example.test")
-	cases := []struct{
+	cases := []struct {
 		name    string
 		handler http.HandlerFunc
 		want    exitcode.Code
