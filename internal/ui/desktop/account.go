@@ -490,7 +490,7 @@ func trustAddedText(v service.TrustedMemberView) string {
 // instead of reading a key file: the email entry is all it needs. The lookup
 // pins nothing — Proton's server answers a nonexistent address with a
 // generated key too — so it shows the fingerprint for the person to check
-// with the member, and only the confirmation's Add pins (trustFetchAdd).
+// with the member, and only the confirmed add pins (confirmFetched).
 func (p *accountPane) trustFetch() {
 	id := p.av.ID
 	email := strings.TrimSpace(p.trustEmail.Text)
@@ -509,21 +509,40 @@ func (p *accountPane) trustFetch() {
 			p.w.showErr(err)
 			return
 		}
-		fingerprint := key.Fingerprint
-		p.w.confirm("Trust "+email+"?",
-			"Key fingerprint: "+groupedFingerprint(fingerprint)+"\nCheck it with the member before relying on it; nothing is pinned until you add.",
-			"Add", func() { p.trustFetchAdd(id, email, fingerprint) })
+		p.confirmFetched(id, email, key)
 	})
 }
 
+// confirmFetched shows the fetched fingerprint and asks for the one the
+// person checked with the member out-of-band: the add sends what the person
+// entered, never the looked-up fingerprint, so one click cannot pin whatever
+// the server says. The service pins only when the entered fingerprint
+// matches the key it re-fetches.
+func (p *accountPane) confirmFetched(id, email string, key service.TrustedKeyView) {
+	entry := widget.NewEntry()
+	entry.PlaceHolder = "fingerprint you checked with the member"
+	entry.TextStyle = fyne.TextStyle{Monospace: true}
+	p.w.confirmContent("Trust "+email+"?",
+		vbox(4, wrapped("Key fingerprint: "+groupedFingerprint(key.Fingerprint)+
+			"\nCheck it with the member before relying on it; nothing is pinned until you add."), entry),
+		"Add", func() { p.trustFetchAdd(id, email, strings.TrimSpace(entry.Text)) })
+}
+
 // trustFetchAdd pins the fetched key the person confirmed: the service
-// re-fetches and pins only when the fingerprint still matches the one shown,
-// so a key rotated between the lookup and the add pins nothing. A success
-// clears the form and tells the member's fingerprint, as trustAdd does.
-func (p *accountPane) trustFetchAdd(id, email, fingerprint string) {
+// re-fetches and pins only when the entered fingerprint matches the key it
+// gets, so a wrong entry, or a key rotated between the lookup and the add,
+// pins nothing. An empty entry refuses before any call. A success clears the
+// form and tells the member's fingerprint, as trustAdd does.
+func (p *accountPane) trustFetchAdd(id, email, confirm string) {
+	if confirm == "" {
+		p.w.showErr(&exitcode.Error{Code: exitcode.Usage,
+			Err:  errors.New("the confirmed fingerprint is needed"),
+			Hint: "check the fingerprint with the member, then enter the one they give"})
+		return
+	}
 	var view service.TrustedMemberView
 	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
-		view, err = p.w.act.TrustFetch(ctx, id, email, fingerprint)
+		view, err = p.w.act.TrustFetch(ctx, id, email, confirm)
 		return err
 	}, func(err error) {
 		if err != nil {

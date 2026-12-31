@@ -88,18 +88,30 @@ func (f *fakeActions) TrustAdd(_ context.Context, id, email, armoredKey string) 
 func (f *fakeActions) TrustRemove(_ context.Context, id, email string) error {
 	return f.rec("trustremove " + id + " " + email)
 }
+
+// lookedUpFP is the fingerprint the fake's TrustLookup returns, and the one
+// its TrustFetch pins on.
+const lookedUpFP = "9F3A1B2C4D5E6F7011223344556677888999AABB"
+
 func (f *fakeActions) TrustLookup(_ context.Context, id, email string) (service.TrustedKeyView, error) {
 	if err := f.rec("trustlookup " + id + " " + email); err != nil {
 		return service.TrustedKeyView{}, err
 	}
-	return service.TrustedKeyView{Email: email, Fingerprint: "9F3A1B2C4D5E6F7011223344556677888999AABB"}, nil
+	return service.TrustedKeyView{Email: email, Fingerprint: lookedUpFP}, nil
 }
 func (f *fakeActions) TrustFetch(_ context.Context, id, email, confirm string) (service.TrustedMemberView, error) {
 	f.trustConfirm = confirm
 	if err := f.rec("trustfetch " + id + " " + email); err != nil {
 		return service.TrustedMemberView{}, err
 	}
-	return service.TrustedMemberView{Email: email, Fingerprint: confirm}, nil
+	// As the service does: pin only on the confirmed fingerprint, compared
+	// case-insensitively with whitespace ignored; a mismatch pins nothing.
+	norm := strings.ToLower(strings.Join(strings.Fields(confirm), ""))
+	if norm != strings.ToLower(lookedUpFP) {
+		return service.TrustedMemberView{}, &exitcode.Error{Code: exitcode.Usage,
+			Err: errors.New("the key Proton's server returns for " + email + " has fingerprint " + lookedUpFP + ", not the confirmed " + norm + "; nothing was pinned")}
+	}
+	return service.TrustedMemberView{Email: email, Fingerprint: lookedUpFP}, nil
 }
 func (f *fakeActions) Password(_ context.Context, id string) (string, error) {
 	return f.pw, f.rec("password " + id)
@@ -1039,11 +1051,16 @@ func TestTrustAddBusyDisablesTheForm(t *testing.T) {
 	}
 }
 
+// confirmFPPlaceholder is the entry the fingerprint confirmation asks for:
+// the fingerprint the person checked with the member out-of-band.
+const confirmFPPlaceholder = "fingerprint you checked with the member"
+
 // The Fetch button looks the member's key up on Proton's key server and asks
-// for the fingerprint's confirmation before anything is pinned: the lookup
-// alone calls the bridge, Add re-fetches with the shown fingerprint and
-// tells what was pinned, and a failure says why and leaves the entries for a
-// retry. An empty email refuses before any call.
+// for the fingerprint the person checked with the member before anything is
+// pinned: the lookup alone calls the bridge, and Add sends the bridge the
+// fingerprint the person ENTERED, not the looked-up one. A success tells what
+// was pinned, a failure says why and leaves the entries for a retry, and an
+// empty email refuses before any call.
 func TestTrustFetchCallsTheBridge(t *testing.T) {
 	f := newFixture(t)
 	v := trustedView()
@@ -1063,18 +1080,24 @@ func TestTrustFetchCallsTheBridge(t *testing.T) {
 	if got := f.act.got(); !slices.Equal(got, []string{"trustlookup a1 bob@partner.org"}) {
 		t.Fatalf("calls = %v, want the lookup only: it pins nothing", got)
 	}
-	// the confirmation names the fingerprint to check with the member
+	// the confirmation shows the fetched fingerprint to check with the
+	// member, and asks for the one the person verified out-of-band
 	for _, s := range []string{"Trust bob@partner.org?", "9F3A 1B2C 4D5E 6F70 1122 3344 5566 7788 8999 AABB", "Check it with the member"} {
 		if !f.has(s) {
 			t.Errorf("the confirmation lacks %q: %v", s, f.texts())
 		}
 	}
+	// The person types the fingerprint as the member read it out, grouped,
+	// with stray spaces around it: the bridge must get what was entered,
+	// trimmed, not the looked-up fingerprint.
+	entered := "  9F3A 1B2C 4D5E 6F70 1122 3344 5566 7788 8999 AABB "
+	f.entry(confirmFPPlaceholder).SetText(entered)
 	f.tap("Add")
 	if got := f.act.got(); !slices.Equal(got, []string{"trustlookup a1 bob@partner.org", "trustfetch a1 bob@partner.org"}) {
 		t.Fatalf("calls = %v", got)
 	}
-	if got := f.act.trustConfirm; got != "9F3A1B2C4D5E6F7011223344556677888999AABB" {
-		t.Errorf("the fetch confirmed %q, want the looked-up fingerprint", got)
+	if got := f.act.trustConfirm; got != strings.TrimSpace(entered) {
+		t.Errorf("the fetch confirmed %q, want the entered %q, trimmed (not the looked-up %q)", got, strings.TrimSpace(entered), lookedUpFP)
 	}
 	// the confirmation names the fingerprint to check with the member
 	for _, s := range []string{"bob@partner.org", "9F3A 1B2C 4D5E 6F70 1122 3344 5566 7788 8999 AABB", "Check it with the member", "next sign-in"} {
@@ -1100,14 +1123,65 @@ func TestTrustFetchCallsTheBridge(t *testing.T) {
 	// A failed fetch says why too, and leaves the entry as well.
 	f.act.err = nil
 	f.tap("Fetch")
-	f.act.err = &exitcode.Error{Code: exitcode.Usage, Err: errors.New("the fingerprint does not match")}
+	f.entry(confirmFPPlaceholder).SetText(lookedUpFP)
+	f.act.err = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("bridge busy"), Hint: "try later"}
 	f.tap("Add")
-	if !f.has("the fingerprint does not match") {
+	if !f.has("bridge busy") {
 		t.Errorf("the fetch's failure says nothing: %v", f.texts())
 	}
 	f.tap("OK")
 	if got := f.entry("member@example.org").Text; got != "carol@example.org" {
 		t.Errorf("the email entry lost %q after a failed fetch", got)
+	}
+}
+
+// Add with the confirmation's entry left empty refuses before any call: the
+// gate is the fingerprint the person verified with the member, never the
+// lookup's own answer.
+func TestTrustFetchConfirmNeedsTheFingerprint(t *testing.T) {
+	f := newFixture(t)
+	f.w.Update(trustedView())
+	f.w.Show("a1")
+	f.entry("member@example.org").SetText("bob@partner.org")
+	f.tap("Fetch")
+	f.tap("Add") // the dialog's Add, the entry left empty
+	if got := f.act.got(); !slices.Equal(got, []string{"trustlookup a1 bob@partner.org"}) {
+		t.Fatalf("calls = %v, want the lookup only: an empty confirmation calls nothing", got)
+	}
+	if !f.has("the confirmed fingerprint is needed") {
+		t.Errorf("the refusal says nothing about the missing fingerprint: %v", f.texts())
+	}
+	f.tap("OK")
+	if got := f.entry("member@example.org").Text; got != "bob@partner.org" {
+		t.Errorf("the email entry lost %q after the refusal", got)
+	}
+}
+
+// A wrong entered fingerprint reaches the bridge, which refuses the mismatch:
+// the error says so, nothing pins, and the entries keep what was typed.
+func TestTrustFetchWrongFingerprintPinsNothing(t *testing.T) {
+	f := newFixture(t)
+	f.w.Update(trustedView())
+	f.w.Show("a1")
+	f.entry("member@example.org").SetText("bob@partner.org")
+	f.tap("Fetch")
+	f.entry(confirmFPPlaceholder).SetText("0000 1111 2222 3333")
+	f.tap("Add")
+	if got := f.act.got(); !slices.Equal(got, []string{"trustlookup a1 bob@partner.org", "trustfetch a1 bob@partner.org"}) {
+		t.Fatalf("calls = %v", got)
+	}
+	if got := f.act.trustConfirm; got != "0000 1111 2222 3333" {
+		t.Errorf("the fetch confirmed %q, want the entered wrong fingerprint, not the looked-up one", got)
+	}
+	if !f.has("nothing was pinned") {
+		t.Errorf("the mismatch says nothing: %v", f.texts())
+	}
+	if f.has("Trusted member") {
+		t.Errorf("an add confirmation shows although the fingerprint mismatched: %v", f.texts())
+	}
+	f.tap("OK")
+	if got := f.entry("member@example.org").Text; got != "bob@partner.org" {
+		t.Errorf("the email entry lost %q after a mismatch", got)
 	}
 }
 
@@ -1119,6 +1193,7 @@ func TestTrustFetchCancelPinsNothing(t *testing.T) {
 	f.w.Show("a1")
 	f.entry("member@example.org").SetText("bob@partner.org")
 	f.tap("Fetch")
+	f.entry(confirmFPPlaceholder).SetText(lookedUpFP) // even filled in, Cancel pins nothing
 	f.tap("Cancel")
 	if got := f.act.got(); !slices.Equal(got, []string{"trustlookup a1 bob@partner.org"}) {
 		t.Fatalf("calls = %v, want the lookup only: Cancel pins nothing", got)
@@ -1159,6 +1234,7 @@ func TestTrustFetchFormFollowsTheAccount(t *testing.T) {
 	if !f.has("Trust bob@partner.org?") {
 		t.Errorf("no confirmation after the lookup: %v", f.texts())
 	}
+	f.entry(confirmFPPlaceholder).SetText(lookedUpFP)
 	f.tap("Add")
 	if got := f.act.got(); !slices.Equal(got, []string{"trustlookup b2 bob@partner.org", "trustfetch b2 bob@partner.org"}) {
 		t.Fatalf("calls = %v, want the fetch for b2", got)
@@ -1200,6 +1276,7 @@ func TestTrustFetchBusyDisablesTheForm(t *testing.T) {
 	test.Tap(f.button("Fetch"))
 	close(f.act.block)
 	f.wait() // the confirmation shows, no call in flight
+	f.entry(confirmFPPlaceholder).SetText(lookedUpFP)
 	f.act.block = make(chan struct{})
 	test.Tap(f.button("Add")) // the dialog's Add: the fetch blocks
 	if anyEnabled() {
