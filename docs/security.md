@@ -172,7 +172,8 @@ Trusting a member ([Thunderbird](thunderbird.md#trusted-members-of-shared-calend
 
 - The list lives in the account's `trusted.sealed`, sealed with the same key as your Proton session: another local process cannot add a member unnoticed. It survives signing out and is deleted with the account.
 - Only public keys are accepted, when added and when loaded: a key carrying private material is refused, so trusting a member never puts their private key on your machine, and a file holding several keys is refused outright.
-- The fingerprint is shown at add, in `pcb trust list` and in pcb-ui: check it with the member through a channel you trust before relying on it — the key file could have been swapped on its way to you. pcb cannot check it for you; it has no way to look a member's key up.
+- The fingerprint is shown at add, in `pcb trust list` and in pcb-ui: check it with the member through a channel you trust before relying on it — a key file could have been swapped on its way to you. pcb cannot check it for you.
+- A key can also be fetched from Proton's key server (`pcb trust lookup`, or the Fetch button in pcb-ui), but a fetched key proves nothing on its own: the server answers even for a well-formed address that does not exist, with a generated key. The fingerprint check with the member is the whole gate. Only `pcb trust add EMAIL --confirm FINGERPRINT` (or Add in pcb-ui's confirmation dialog) pins the fetched key, and only when its fingerprint matches the one you confirmed; a wrong fingerprint, or a key rotated between the lookup and the confirm, pins nothing and says so — a mistake fails safe.
 - A part unsigned or not verifying is still refused, and so is any author neither yours nor trusted: trusting a member widens whose parts pcb may re-sign, never what it accepts as genuine.
 
 ## Brute-force limits
