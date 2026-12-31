@@ -32,7 +32,12 @@ var ErrTooLarge = errors.New("pks: answer over the size cap")
 
 // HTTPError is a non-200 answer that is neither a 404 nor a 429 still
 // being retried: the status class is what the caller maps to its own error.
-type HTTPError struct{ Status int }
+// RetryAfter is the wait a 429 asked for, when it is the reason the lookup
+// fails (over the cap, or still limited after the retry).
+type HTTPError struct {
+	Status     int
+	RetryAfter time.Duration
+}
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("pks: HTTP %d", e.Status) }
 
@@ -44,7 +49,8 @@ const defaultTimeout = 30 * time.Second
 
 // maxRetryWait caps the Retry-After wait of a lookup: the fetch is user-invoked,
 // and waiting over a minute for a key helps nobody (it would also hold the
-// account's gate read lock that long).
+// account's gate read lock that long). A server asking for longer is answered
+// with a failure naming its wait, never an early retry.
 const maxRetryWait = time.Minute
 
 // Options configures a Client. BaseURL is required (Lookup refuses to send
@@ -119,13 +125,12 @@ func (c *Client) Lookup(ctx context.Context, email string) (string, error) {
 			return armored, nil
 		}
 		if attempt > 0 {
-			return "", &HTTPError{Status: http.StatusTooManyRequests}
+			return "", &HTTPError{Status: http.StatusTooManyRequests, RetryAfter: *retryAfter}
 		}
-		wait := *retryAfter
-		if wait > maxRetryWait {
-			wait = maxRetryWait
+		if *retryAfter > maxRetryWait {
+			return "", &HTTPError{Status: http.StatusTooManyRequests, RetryAfter: *retryAfter}
 		}
-		if err := c.o.Sleep(ctx, wait); err != nil {
+		if err := c.o.Sleep(ctx, *retryAfter); err != nil {
 			return "", fmt.Errorf("pks: waiting out the rate limit: %w", err)
 		}
 	}

@@ -145,6 +145,9 @@ func (l *Local) lookupError(err error, e string) error {
 	case errors.Is(err, pks.ErrTooLarge):
 		return blocked("Proton's key server returned an answer too large to be a key", "try again later; a key file works too (--key-file)")
 	case errors.As(err, &httpErr):
+		if httpErr.Status == 429 && httpErr.RetryAfter > 0 {
+			return blocked("Proton's key server is rate limiting requests", "retry in "+httpErr.RetryAfter.Round(time.Second).String()+"; a key file works too (--key-file)")
+		}
 		return blocked(fmt.Sprintf("Proton's key server answered HTTP %d", httpErr.Status), "try again later; a key file works too (--key-file)")
 	default:
 		return mapError(err, l.keyFile())

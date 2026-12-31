@@ -3,6 +3,7 @@ package cli_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -347,7 +348,13 @@ func TestTrustLookupQuotesTheAddressInTheSuggestedCommand(t *testing.T) {
 	armored, fp := armoredKey(t, "o'brien@example.org")
 	r.f.SetPKSKey("o'brien@example.org", armored)
 	r.want(exitcode.OK, "trust", "lookup", "o'brien@example.org")
-	want := "pcb trust add 'o'\\''brien@example.org' --confirm " + fp
+	// The suggested command quotes the address for the platform's shell:
+	// POSIX single quotes (embedded quotes escaped), Windows double quotes.
+	quoted := `'o'\''brien@example.org'`
+	if runtime.GOOS == "windows" {
+		quoted = `"o'brien@example.org"`
+	}
+	want := "pcb trust add " + quoted + " --confirm " + fp
 	if !strings.Contains(r.out.String(), want) {
 		t.Errorf("lookup text misses the shell-quoted command %q:\n%s", want, r.out.String())
 	}

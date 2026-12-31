@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -104,9 +105,15 @@ func (f *fakeActions) TrustFetch(_ context.Context, id, email, confirm string) (
 	if err := f.rec("trustfetch " + id + " " + email); err != nil {
 		return service.TrustedMemberView{}, err
 	}
-	// As the service does: pin only on the confirmed fingerprint, compared
-	// case-insensitively with whitespace ignored; a mismatch pins nothing.
-	norm := strings.ToLower(strings.Join(strings.Fields(confirm), ""))
+	// As the service does (normFingerprint): pin only on the confirmed
+	// fingerprint, compared case-insensitively with whitespace and colons
+	// ignored; a mismatch pins nothing.
+	norm := strings.ToLower(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == ':' {
+			return -1
+		}
+		return r
+	}, confirm))
 	if norm != strings.ToLower(lookedUpFP) {
 		return service.TrustedMemberView{}, &exitcode.Error{Code: exitcode.Usage,
 			Err: errors.New("the key Proton's server returns for " + email + " has fingerprint " + lookedUpFP + ", not the confirmed " + norm + "; nothing was pinned")}

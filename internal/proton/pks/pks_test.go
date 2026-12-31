@@ -248,16 +248,13 @@ func TestLookupRateLimitedWithoutRetryAfter(t *testing.T) {
 	}
 }
 
-func TestLookupCapsTheRetryWait(t *testing.T) {
+func TestLookupRefusesALongRetryWait(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
-			w.Header().Set("Retry-After", "3600") // an hour: capped
-			w.WriteHeader(429)
-			return
-		}
-		fmt.Fprint(w, testArmor)
+		calls.Add(1)
+		w.Header().Set("Retry-After", "3600") // an hour: over the cap
+		w.WriteHeader(429)
 	}))
 	t.Cleanup(ts.Close)
 	var slept []time.Duration
@@ -268,11 +265,16 @@ func TestLookupCapsTheRetryWait(t *testing.T) {
 			return nil
 		},
 	})
-	if _, err := c.Lookup(context.Background(), "bob@example.org"); err != nil {
-		t.Fatal(err)
+	_, err := c.Lookup(context.Background(), "bob@example.org")
+	var he *pks.HTTPError
+	if !errors.As(err, &he) || he.Status != 429 || he.RetryAfter != time.Hour {
+		t.Errorf("err = %v, want *HTTPError{429, 1h}", err)
 	}
-	if len(slept) != 1 || slept[0] != time.Minute {
-		t.Errorf("slept = %v, want one capped 1 min wait", slept)
+	if calls.Load() != 1 {
+		t.Errorf("requests = %d, want 1 (no early retry)", calls.Load())
+	}
+	if len(slept) != 0 {
+		t.Errorf("slept = %v, want no wait", slept)
 	}
 }
 

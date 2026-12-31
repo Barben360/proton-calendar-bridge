@@ -585,3 +585,19 @@ func TestTrustAddFetchedRefusesAnEmptyConfirm(t *testing.T) {
 		t.Errorf("err = %v, want a usage refusal", err)
 	}
 }
+
+func TestTrustLookupRateLimitedNamesTheWait(t *testing.T) {
+	t.Parallel()
+	l, _ := pksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(429)
+	})
+	_, err := l.TrustLookup(context.Background(), "bob@example.test")
+	var ee *exitcode.Error
+	if !errors.As(err, &ee) || ee.Code != exitcode.Blocked {
+		t.Fatalf("err = %v, want blocked", err)
+	}
+	if !strings.Contains(ee.Hint, "retry in 1h0m0s") {
+		t.Errorf("hint = %q, want it to name the server's wait", ee.Hint)
+	}
+}
