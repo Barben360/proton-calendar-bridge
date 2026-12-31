@@ -26,6 +26,10 @@ import (
 // this; a nonexistent @proton.me address answers 200 with a generated key.
 var ErrNotFound = errors.New("no key found for this address")
 
+// ErrTooLarge is an answer over the body cap: a public key is a few KB, so
+// an answer over 1 MiB is not a key and is refused rather than read.
+var ErrTooLarge = errors.New("pks: answer over the size cap")
+
 // HTTPError is a non-200 answer that is neither a 404 nor a 429 still
 // being retried: the status class is what the caller maps to its own error.
 type HTTPError struct{ Status int }
@@ -133,7 +137,7 @@ func (c *Client) get(ctx context.Context, u string) (string, *time.Duration, err
 			return "", nil, fmt.Errorf("pks: read answer: %w", err)
 		}
 		if len(body) > maxBody {
-			return "", nil, fmt.Errorf("pks: answer over %d bytes, refused", maxBody)
+			return "", nil, ErrTooLarge
 		}
 		return string(body), nil, nil
 	case res.StatusCode == http.StatusNotFound:

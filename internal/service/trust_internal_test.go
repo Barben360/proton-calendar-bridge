@@ -459,6 +459,7 @@ func TestTrustLookupRefusals(t *testing.T) {
 		{"several keys", serveArmor(pub + pub), exitcode.Usage},
 		{"garbage", serveArmor("not a key"), exitcode.Usage},
 		{"server error", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }, exitcode.Blocked},
+		{"oversized answer", serveArmor(strings.Repeat("x", 2<<20)), exitcode.Blocked},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

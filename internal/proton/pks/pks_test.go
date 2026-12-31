@@ -167,8 +167,9 @@ func TestLookupCapsTheBody(t *testing.T) {
 	t.Parallel()
 	ts, _ := lookupServer(t, 200, strings.Repeat("x", 2<<20), nil)
 	c := pks.New(pks.Options{BaseURL: ts.URL})
-	if _, err := c.Lookup(context.Background(), "bob@example.org"); err == nil {
-		t.Error("a body over the cap must be refused")
+	_, err := c.Lookup(context.Background(), "bob@example.org")
+	if !errors.Is(err, pks.ErrTooLarge) {
+		t.Errorf("err = %v, want ErrTooLarge", err)
 	}
 }
 

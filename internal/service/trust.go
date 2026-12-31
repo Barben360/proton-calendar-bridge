@@ -141,6 +141,8 @@ func (l *Local) lookupError(err error, e string) error {
 	switch {
 	case errors.Is(err, pks.ErrNotFound):
 		return usage("Proton's key server holds no key for "+e, "check the address with the member; a key file works too (--key-file)")
+	case errors.Is(err, pks.ErrTooLarge):
+		return blocked("Proton's key server returned an answer too large to be a key", "try again later; a key file works too (--key-file)")
 	case errors.As(err, &httpErr):
 		return blocked(fmt.Sprintf("Proton's key server answered HTTP %d", httpErr.Status), "try again later; a key file works too (--key-file)")
 	default:
