@@ -1,0 +1,141 @@
+// Package pks fetches a member's public key from Proton's public key
+// server (issue #190, spec/designs/2026-12-31-trusted-key-lookup-design.md):
+// GET {base}/pks/lookup?op=get&search=<address>, no login. The answer is
+// untrusted input — measured 2026-12-31, the server answers a well-formed
+// but nonexistent address with a generated key too — so the caller validates
+// the armor and confirms the fingerprint with the member before pinning
+// anything. This package only fetches; it decides nothing about trust.
+package pks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Barben360/proton-calendar-bridge/internal/buildinfo"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
+)
+
+// ErrNotFound is the lookup's 404: the server holds no key for the address.
+// Measured 2026-12-31: a non-Proton domain and a malformed search answer
+// this; a nonexistent @proton.me address answers 200 with a generated key.
+var ErrNotFound = errors.New("no key found for this address")
+
+// maxBody caps the answer: a key is a few KB, so 1 MiB is already generous.
+const maxBody = 1 << 20
+
+// defaultTimeout bounds one lookup, as the api client's does.
+const defaultTimeout = 30 * time.Second
+
+// Options configures a Client. BaseURL is required (Lookup refuses to send
+// without it); the other zero fields take the documented defaults.
+type Options struct {
+	BaseURL   string
+	HTTP      *http.Client // default: 30 s timeout, redirects never followed, no cookie jar
+	UserAgent string       // default "pcb/<buildinfo.Version>"
+	Sleep     func(ctx context.Context, d time.Duration) error // default: a context-aware timer
+	Now       func() time.Time                                // default: time.Now, for Retry-After dates
+}
+
+// Client fetches public keys. It is safe for concurrent use.
+type Client struct {
+	o Options
+}
+
+// New returns a Client with o's defaults filled in.
+func New(o Options) *Client {
+	if o.HTTP == nil {
+		o.HTTP = &http.Client{Timeout: defaultTimeout}
+	}
+	// A followed redirect would leak the query to another host; the 3xx is
+	// answered as a failure instead. Set on a copy, as api.New does.
+	hc := *o.HTTP
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	o.HTTP = &hc
+	if o.UserAgent == "" {
+		o.UserAgent = "pcb/" + buildinfo.Version
+	}
+	if o.Sleep == nil {
+		o.Sleep = func(ctx context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				return nil
+			}
+		}
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	o.BaseURL = strings.TrimRight(o.BaseURL, "/")
+	return &Client{o: o}
+}
+
+// Lookup returns the armored public key the server holds for email, whose
+// search parameter is the address as given, URL-escaped. A 404 answers
+// ErrNotFound; a 429 waits its Retry-After and retries once; any other
+// non-200, a redirect, an oversized body or a network failure is an error.
+// The armor is returned unvalidated: the caller validates it.
+func (c *Client) Lookup(ctx context.Context, email string) (string, error) {
+	if c.o.BaseURL == "" {
+		return "", errors.New("pks: no BaseURL configured")
+	}
+	u := c.o.BaseURL + "/pks/lookup?op=get&search=" + url.QueryEscape(email)
+	for attempt := 0; ; attempt++ {
+		armored, retryAfter, err := c.get(ctx, u)
+		if err != nil {
+			return "", err
+		}
+		if retryAfter == nil {
+			return armored, nil
+		}
+		if attempt > 0 {
+			return "", errors.New("pks: rate limited again after the retry")
+		}
+		if err := c.o.Sleep(ctx, *retryAfter); err != nil {
+			return "", fmt.Errorf("pks: waiting out the rate limit: %w", err)
+		}
+	}
+}
+
+// get sends one GET and answers the armor, or a non-nil *time.Duration when
+// the answer is a 429 whose wait the caller should honour before retrying.
+func (c *Client) get(ctx context.Context, u string) (string, *time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", nil, fmt.Errorf("pks: build request: %w", err)
+	}
+	req.Header.Set("User-Agent", c.o.UserAgent)
+	req.Header.Set("Accept", "application/pgp-keys")
+	res, err := c.o.HTTP.Do(req)
+	if err != nil {
+		return "", nil, fmt.Errorf("pks: lookup: %w", err)
+	}
+	defer res.Body.Close()
+	switch {
+	case res.StatusCode == http.StatusOK:
+		body, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
+		if err != nil {
+			return "", nil, fmt.Errorf("pks: read answer: %w", err)
+		}
+		if len(body) > maxBody {
+			return "", nil, fmt.Errorf("pks: answer over %d bytes, refused", maxBody)
+		}
+		return string(body), nil, nil
+	case res.StatusCode == http.StatusNotFound:
+		return "", nil, ErrNotFound
+	case res.StatusCode == http.StatusTooManyRequests:
+		wait := api.ParseRetryAfter(res.Header, c.o.Now())
+		return "", &wait, nil
+	default:
+		return "", nil, fmt.Errorf("pks: HTTP %d", res.StatusCode)
+	}
+}
