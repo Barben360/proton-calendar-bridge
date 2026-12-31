@@ -20,6 +20,7 @@ import (
 	"github.com/Barben360/proton-calendar-bridge/internal/filelock"
 	"github.com/Barben360/proton-calendar-bridge/internal/paths"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/pks"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/auth"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 	"github.com/Barben360/proton-calendar-bridge/internal/store/cache"
@@ -70,6 +71,7 @@ type Local struct {
 	aliases *store.Aliases // aliases.sealed: the alias invitations' log
 	invites *store.Invites // invites.sealed: the journal of the invitations being sent
 	trusted *store.Trusted // trusted.sealed: the members whose parts pcb may re-sign (issue #188)
+	pks     *pks.Client    // Proton's public key server, for the trusted-key lookup (issue #190)
 
 	// aliasMu guards the copy of the log's records by UID, as the last update
 	// left them (aliasFor). nil: not loaded yet.
@@ -239,6 +241,7 @@ func NewLocal(o Options) (*Local, error) {
 		aliases: store.NewAliases(o.Dirs.State, o.Sealer),
 		invites: store.NewInvites(o.Dirs.State, o.Sealer),
 		trusted: store.NewTrusted(o.Dirs.State, o.Sealer),
+		pks:     pks.New(pks.Options{BaseURL: o.Config.Proton.BaseURL, HTTP: o.HTTP, Sleep: o.Sleep, Now: o.Now}),
 		mgr:     auth.NewManager(o.Config.Proton.BaseURL, o.Config.Proton.AppVersion),
 		clients: access.NewStore(o.Dirs.State, o.Now),
 		limiter: o.Limiter,

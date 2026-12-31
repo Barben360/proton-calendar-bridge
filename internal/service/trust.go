@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
+	"github.com/Barben360/proton-calendar-bridge/internal/proton/pks"
 	"github.com/Barben360/proton-calendar-bridge/internal/store"
 )
 
@@ -68,9 +70,16 @@ func (l *Local) TrustAdd(ctx context.Context, email, armoredKey string) (Trusted
 	if len(keys) != 1 {
 		return TrustedMemberView{}, usage("the key file must hold exactly one key", "export the member's public key alone")
 	}
-	view := TrustedMemberView{Email: e, Fingerprint: keys[0].GetFingerprint(), Added: l.o.Now()}
-	member := store.TrustedMember{Email: e, Key: armoredKey, Fingerprint: view.Fingerprint, Added: view.Added}
-	err = l.trusted.Update(ctx, func(list *store.TrustedList) error {
+	return l.pinTrusted(ctx, e, armoredKey, keys[0].GetFingerprint())
+}
+
+// pinTrusted adds or replaces the member in the sealed list: the canonical
+// email, the armored public key and its fingerprint. Re-adding replaces the
+// key in place, keeping one entry per email.
+func (l *Local) pinTrusted(ctx context.Context, e, armoredKey, fingerprint string) (TrustedMemberView, error) {
+	view := TrustedMemberView{Email: e, Fingerprint: fingerprint, Added: l.o.Now()}
+	member := store.TrustedMember{Email: e, Key: armoredKey, Fingerprint: fingerprint, Added: view.Added}
+	err := l.trusted.Update(ctx, func(list *store.TrustedList) error {
 		for i, m := range list.Members {
 			if m.Email == e {
 				list.Members[i] = member // re-adding replaces the key
@@ -84,6 +93,105 @@ func (l *Local) TrustAdd(ctx context.Context, email, armoredKey string) (Trusted
 		return TrustedMemberView{}, storeError(err, l.keyFile())
 	}
 	return view, nil
+}
+
+// TrustedKeyView is a fetched key as the CLI and the UI show it before
+// pinning: the member's address and the fingerprint to confirm with them.
+// A lookup pins nothing.
+type TrustedKeyView struct {
+	Email       string `json:"email"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// fetchedKey is one validated lookup of Proton's key server.
+type fetchedKey struct {
+	armored     string
+	fingerprint string
+}
+
+// fetchKey returns the public key Proton's key server holds for the
+// canonical email e, validated with the key file's own refusals
+// (publicKeyRing: one armor block, public material only, exactly one key).
+// Measured 2026-12-31, the server answers a nonexistent address with a
+// generated key too, so a fetched key proves nothing on its own: the
+// fingerprint is shown for the user to confirm with the member, and only a
+// confirmed match pins (TrustAddFetched).
+func (l *Local) fetchKey(ctx context.Context, e string) (fetchedKey, error) {
+	armored, err := l.pks.Lookup(ctx, e)
+	if err != nil {
+		return fetchedKey{}, l.lookupError(err, e)
+	}
+	kr, err := publicKeyRing(armored)
+	if err != nil {
+		return fetchedKey{}, usage("the key Proton's server returns for "+e+" must hold one armored public key: "+err.Error(), "check the address with the member; a key file works too (--key-file)")
+	}
+	keys := kr.GetKeys()
+	if len(keys) != 1 {
+		return fetchedKey{}, usage("the key Proton's server returns for "+e+" must hold exactly one key", "check the address with the member; a key file works too (--key-file)")
+	}
+	return fetchedKey{armored: armored, fingerprint: keys[0].GetFingerprint()}, nil
+}
+
+// lookupError maps a failed fetch: no key held for the address, or a key
+// the server should not serve, is a usage refusal; an HTTP answer is the
+// environment preventing the lookup; anything else — the network above
+// all — goes through mapError like any Proton call.
+func (l *Local) lookupError(err error, e string) error {
+	var httpErr *pks.HTTPError
+	switch {
+	case errors.Is(err, pks.ErrNotFound):
+		return usage("Proton's key server holds no key for "+e, "check the address with the member; a key file works too (--key-file)")
+	case errors.As(err, &httpErr):
+		return blocked(fmt.Sprintf("Proton's key server answered HTTP %d", httpErr.Status), "try again later; a key file works too (--key-file)")
+	default:
+		return mapError(err, l.keyFile())
+	}
+}
+
+// normFingerprint normalizes a fingerprint for comparison and for naming in
+// a refusal: lower case, no whitespace — the case gopenpgp gives and the
+// list shows — so a grouped or upper-case reading matches the key's own.
+func normFingerprint(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+}
+
+// TrustLookup fetches the member's public key from Proton's key server and
+// returns its fingerprint for the user to confirm with the member. It pins
+// nothing: the sealed list is not touched (issue #190).
+func (l *Local) TrustLookup(ctx context.Context, email string) (TrustedKeyView, error) {
+	e, err := canonicalEmail(email)
+	if err != nil {
+		return TrustedKeyView{}, err
+	}
+	fk, err := l.fetchKey(ctx, e)
+	if err != nil {
+		return TrustedKeyView{}, err
+	}
+	return TrustedKeyView{Email: e, Fingerprint: fk.fingerprint}, nil
+}
+
+// TrustAddFetched fetches the member's public key from Proton's key server
+// and pins it only when its fingerprint matches confirm, compared
+// case-insensitively with whitespace ignored, so a fingerprint read out
+// grouped matches. A mismatch pins nothing and names both fingerprints; it
+// also catches a key rotation between the lookup and the confirm. The
+// change takes effect at the next sign-in (trustedKeys).
+func (l *Local) TrustAddFetched(ctx context.Context, email, confirm string) (TrustedMemberView, error) {
+	e, err := canonicalEmail(email)
+	if err != nil {
+		return TrustedMemberView{}, err
+	}
+	if normFingerprint(confirm) == "" {
+		return TrustedMemberView{}, usage("a fingerprint to confirm is expected", "run pcb trust lookup "+e+" to see the key's fingerprint, then confirm it with the member")
+	}
+	fk, err := l.fetchKey(ctx, e)
+	if err != nil {
+		return TrustedMemberView{}, err
+	}
+	if normFingerprint(confirm) != normFingerprint(fk.fingerprint) {
+		return TrustedMemberView{}, usage("the key Proton's server returns for "+e+" has fingerprint "+fk.fingerprint+", not the confirmed "+normFingerprint(confirm)+"; nothing was pinned", "check the member's key again — it may have been rotated — then re-run with the fingerprint pcb trust lookup shows")
+	}
+	return l.pinTrusted(ctx, e, fk.armored, fk.fingerprint)
 }
 
 // errNotTrusted aborts a TrustRemove whose email is not in the list, so
