@@ -2191,3 +2191,106 @@ func TestAbandonedStateKeepsSealedLogs(t *testing.T) {
 		t.Errorf("accounts/ = %v, want only %v, which hold data (and %s gone)", got, want, old)
 	}
 }
+
+func TestTrustLookupAndFetchThroughTheHub(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	key, err := crypto.GenerateKey("Bob", "bob@example.org", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := key.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := key.GetFingerprint()
+	e.f.SetPKSKey("bob@example.org", pub)
+
+	// The lookup shows the fingerprint and pins nothing.
+	kv, err := h.TrustLookup(context.Background(), ra.Account, " Bob@Example.ORG ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kv.Email != "bob@example.org" || kv.Fingerprint != fp {
+		t.Errorf("TrustLookup = %+v, want bob@example.org / %q", kv, fp)
+	}
+	if list, err := h.TrustList(context.Background(), ra.Account); err != nil || len(list) != 0 {
+		t.Fatalf("TrustList after lookup = %+v, %v; want empty", list, err)
+	}
+
+	// The fetch pins only on the confirmed fingerprint.
+	if _, err := h.TrustFetch(context.Background(), ra.Account, "bob@example.org", "0000"); err == nil {
+		t.Error("TrustFetch with a wrong fingerprint must refuse")
+	}
+	if list, _ := h.TrustList(context.Background(), ra.Account); len(list) != 0 {
+		t.Errorf("a mismatch pinned %d members, want none", len(list))
+	}
+	view, err := h.TrustFetch(context.Background(), ra.Account, "bob@example.org", fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Email != "bob@example.org" || view.Fingerprint != fp {
+		t.Errorf("TrustFetch = %+v, want the member and %q", view, fp)
+	}
+	if list, err := h.TrustList(context.Background(), ra.Account); err != nil || len(list) != 1 || list[0].Email != "bob@example.org" || list[0].Fingerprint != fp {
+		t.Errorf("TrustList after fetch = %+v, %v; want the one member", list, err)
+	}
+
+	// No key set for the address: the fake answers 404, a usage refusal.
+	if _, err := h.TrustLookup(context.Background(), ra.Account, "nobody@example.org"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustLookup without a key = %v; want exit 2", err)
+	}
+	// An unknown account is refused before any fetch.
+	if _, err := h.TrustLookup(context.Background(), "zzzzzzzz", "bob@example.org"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustLookup of an unknown account = %v; want exit 2", err)
+	}
+}
+
+func TestTrustFetchNotifiesOutsideTheAccountGate(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	key, err := crypto.GenerateKey("Bob", "bob@example.org", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := key.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.f.SetPKSKey("bob@example.org", pub)
+	removed := make(chan error, 1)
+	var firing atomic.Bool // the Remove below notifies again: fire once
+	h.OnChange(func() {
+		if firing.CompareAndSwap(false, true) {
+			_, err := h.Remove(context.Background(), ra.Account, service.LogoutRequest{})
+			removed <- err
+		}
+	})
+	added := make(chan error, 1)
+	go func() {
+		_, err := h.TrustFetch(context.Background(), ra.Account, "bob@example.org", key.GetFingerprint())
+		added <- err
+	}()
+	select {
+	case err := <-added:
+		if err != nil {
+			t.Fatalf("TrustFetch: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("TrustFetch deadlocked with a callback that calls the Hub back: the notify ran under the account's gate")
+	}
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatalf("the callback's Remove: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the callback's Remove never ran")
+	}
+}
