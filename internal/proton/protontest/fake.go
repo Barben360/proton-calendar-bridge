@@ -137,6 +137,7 @@ type Fake struct {
 
 	cal  calendars
 	mail mailState // under mu
+	pks  map[string]string // canonical email → armored public key, SetPKSKey (issue #190)
 }
 
 type call struct{ method, path string }
@@ -211,6 +212,7 @@ func New(t TB, o Options) *Fake {
 		rotated:         map[string]string{},
 		relockers:       map[string]*relocker{},
 		cal:             calendars{byUser: map[string]*userCalendars{}, byID: map[string]*calendarRec{}},
+		pks:             map[string]string{},
 	}
 	if f.totp, err = otp.Parse(f.TOTPURI); err != nil {
 		t.Fatal(err)
@@ -683,6 +685,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveCalendar(w, r)
 	case strings.HasPrefix(r.URL.Path, "/mail/") || route == "GET /core/v4/keys" || route == "GET /core/v4/addresses/canonical":
 		f.serveMail(w, r)
+	case strings.HasPrefix(r.URL.Path, "/pks/"):
+		f.servePKS(w, r)
 	case route == "POST /auth/v4/2fa":
 		f.twoFA(w, r)
 	case route == "PUT /core/v4/users/unlock":

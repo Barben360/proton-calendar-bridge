@@ -269,6 +269,39 @@ func (h *stubHub) TrustRemove(_ context.Context, selector, email string) ([]serv
 	return nil, fmt.Errorf("not a trusted member: %s", email)
 }
 
+// TrustLookup is the stub's fetch of a fingerprint: it records the call and
+// answers the fingerprint TrustFetch below expects, pinning nothing.
+func (h *stubHub) TrustLookup(_ context.Context, selector, email string) (service.TrustedKeyView, error) {
+	if _, err := h.find(selector); err != nil {
+		return service.TrustedKeyView{}, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.trust = append(h.trust, selector+"=lookup "+email)
+	return service.TrustedKeyView{Email: email, Fingerprint: "fp-of-" + email}, nil
+}
+
+// TrustFetch is the stub's fetch-and-pin: it pins only when confirm is the
+// fingerprint TrustLookup answers, and refuses otherwise.
+func (h *stubHub) TrustFetch(_ context.Context, selector, email, confirm string) (service.TrustedMemberView, error) {
+	i, err := h.find(selector)
+	if err != nil {
+		return service.TrustedMemberView{}, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.trust = append(h.trust, selector+"=fetch "+email+" "+confirm)
+	if confirm != "fp-of-"+email {
+		return service.TrustedMemberView{}, &exitcode.Error{Code: exitcode.Usage, Err: errors.New("fingerprint mismatch")}
+	}
+	if h.trusted == nil {
+		h.trusted = map[string][]service.TrustedMemberView{}
+	}
+	view := service.TrustedMemberView{Email: email, Fingerprint: confirm, Added: time.Unix(1, 0).UTC()}
+	h.trusted[i.ID] = append(h.trusted[i.ID], view)
+	return view, nil
+}
+
 func (h *stubHub) SetMCP(_ context.Context, selector string, mode service.MCPMode) (service.AccountInfo, error) {
 	i, err := h.find(selector)
 	if err == nil {
@@ -1670,5 +1703,60 @@ func TestTrustRoutesReachTheHub(t *testing.T) {
 	}
 	if _, err := c.TrustRemove(ctx, "zzzzzzzz", "bob@example.org"); exitcode.From(err) != exitcode.Usage {
 		t.Errorf("TrustRemove of an unknown account = %v; want exit 2", err)
+	}
+}
+
+func TestTrustLookupAndFetchRoutesReachTheHub(t *testing.T) {
+	t.Parallel()
+	hub := newHub(service.Status{Phase: "ready"})
+	s := serve(t, &ctl.Server{Hub: hub, Daemon: daemon()})
+	c := dial(t, s.path)
+	ctx := t.Context()
+
+	// The lookup fetches the fingerprint and pins nothing.
+	kv, err := c.TrustLookup(ctx, idA, "bob@example.org")
+	if err != nil || kv.Email != "bob@example.org" || kv.Fingerprint != "fp-of-bob@example.org" {
+		t.Fatalf("TrustLookup = %+v, %v", kv, err)
+	}
+	if list, err := c.TrustList(ctx, idA); err != nil || len(list) != 0 {
+		t.Fatalf("TrustList after lookup = %+v, %v; want empty", list, err)
+	}
+
+	// The fetch pins only on the confirmed fingerprint.
+	if _, err := c.TrustFetch(ctx, idA, "bob@example.org", "wrong-fp"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustFetch with a wrong fingerprint = %v; want exit 2", err)
+	}
+	if list, _ := c.TrustList(ctx, idA); len(list) != 0 {
+		t.Errorf("a mismatch pinned %d members, want none", len(list))
+	}
+	view, err := c.TrustFetch(ctx, idA, "bob@example.org", "fp-of-bob@example.org")
+	if err != nil || view.Email != "bob@example.org" || view.Fingerprint != "fp-of-bob@example.org" {
+		t.Fatalf("TrustFetch = %+v, %v", view, err)
+	}
+	if list, err := c.TrustList(ctx, idA); err != nil || len(list) != 1 || list[0].Email != "bob@example.org" {
+		t.Fatalf("TrustList after fetch = %+v, %v; want one member", list, err)
+	}
+
+	// A body without its fields is no request (400), and nothing reaches the Hub.
+	for _, target := range []string{"trust/lookup", "trust/fetch"} {
+		for _, body := range []string{``, `{}`, `{"email":""}`} {
+			resp, env := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/"+target, strings.NewReader(body))
+			if resp.StatusCode != http.StatusBadRequest || env["ok"] != false {
+				t.Errorf("POST %s, body %q: HTTP %d, envelope %v; want 400", target, body, resp.StatusCode, env)
+			}
+		}
+	}
+	// trust fetch also needs its confirmed fingerprint.
+	resp, env := raw(t, s.path, http.MethodPost, "/v2/accounts/"+idA+"/trust/fetch", strings.NewReader(`{"email":"bob@example.org"}`))
+	if resp.StatusCode != http.StatusBadRequest || env["ok"] != false {
+		t.Errorf("POST trust/fetch without confirm: HTTP %d, envelope %v; want 400", resp.StatusCode, env)
+	}
+
+	// An unknown account is exit 2 on the new routes too.
+	if _, err := c.TrustLookup(ctx, "zzzzzzzz", "bob@example.org"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustLookup of an unknown account = %v; want exit 2", err)
+	}
+	if _, err := c.TrustFetch(ctx, "zzzzzzzz", "bob@example.org", "fp"); exitcode.From(err) != exitcode.Usage {
+		t.Errorf("TrustFetch of an unknown account = %v; want exit 2", err)
 	}
 }
