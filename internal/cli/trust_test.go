@@ -203,3 +203,139 @@ func TestTrustThroughTheDaemon(t *testing.T) {
 		t.Errorf("Hub calls = %v, want %v", calls, want)
 	}
 }
+
+// armoredKey returns the armored public key and the fingerprint of a fresh key.
+func armoredKey(t *testing.T, email string) (armored, fingerprint string) {
+	t.Helper()
+	k, err := crypto.GenerateKey("Member", email, "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armored, err = k.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return armored, k.GetFingerprint()
+}
+
+func TestTrustLookupShowsTheFingerprintAndPinsNothing(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	loginAs(t, r, userA, exitcode.OK)
+	armored, fp := armoredKey(t, "bob@example.org")
+	r.f.SetPKSKey("bob@example.org", armored)
+
+	// The text names the member, the fingerprint to check and the command
+	// that pins the key; the email is canonicalized lower case.
+	r.want(exitcode.OK, "trust", "lookup", "Bob@Example.ORG")
+	for _, want := range []string{"bob@example.org", fp, "trust add"} {
+		if !strings.Contains(r.out.String(), want) {
+			t.Errorf("trust lookup text misses %q:\n%s", want, r.out.String())
+		}
+	}
+	if list := trustList(t, r); len(list) != 0 {
+		t.Errorf("lookup pinned %+v, want nothing", list)
+	}
+
+	// The JSON envelope carries the fingerprint as data, not as text.
+	r.want(exitcode.OK, "trust", "lookup", "bob@example.org", "--json")
+	var view service.TrustedKeyView
+	mustUnmarshal(t, r.envelope().Data, &view)
+	if view.Email != "bob@example.org" || view.Fingerprint != fp {
+		t.Errorf("lookup envelope data = %+v, want bob / %q", view, fp)
+	}
+
+	// The lookup needs no sign-in: it works signed out, as the list does.
+	r.want(exitcode.OK, "logout")
+	r.want(exitcode.OK, "trust", "lookup", "bob@example.org")
+
+	// No key held for the address (the fake answers 404) and a bad email
+	// are usage refusals.
+	r.want(exitcode.Usage, "trust", "lookup", "nobody@example.org")
+	r.want(exitcode.Usage, "trust", "lookup", "not-an-email")
+	r.want(exitcode.Usage, "trust", "lookup")
+	if list := trustList(t, r); len(list) != 0 {
+		t.Errorf("refused lookups pinned %+v, want nothing", list)
+	}
+}
+
+func TestTrustAddConfirmPinsOnlyOnMatch(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	loginAs(t, r, userA, exitcode.OK)
+	armored, fp := armoredKey(t, "bob@example.org")
+	r.f.SetPKSKey("bob@example.org", armored)
+
+	// A wrong fingerprint pins nothing; a grouped, upper-case reading of
+	// the right one pins (the comparison ignores case and whitespace).
+	r.want(exitcode.Usage, "trust", "add", "bob@example.org", "--confirm", "wrong-fp")
+	if list := trustList(t, r); len(list) != 0 {
+		t.Fatalf("a mismatch pinned %+v, want nothing", list)
+	}
+	grouped := strings.ToUpper(fp[:8] + " " + fp[8:])
+	r.want(exitcode.OK, "trust", "add", "bob@example.org", "--confirm", grouped)
+	if list := trustList(t, r); len(list) != 1 || list[0].Email != "bob@example.org" || list[0].Fingerprint != fp {
+		t.Fatalf("trust list after confirm = %+v, want bob with %q", list, fp)
+	}
+
+	// A key rotated since the lookup pins nothing: the confirm no longer
+	// matches what the server returns.
+	armored2, fp2 := armoredKey(t, "bob@example.org")
+	r.f.SetPKSKey("bob@example.org", armored2)
+	r.want(exitcode.Usage, "trust", "add", "bob@example.org", "--confirm", fp)
+	if list := trustList(t, r); len(list) != 1 || list[0].Fingerprint != fp {
+		t.Errorf("a rotated key changed the list: %+v", list)
+	}
+	r.want(exitcode.OK, "trust", "add", "bob@example.org", "--confirm", fp2)
+	if list := trustList(t, r); len(list) != 1 || list[0].Fingerprint != fp2 {
+		t.Errorf("re-confirm with the new fingerprint = %+v, want one member with %q", list, fp2)
+	}
+
+	// Flag misuse: both ways at once, or neither.
+	r.want(exitcode.Usage, "trust", "add", "bob@example.org", "--key-file", keyFile(t, "bob@example.org", false), "--confirm", fp2)
+	r.want(exitcode.Usage, "trust", "add", "bob@example.org")
+	if list := trustList(t, r); len(list) != 1 {
+		t.Errorf("flag misuse changed the list: %+v", list)
+	}
+}
+
+// The lookup and the confirmed add through the daemon answer the same, and
+// the hub sees the calls (noInProcess proves the daemon path was used).
+func TestTrustLookupAndFetchThroughTheDaemon(t *testing.T) {
+	t.Parallel()
+	served := newRig(t, nil)
+	hub := newStubHub(&stubAPI{statusPhase: "ready"})
+	hub.accounts[0].address = userA
+	startDaemon(t, served, hub, nil)
+	noInProcess(t, served)
+
+	served.want(exitcode.OK, "trust", "lookup", "bob@example.org", "--json")
+	var kv service.TrustedKeyView
+	mustUnmarshal(t, served.envelope().Data, &kv)
+	if kv.Email != "bob@example.org" || kv.Fingerprint != "fp-of-bob@example.org" {
+		t.Fatalf("daemon lookup = %+v", kv)
+	}
+	if list := trustList(t, served); len(list) != 0 {
+		t.Fatalf("daemon lookup pinned %+v, want nothing", list)
+	}
+	served.want(exitcode.Usage, "trust", "add", "bob@example.org", "--confirm", "wrong-fp")
+	served.want(exitcode.OK, "trust", "add", "bob@example.org", "--confirm", "fp-of-bob@example.org", "--json")
+	var view service.TrustedMemberView
+	mustUnmarshal(t, served.envelope().Data, &view)
+	if view.Email != "bob@example.org" || view.Fingerprint != "fp-of-bob@example.org" {
+		t.Fatalf("daemon fetch = %+v", view)
+	}
+	if list := trustList(t, served); len(list) != 1 || list[0].Email != "bob@example.org" {
+		t.Fatalf("daemon list = %+v", list)
+	}
+	want := []string{
+		"trust-lookup 00000000 bob@example.org",
+		"trust-list 00000000",
+		"trust-fetch 00000000 bob@example.org wrong-fp",
+		"trust-fetch 00000000 bob@example.org fp-of-bob@example.org",
+		"trust-list 00000000",
+	}
+	if calls := hub.calls(); !slices.Equal(calls, want) {
+		t.Errorf("Hub calls = %v, want %v", calls, want)
+	}
+}
