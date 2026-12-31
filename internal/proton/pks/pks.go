@@ -42,6 +42,11 @@ const maxBody = 1 << 20
 // defaultTimeout bounds one lookup, as the api client's does.
 const defaultTimeout = 30 * time.Second
 
+// maxRetryWait caps the Retry-After wait of a lookup: the fetch is user-invoked,
+// and waiting over a minute for a key helps nobody (it would also hold the
+// account's gate read lock that long).
+const maxRetryWait = time.Minute
+
 // Options configures a Client. BaseURL is required (Lookup refuses to send
 // without it); the other zero fields take the documented defaults.
 type Options struct {
@@ -63,9 +68,15 @@ func New(o Options) *Client {
 		o.HTTP = &http.Client{Timeout: defaultTimeout}
 	}
 	// A followed redirect would leak the query to another host; the 3xx is
-	// answered as a failure instead. Set on a copy, as api.New does.
+	// answered as a failure instead. Set on a copy, as api.New does. The copy
+	// also drops any cookie jar and enforces a timeout: the lookup is
+	// unauthenticated and must stay so whatever client the caller passes.
 	hc := *o.HTTP
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	hc.Jar = nil
+	if hc.Timeout == 0 {
+		hc.Timeout = defaultTimeout
+	}
 	o.HTTP = &hc
 	if o.UserAgent == "" {
 		o.UserAgent = "pcb/" + buildinfo.Version
@@ -110,7 +121,11 @@ func (c *Client) Lookup(ctx context.Context, email string) (string, error) {
 		if attempt > 0 {
 			return "", &HTTPError{Status: http.StatusTooManyRequests}
 		}
-		if err := c.o.Sleep(ctx, *retryAfter); err != nil {
+		wait := *retryAfter
+		if wait > maxRetryWait {
+			wait = maxRetryWait
+		}
+		if err := c.o.Sleep(ctx, wait); err != nil {
 			return "", fmt.Errorf("pks: waiting out the rate limit: %w", err)
 		}
 	}

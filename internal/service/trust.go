@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
@@ -151,10 +152,16 @@ func (l *Local) lookupError(err error, e string) error {
 }
 
 // normFingerprint normalizes a fingerprint for comparison and for naming in
-// a refusal: lower case, no whitespace — the case gopenpgp gives and the
-// list shows — so a grouped or upper-case reading matches the key's own.
+// a refusal: lower case, no whitespace and no colons — the case gopenpgp
+// gives and the list shows — so a grouped (spaces or gpg-style colons) or
+// upper-case reading matches the key's own.
 func normFingerprint(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+	return strings.ToLower(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == ':' {
+			return -1
+		}
+		return r
+	}, s))
 }
 
 // TrustLookup fetches the member's public key from Proton's key server and

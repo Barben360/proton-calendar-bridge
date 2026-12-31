@@ -147,11 +147,19 @@ func (a *app) newTrustLookup() *cobra.Command {
 }
 
 // trustLookupText is pcb trust lookup's text: the fingerprint to check with
-// the member and the command that pins the key once confirmed.
+// the member and the command that pins the key once confirmed. The address
+// is shell-quoted: it comes from the calendar and may hold metacharacters,
+// and the line is meant to be pasted.
 func trustLookupText(v service.TrustedKeyView) string {
 	return fmt.Sprintf(`Key fingerprint for %s: %s
 	Check it with the member: Proton's server answers even for an address that does not exist.
-	Then pin the key with: pcb trust add %s --confirm %s`, v.Email, v.Fingerprint, v.Email, v.Fingerprint)
+	Then pin the key with: pcb trust add %s --confirm %s`, v.Email, v.Fingerprint, shellQuote(v.Email), v.Fingerprint)
+}
+
+// shellQuote quotes s as one POSIX shell word (single quotes, embedded
+// quotes escaped), so a suggested command survives being pasted.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // trustAddText is pcb trust add's text: the member, the fingerprint to check

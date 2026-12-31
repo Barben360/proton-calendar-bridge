@@ -339,3 +339,16 @@ func TestTrustLookupAndFetchThroughTheDaemon(t *testing.T) {
 		t.Errorf("Hub calls = %v, want %v", calls, want)
 	}
 }
+
+func TestTrustLookupQuotesTheAddressInTheSuggestedCommand(t *testing.T) {
+	t.Parallel()
+	r := accountsRig(t)
+	loginAs(t, r, userA, exitcode.OK)
+	armored, fp := armoredKey(t, "o'brien@example.org")
+	r.f.SetPKSKey("o'brien@example.org", armored)
+	r.want(exitcode.OK, "trust", "lookup", "o'brien@example.org")
+	want := "pcb trust add 'o'\\''brien@example.org' --confirm " + fp
+	if !strings.Contains(r.out.String(), want) {
+		t.Errorf("lookup text misses the shell-quoted command %q:\n%s", want, r.out.String())
+	}
+}

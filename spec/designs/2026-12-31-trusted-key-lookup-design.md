@@ -39,9 +39,9 @@ Option A (#189) has the user hand pcb the member's armored public key file, expo
 
 - **pks package** (`internal/proton/pks`, httptest): success returns the armored key; 404 → not-found error; 500 → status error; 429 with `Retry-After` retries once then fails; a redirect is not followed; an oversized body is refused; garbage armor is returned as-is (validation is the service's `publicKeyRing`, tested there); the search parameter is the canonical email, URL-escaped.
 - **Service** (`internal/service/trust_internal_test.go`): lookup against an httptest base URL returns the fingerprint and writes nothing to `trusted.sealed`; add-fetched pins on match (list shows the member), refuses on mismatch and on rotation (store unchanged), refuses a fetched private key and a multi-block armor like `--key-file` does; the email is canonicalized as elsewhere.
-- **Hub**: the fetch runs outside the account gate and the notify after it (a test in the style of `TestTrustChangeNotifiesOutsideTheAccountGate`).
+- **Hub**: the fetch runs under the account gate's read lock like every Hub call (the write side is only removal), and the notify after it (tests in the style of `TestTrustChangeNotifiesOutsideTheAccountGate`; `TestTrustLookupDoesNotNotify` pins that a lookup notifies nothing).
 - **CTL** (`internal/ctl/server_test.go`): the two routes, their bodies and errors; the client methods.
-- **CLI** (`internal/cli/trust_test.go`, `cmd/pcb/main_test.go` after the existing trust cases): lookup text and `--json`; add `--confirm` success and mismatch; the flag-misuse usage errors.
+- **CLI** (`internal/cli/trust_test.go`): lookup text and `--json`; add `--confirm` success and mismatch; the flag-misuse usage errors; the suggested command shell-quotes the address.
 - **UI** (`internal/ui`, `internal/ui/desktop`): the actions go through the hub; the pane's Fetch flow shows the confirmation dialog and pins on Add; the form follows the account switch and the busy set, as the key-file add does.
 
 ## 6. Docs

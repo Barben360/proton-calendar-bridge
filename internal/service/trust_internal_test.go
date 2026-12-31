@@ -521,6 +521,11 @@ func TestTrustAddFetchedPinsOnMatch(t *testing.T) {
 	if len(list.Members) != 1 || list.Members[0].Email != "bob@example.test" || list.Members[0].Key != pub {
 		t.Errorf("stored = %+v, want the one member with the fetched key", list.Members)
 	}
+	// A colon-grouped, upper-case reading matches too (gpg style).
+	colon := strings.ToUpper(fp[:4] + ":" + fp[4:8] + ":" + fp[8:])
+	if _, err := l.TrustAddFetched(context.Background(), "bob@example.test", colon); err != nil {
+		t.Errorf("colon-grouped confirm refused: %v", err)
+	}
 }
 
 func TestTrustAddFetchedRefusesAMismatchAndPinsNothing(t *testing.T) {

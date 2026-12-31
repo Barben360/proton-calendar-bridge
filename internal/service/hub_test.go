@@ -2294,3 +2294,28 @@ func TestTrustFetchNotifiesOutsideTheAccountGate(t *testing.T) {
 		t.Fatal("the callback's Remove never ran")
 	}
 }
+
+func TestTrustLookupDoesNotNotify(t *testing.T) {
+	t.Parallel()
+	e := newHubEnv(t)
+	h := e.open(t)
+	e.skip(t, h)
+	ra := e.mustLogin(t, h, userA)
+	key, err := crypto.GenerateKey("Bob", "bob@example.org", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := key.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.f.SetPKSKey("bob@example.org", pub)
+	var fired atomic.Bool
+	h.OnChange(func() { fired.Store(true) })
+	if _, err := h.TrustLookup(context.Background(), ra.Account, "bob@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if fired.Load() {
+		t.Error("TrustLookup notified OnChange; a lookup pins nothing and changes nothing")
+	}
+}
