@@ -46,6 +46,9 @@ type Hub interface {
 	SetAnswers(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
 	SetAliases(ctx context.Context, selector string, on bool) (service.AccountInfo, error)
 	Answers(ctx context.Context, selector string) (service.AnswersView, error)
+	TrustList(ctx context.Context, selector string) ([]service.TrustedMemberView, error)
+	TrustAdd(ctx context.Context, selector, email, armoredKey string) (service.TrustedMemberView, error)
+	TrustRemove(ctx context.Context, selector, email string) ([]service.TrustedMemberView, error)
 	Restart(ctx context.Context, selector string) (service.AccountInfo, error)
 	Health(ctx context.Context, selector string) (service.Health, error)
 }
@@ -111,6 +114,9 @@ var routes = []route{
 	{"/v2/accounts/{id}/answers", http.MethodGet, "account answers", (*Server).answers},
 	{"/v2/accounts/{id}/answers", http.MethodPost, "account answers", (*Server).setAnswers},
 	{"/v2/accounts/{id}/aliases", http.MethodPost, "account aliases", (*Server).setAliases},
+	{"/v2/accounts/{id}/trust", http.MethodGet, "account trust", (*Server).trustList},
+	{"/v2/accounts/{id}/trust", http.MethodPost, "account trust", (*Server).trustAdd},
+	{"/v2/accounts/{id}/trust/remove", http.MethodPost, "account trust", (*Server).trustRemove},
 	{"/v2/accounts/{id}/restart", http.MethodPost, "account restart", (*Server).restart},
 }
 
@@ -525,6 +531,31 @@ func (s *Server) setAliases(ctx context.Context, id string, body []byte) (any, e
 		return nil, err
 	}
 	return s.Hub.SetAliases(ctx, id, on)
+}
+
+// trustList is GET /v2/accounts/{id}/trust: Hub.TrustList.
+func (s *Server) trustList(ctx context.Context, id string, _ []byte) (any, error) {
+	return s.Hub.TrustList(ctx, id)
+}
+
+// trustAdd is POST /v2/accounts/{id}/trust: Hub.TrustAdd on the body's
+// email and armored public key, both of which must be given.
+func (s *Server) trustAdd(ctx context.Context, id string, body []byte) (any, error) {
+	var req TrustAddRequest
+	if err := json.Unmarshal(body, &req); err != nil || req.Email == "" || req.Key == "" {
+		return nil, errBadBody
+	}
+	return s.Hub.TrustAdd(ctx, id, req.Email, req.Key)
+}
+
+// trustRemove is POST /v2/accounts/{id}/trust/remove: Hub.TrustRemove on the
+// body's email, which must be given; it answers the remaining list.
+func (s *Server) trustRemove(ctx context.Context, id string, body []byte) (any, error) {
+	var req TrustRemoveRequest
+	if err := json.Unmarshal(body, &req); err != nil || req.Email == "" {
+		return nil, errBadBody
+	}
+	return s.Hub.TrustRemove(ctx, id, req.Email)
 }
 
 // setMCP is POST /v2/accounts/{id}/mcp: Hub.SetMCP on the body's "mode"

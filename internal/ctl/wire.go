@@ -71,6 +71,20 @@ type AliasesRequest struct {
 	On bool `json:"on"`
 }
 
+// TrustAddRequest is the body of POST /v2/accounts/{id}/trust: the member's
+// email and armored public key (issue #188). The key is public material,
+// not a secret.
+type TrustAddRequest struct {
+	Email string `json:"email"`
+	Key   string `json:"key"`
+}
+
+// TrustRemoveRequest is the body of POST /v2/accounts/{id}/trust/remove:
+// the member's email.
+type TrustRemoveRequest struct {
+	Email string `json:"email"`
+}
+
 // MCPRequest is the body of POST /v2/accounts/{id}/mcp: the account's MCP
 // mode. On is the body before the read-only mode, still taken: false is
 // off, true read-write; a body gives one of them.

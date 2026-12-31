@@ -517,13 +517,14 @@ func neverLoggedIn(st store.State) bool { return st.AccountID == "" && st.Secret
 // abandonedState reports whether the account directory dir, whose
 // state.json is st, is an abandoned add (ruling R11): never logged in, not
 // stopped by a CAPTCHA, and holding no data (sealed secrets, CalDAV
-// clients, event cache). Whether a 2FA code is awaited is the caller's.
+// clients, trusted members, event cache). Whether a 2FA code is awaited is
+// the caller's.
 func abandonedState(dir string, st store.State) bool {
 	if !neverLoggedIn(st) || st.Phase == store.PhaseNeedsCaptcha {
 		return false
 	}
 	db := cache.Path(dir)
-	for _, p := range []string{filepath.Join(dir, "secrets.sealed"), filepath.Join(dir, "answers.sealed"), filepath.Join(dir, "aliases.sealed"), filepath.Join(dir, "invites.sealed"), filepath.Join(dir, "clients.json"), db, db + "-wal", db + "-shm"} {
+	for _, p := range []string{filepath.Join(dir, "secrets.sealed"), filepath.Join(dir, "answers.sealed"), filepath.Join(dir, "aliases.sealed"), filepath.Join(dir, "invites.sealed"), filepath.Join(dir, "trusted.sealed"), filepath.Join(dir, "trusted.lock"), filepath.Join(dir, "clients.json"), db, db + "-wal", db + "-shm"} {
 		if exists(p) {
 			return false
 		}
@@ -799,9 +800,9 @@ func (h *Hub) insert(a *hubAccount) bool {
 
 // OnChange makes f run after an account is added (pending included),
 // completes its first login, is signed out, is removed, has its CalDAV
-// switched, or is parked (from Serve's goroutine) or restarted. f runs on
-// the goroutine of the change, outside the Hub's locks: it may call the
-// Hub.
+// switched, its trusted members changed (issue #188), or is parked (from
+// Serve's goroutine) or restarted. f runs on the goroutine of the change,
+// outside the Hub's locks: it may call the Hub.
 func (h *Hub) OnChange(f func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1456,6 +1457,79 @@ func (h *Hub) needMail(ctx context.Context, selector, verb, stays string) error 
 		return mustAct("Proton does not let pcb "+verb+" email for this account", stays)
 	}
 	return nil
+}
+
+// TrustList returns the account's trusted members (issue #188), by email.
+func (h *Hub) TrustList(ctx context.Context, selector string) ([]TrustedMemberView, error) {
+	a, err := h.pick(selector)
+	if err != nil {
+		return nil, err
+	}
+	leave, err := a.enter()
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	return a.local.TrustList(ctx)
+}
+
+// TrustAdd adds or replaces a trusted member of the account (issue #188):
+// the member's email and armored public key. The change takes effect at the
+// next sign-in.
+func (h *Hub) TrustAdd(ctx context.Context, selector, email, armoredKey string) (TrustedMemberView, error) {
+	view, err := h.trustAdd(ctx, selector, email, armoredKey)
+	h.notify(err == nil)
+	return view, err
+}
+
+// trustAdd is TrustAdd's work under the account's gate; the caller notifies
+// after it returns, as OnChange promises (outside the Hub's locks).
+func (h *Hub) trustAdd(ctx context.Context, selector, email, armoredKey string) (TrustedMemberView, error) {
+	a, err := h.pick(selector)
+	if err != nil {
+		return TrustedMemberView{}, err
+	}
+	leave, err := a.enter()
+	if err != nil {
+		return TrustedMemberView{}, err
+	}
+	defer leave()
+	return a.local.TrustAdd(ctx, email, armoredKey)
+}
+
+// TrustRemove removes a trusted member of the account (issue #188) and
+// answers the remaining list. The change takes effect at the next sign-in.
+func (h *Hub) TrustRemove(ctx context.Context, selector, email string) ([]TrustedMemberView, error) {
+	a, removed, err := h.trustRemove(ctx, selector, email)
+	if !removed {
+		return nil, err
+	}
+	h.notify(true) // the remove landed; a failed re-read below must not undo it
+	leave, err := a.enter()
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	return a.local.TrustList(ctx)
+}
+
+// trustRemove is TrustRemove's work under the account's gate: it answers the
+// account and whether the remove landed, so the caller can notify outside
+// the gate before re-reading the list.
+func (h *Hub) trustRemove(ctx context.Context, selector, email string) (*hubAccount, bool, error) {
+	a, err := h.pick(selector)
+	if err != nil {
+		return nil, false, err
+	}
+	leave, err := a.enter()
+	if err != nil {
+		return nil, false, err
+	}
+	defer leave()
+	if err := a.local.TrustRemove(ctx, email); err != nil {
+		return nil, false, err
+	}
+	return a, true, nil
 }
 
 // Answers is the account's answers switch and its activity, newest first

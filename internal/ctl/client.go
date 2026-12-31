@@ -213,6 +213,32 @@ func (c *Client) Answers(ctx context.Context, accountID string) (service.Answers
 	return res, err
 }
 
+// TrustList returns the account's trusted members (Hub.TrustList);
+// accountID is a selector.
+func (c *Client) TrustList(ctx context.Context, accountID string) ([]service.TrustedMemberView, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	var res []service.TrustedMemberView
+	err := c.do(ctx, http.MethodGet, accountRoute(accountID, "trust"), nil, &res)
+	return res, err
+}
+
+// TrustAdd adds or replaces a trusted member (Hub.TrustAdd): the member's
+// email and armored public key.
+func (c *Client) TrustAdd(ctx context.Context, accountID, email, armoredKey string) (service.TrustedMemberView, error) {
+	var res service.TrustedMemberView
+	err := c.post(ctx, accountRoute(accountID, "trust"), TrustAddRequest{Email: email, Key: armoredKey}, &res)
+	return res, err
+}
+
+// TrustRemove removes a trusted member (Hub.TrustRemove) and answers the
+// remaining list.
+func (c *Client) TrustRemove(ctx context.Context, accountID, email string) ([]service.TrustedMemberView, error) {
+	var res []service.TrustedMemberView
+	err := c.post(ctx, accountRoute(accountID, "trust/remove"), TrustRemoveRequest{Email: email}, &res)
+	return res, err
+}
+
 // SetMCP sets the account's MCP mode (Hub.SetMCP).
 func (c *Client) SetMCP(ctx context.Context, accountID string, mode service.MCPMode) (service.AccountInfo, error) {
 	var res service.AccountInfo

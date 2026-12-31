@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 )
 
 // Event describes an event for AddEvent and UpdateEvent. Times are unix
@@ -29,11 +31,15 @@ type Event struct {
 	Card string
 	// Author names the parts' signer; empty: the email of the calendar's
 	// address. The parts are signed with the address key whatever the
-	// Author, unless ForeignKey.
+	// Author, unless ForeignKey or SignKey.
 	Author string
 	// ForeignKey signs the parts with an unrelated key (one per test binary)
 	// instead of the address key: a signature that must not verify.
 	ForeignKey bool
+	// SignKey signs the parts with this ring instead of the address key
+	// (issue #188): a second member of a shared calendar, whose public key
+	// the test holds to trust them. Author still names the parts.
+	SignKey *crypto.KeyRing
 	// AndroidSigned signs the parts as Proton's Android app does: in text
 	// mode, over the text without the spaces and tabs at line ends, which
 	// the stored parts keep.

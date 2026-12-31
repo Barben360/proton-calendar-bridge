@@ -51,6 +51,14 @@ What is built, how each part was tested, and which checks against a real Proton 
 | Tested | against the fake Proton |
 | Live | the same session's write matrix (create, edit, move, delete), 2026-11-13; fixes in. Write-up still to come. |
 
+### Trusted members of shared calendars
+
+| | |
+|---|---|
+| Built | `pcb trust add\|list\|remove`, the control API routes, the pcb-ui section ([Thunderbird](thunderbird.md#trusted-members-of-shared-calendars)) |
+| Tested | against the fake Proton: an end-to-end edit of a trusted member's event on an edit share, refused with no trusted member and landing with one |
+| Live | not run: an edit share needs a second test account, which does not exist; the person who asked for the feature tests from the branch |
+
 ### The daemon and running it
 
 | | |
@@ -167,4 +175,5 @@ Fixes from a review of the code, merged after v0.3.0:
 - **Session lifetime:** a 14-day probe of one Proton session, running until 2026-11-26 (so far: the access token lasts 24 hours and both tokens change on every refresh).
 - **Two-password accounts:** the live check in [HUMAN-CHECKS.md](../spec/HUMAN-CHECKS.md) has not run; its write-up will be added under `spec/experiments/`.
 - **Invitations:** keeping your reminders on an invitation when its organizer changes it (Proton drops them: https://github.com/Barben360/proton-calendar-bridge/issues/132); invitations sent to an alias by a forged sender or from Outlook, checked against the fake Proton only.
+- **Trusted members on a real edit share:** Proton accepting the update, the `Author` the read-back sees, the web app opening the edited event, the member-passphrase gate on the share. No second test account exists; the fake Proton covers the flow ([above](#trusted-members-of-shared-calendars)).
 - **Write-ups** of the 2026-11-13 sessions other than the daemon one (login, sync, Thunderbird).

@@ -40,12 +40,13 @@ const (
 	// RefuseUndecryptable: a part of a row does not decrypt (a personal part
 	// Open skipped), although the row renders.
 	RefuseUndecryptable = "pcb:undecryptable"
-	// RefuseNotOurs: a part is authored by an address that is not ours
-	// (ruling M4-R18): we never re-sign or re-encrypt another author's
-	// content.
+	// RefuseNotOurs: a part is authored by an address that is neither ours
+	// nor a declared trusted member's (ruling M4-R18, issue #188): we never
+	// re-sign or re-encrypt another author's content unverified.
 	RefuseNotOurs = "pcb:not-ours"
-	// RefuseUnverified: a part of ours is unsigned or its signature does not
-	// verify, whatever its kind (rulings M4-R18, M4-R19).
+	// RefuseUnverified: a part of ours or of a declared trusted member's
+	// (issue #188) is unsigned or its signature does not verify, whatever
+	// its kind (rulings M4-R18, M4-R19).
 	RefuseUnverified = "pcb:unverified"
 	// RefuseInvitation: the event is someone else's invitation (design
 	// §6.1, invitedBy: its ORGANIZER is set and is not one of the
@@ -60,9 +61,10 @@ const (
 	// exception that is its occurrence but for PARTSTAT. Phase 2 answers
 	// whole series only, as Proton's web app does.
 	RefuseInvitationOccurrence = "pcb:invitation-occurrence"
-	// RefuseUntrustedKey: a row's session key is not proven ours
-	// (cards.ErrUntrustedSessionKey, rulings M4-R14, M4-R19), or a row's
-	// UID column is not the event's (the proof binds to the UID Open read).
+	// RefuseUntrustedKey: a row's session key is not proven by a key we hold
+	// (cards.ErrUntrustedSessionKey, rulings M4-R14, M4-R19; since issue #188
+	// the proof may come from a trusted member's key too), or a row's UID
+	// column is not the event's (the proof binds to the UID Open read).
 	// The executor's key-packet pinning (M4-R17) uses it too.
 	RefuseUntrustedKey = "pcb:untrusted-key"
 	// RefuseAttendeeChange: the body adds or removes an attendee, a new
@@ -178,7 +180,7 @@ func asRefusal(err error) error {
 	case errors.Is(err, cards.ErrMisroutedProperty):
 		return refused(RefuseMisrouted, "a signed part would hold a property that belongs in an encrypted part")
 	case errors.Is(err, cards.ErrUntrustedSessionKey):
-		return refused(RefuseUntrustedKey, "the event's session key is not proven ours")
+		return refused(RefuseUntrustedKey, "the event's session key is not proven by a key we hold")
 	case errors.Is(err, cards.ErrNeedsNewSessionKey):
 		return refused(RefuseUnsupportedChange, "the change needs a session key the event does not have")
 	}
@@ -189,11 +191,13 @@ func asRefusal(err error) error {
 // Calendar is the calendar's keyring, nil when its keys did not unlock
 // (every row is then a placeholder). Addresses are our address keyrings by
 // address ID; Own returns our keyring for an email that is one of our
-// addresses, nil otherwise.
+// addresses, nil otherwise; Trusted returns the public keyring of a declared
+// trusted member for their email, nil otherwise (issue #188).
 type GroupKeys struct {
 	Calendar  *crypto.KeyRing
 	Addresses map[string]*crypto.KeyRing
 	Own       func(email string) *crypto.KeyRing
+	Trusted   func(email string) *crypto.KeyRing
 }
 
 // GroupRow is one row of a group: the cached row, its opened event and
@@ -231,7 +235,7 @@ func openRow(row cache.StoredRow, k GroupKeys) (cards.Event, bool) {
 	if k.Calendar == nil {
 		return cards.Event{}, false
 	}
-	ev, err := cards.Open(row.Raw, k.Calendar, k.Addresses, k.Own)
+	ev, err := cards.Open(row.Raw, k.Calendar, k.Addresses, k.Own, k.Trusted)
 	if err != nil {
 		return cards.Event{}, false
 	}
@@ -559,10 +563,11 @@ const reasonInvitation = "only the alarms of an invitation can change"
 // for one occurrence is refused. It reports whether the group is someone
 // else's invitation (invitationRow, any row). An invitation's parts are
 // never sent (only its alarms are, PUT …/personal), so the checks of what
-// a write re-signs do not apply to it; for any other event, a part not
-// authored by us or a part of ours that is not verified (unsigned parts of
-// every kind included, unlike the render's unverifiedParts), and a
-// personal part (write-I3: never re-sent, live check L.4 #10) are refused.
+// a write re-signs do not apply to it; for any other event, a part authored
+// by neither us nor a declared trusted member (issue #188), or a part of
+// ours or a trusted member's that is not verified (unsigned parts of every
+// kind included, unlike the render's unverifiedParts), and a personal part
+// (write-I3: never re-sent, live check L.4 #10) are refused.
 func checkGroup(g Group, own func(string) bool) ([]*row, bool, error) {
 	out := make([]*row, len(g.Rows))
 	metas := make([]rowMeta, len(g.Rows))
@@ -624,12 +629,14 @@ func checkGroup(g Group, own func(string) bool) ([]*row, bool, error) {
 }
 
 // resignable refuses a part pcb may not sign again: one authored by an
-// address that is not ours, or ours but unsigned or not verified (rulings
-// M4-R18, M4-R19).
+// address that is neither ours nor a declared trusted member's (issue #188),
+// or ours or a trusted member's but unsigned or not verified (rulings M4-R18,
+// M4-R19). With no trusted member configured, Trusted is always false and
+// this is the old rule exactly.
 func resignable(p cards.Part) error {
 	switch {
-	case !p.Own:
-		return refused(RefuseNotOurs, "a part of the event is authored by an address that is not ours")
+	case !p.Own && !p.Trusted:
+		return refused(RefuseNotOurs, "a part of the event is authored by an address that is neither ours nor trusted")
 	case !p.Signed || !p.Authentic():
 		return refused(RefuseUnverified, "a part of the event is unsigned or its signature does not verify")
 	}
@@ -1313,7 +1320,7 @@ func (pl *planner) update(r *row, we ical.WriteEvent, minSeq int, needSequence b
 func (pl *planner) reseal(r *row, parts map[ical.PartKind][]byte) (events.WireEvent, error) {
 	shared, calendar, err := r.Event.SessionKeys()
 	if err != nil {
-		return events.WireEvent{}, refused(RefuseUntrustedKey, "the event's session key is not proven ours")
+		return events.WireEvent{}, refused(RefuseUntrustedKey, "the event's session key is not proven by a key we hold")
 	}
 	sealed, err := cards.Seal(parts, cards.SealKeys{Signer: pl.d.Signer, Shared: shared, Calendar: calendar, Update: true})
 	if err != nil {

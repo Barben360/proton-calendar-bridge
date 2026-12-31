@@ -79,7 +79,7 @@ const RolledBackHint = "if you restored it on purpose, run pcb logout, then pcb 
 // pcb doctor): Error and its cause.
 func (e *RolledBackError) Explain() string { return e.Error() + ": it was restored or replaced" }
 
-// ErrUnsupported means secrets.sealed is a store this build cannot open:
+// ErrUnsupported means a sealed store is one this build cannot open:
 // written by a newer pcb (an envelope version it does not know) or sealed by
 // a sealer it does not have. Load returns it as an *UnsupportedError. Unlike
 // a lost key, a newer pcb can still read it, so nothing discards it unasked.
@@ -87,9 +87,12 @@ var ErrUnsupported = errors.New("secrets.sealed cannot be opened by this pcb")
 
 // UnsupportedError is ErrUnsupported with its cause: Newer when the version
 // is above the one this build writes, else Sealer names the other sealer.
+// Path is the store's file; empty names secrets.sealed, as the error did
+// before the sealed stores besides secrets.sealed existed.
 type UnsupportedError struct {
 	Newer  bool
 	Sealer string // as the file names it, unchecked
+	Path   string
 }
 
 func (e *UnsupportedError) Error() string { return e.Explain() }
@@ -103,14 +106,18 @@ const maxSealerShown = 32
 
 // Explain is the cause, safe to show (pcb status, the service's errors).
 func (e *UnsupportedError) Explain() string {
+	store := filepath.Base(e.Path)
+	if store == "" || store == "." {
+		store = "secrets.sealed"
+	}
 	if e.Newer {
-		return "secrets.sealed was written by a newer pcb"
+		return store + " was written by a newer pcb"
 	}
 	name := e.Sealer
 	if r := []rune(name); len(r) > maxSealerShown {
 		name = string(r[:maxSealerShown]) + "…"
 	}
-	return fmt.Sprintf("secrets.sealed is sealed with %q, which this pcb cannot use", name)
+	return fmt.Sprintf("%s is sealed with %q, which this pcb cannot use", store, name)
 }
 
 type envelope struct {
@@ -201,11 +208,11 @@ func (s *Secrets) decode(raw []byte) (map[string]Account, uint64, error) {
 	}
 	switch {
 	case env.Version > secretsVersion:
-		return nil, 0, &UnsupportedError{Newer: true}
+		return nil, 0, &UnsupportedError{Newer: true, Path: s.Path}
 	case env.Version < 1:
 		return nil, 0, fmt.Errorf("%s: envelope version %d: %w", s.Path, env.Version, seal.ErrCorrupt)
 	case env.Sealer != s.Sealer.Name():
-		return nil, 0, &UnsupportedError{Sealer: env.Sealer}
+		return nil, 0, &UnsupportedError{Sealer: env.Sealer, Path: s.Path}
 	}
 	plain, err := s.Sealer.Open(env.Data, aad(env.Version, env.Sealer))
 	if err != nil {

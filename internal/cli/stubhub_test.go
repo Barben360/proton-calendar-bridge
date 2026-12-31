@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ type stubAccount struct {
 	mcpReadOnly bool
 	answers     bool
 	aliases     bool
+	trusted     []service.TrustedMemberView
 	view        service.AnswersView // what Answers shows, its switch aside
 	viewErr     error
 }
@@ -264,6 +266,53 @@ func (h *stubHub) Answers(_ context.Context, sel string) (service.AnswersView, e
 	v := a.view
 	v.On = a.answers
 	return v, a.viewErr
+}
+
+func (h *stubHub) TrustList(_ context.Context, sel string) ([]service.TrustedMemberView, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return nil, err
+	}
+	h.record("trust-list " + a.id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(a.trusted), nil
+}
+
+func (h *stubHub) TrustAdd(_ context.Context, sel, email, armoredKey string) (service.TrustedMemberView, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return service.TrustedMemberView{}, err
+	}
+	h.record("trust-add " + a.id + " " + email)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	view := service.TrustedMemberView{Email: email, Fingerprint: "fp-of-" + email, Added: time.Unix(1, 0).UTC()}
+	for i, m := range a.trusted {
+		if m.Email == email {
+			a.trusted[i] = view
+			return view, nil
+		}
+	}
+	a.trusted = append(a.trusted, view)
+	return view, nil
+}
+
+func (h *stubHub) TrustRemove(_ context.Context, sel, email string) ([]service.TrustedMemberView, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return nil, err
+	}
+	h.record("trust-remove " + a.id + " " + email)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, m := range a.trusted {
+		if m.Email == email {
+			a.trusted = slices.Delete(a.trusted, i, i+1)
+			return slices.Clone(a.trusted), nil
+		}
+	}
+	return nil, fmt.Errorf("not a trusted member: %s", email)
 }
 
 func (h *stubHub) SetMCP(_ context.Context, sel string, mode service.MCPMode) (service.AccountInfo, error) {

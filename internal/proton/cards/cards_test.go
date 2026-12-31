@@ -93,7 +93,7 @@ func (r *rig) add(t testing.TB, e protontest.Event) events.Row {
 
 func (r *rig) open(t *testing.T, raw json.RawMessage) cards.Event {
 	t.Helper()
-	ev, err := cards.Open(raw, r.calKR, nil, r.own)
+	ev, err := cards.Open(raw, r.calKR, nil, r.own, nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestOpenVerifiesOwnSignatures(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			ev, err := cards.Open(c.raw, r.calKR, addrs, c.own)
+			ev, err := cards.Open(c.raw, r.calKR, addrs, c.own, nil)
 			if err != nil {
 				t.Fatalf("Open: %v (a bad signature is not an error)", err)
 			}
@@ -298,13 +298,161 @@ func TestOpenVerifiesOwnSignatures(t *testing.T) {
 		})
 	}
 	// The tampered text is served as it came: verification marks, never edits.
-	ev, _ := cards.Open(cases[1].raw, r.calKR, nil, r.own)
+	ev, _ := cards.Open(cases[1].raw, r.calKR, nil, r.own, nil)
 	if !has(part(t, ev, cards.SharedSigned).Text, "DTEND:20261112T230000Z") {
 		t.Error("the tampered cleartext must be returned as is")
 	}
 	if got := part(t, r.open(t, stranger), cards.SharedSigned).Author; got != "stranger@pcb.test" {
 		t.Errorf("Author = %q, want the part's", got)
 	}
+}
+
+// bobText is the cleartext event bobRow's part holds.
+const bobText = "BEGIN:VCALENDAR\r\nUID:bob@pcb.test\r\nDTSTART:20261112T090000Z\r\nSUMMARY:Family lunch\r\nEND:VCALENDAR\r\n"
+
+// bobRow is a cleartext-only row whose shared signed part holds bobText,
+// authored by author and signed by sign (nil: unsigned). No key packet is
+// needed: nothing is encrypted.
+func bobRow(t *testing.T, author string, sign func(string) string) json.RawMessage {
+	t.Helper()
+	part := map[string]any{"Type": 2, "Data": bobText, "Author": author}
+	if sign != nil {
+		part["Signature"] = sign(bobText)
+	} else {
+		part["Type"] = 0
+	}
+	raw, err := json.Marshal(map[string]any{
+		"ID": "row-bob", "UID": "bob@pcb.test", "Author": author,
+		"SharedEvents": []any{part}, "CalendarEvents": []any{}, "AttendeesEvents": []any{}, "PersonalEvents": []any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// TestOpenVerifiesTrustedMembers covers issue #188: a part authored by a
+// declared trusted member verifies with that member's public key, and only
+// then. Encrypted parts are covered end to end once the fake can sign as a
+// second member (protontest).
+func TestOpenVerifiesTrustedMembers(t *testing.T) {
+	t.Parallel()
+	const bob = "bob@pcb.test"
+	key, err := crypto.GenerateKey("Bob", bob, "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := crypto.NewKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(text string) string {
+		sig, err := private.SignDetached(crypto.NewPlainMessage([]byte(text)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		armored, err := sig.GetArmored()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return armored
+	}
+	// The trusted ring holds the public key only, as the service loads it.
+	armoredPub, err := key.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubKey, err := crypto.NewKeyFromArmored(armoredPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pubKey.IsPrivate() {
+		t.Fatal("the armored public key must not carry private material")
+	}
+	pub, err := crypto.NewKeyRing(pubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := func(email string) *crypto.KeyRing {
+		if email == bob {
+			return pub
+		}
+		return nil
+	}
+	own := func(email string) *crypto.KeyRing { return nil } // nothing of ours here
+
+	t.Run("signed by the trusted member verifies", func(t *testing.T) {
+		ev, err := cards.Open(bobRow(t, bob, sign), nil, nil, own, trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if !p.Signed || !p.Verified || p.Own || !p.Trusted {
+			t.Errorf("Signed %v Verified %v Own %v Trusted %v, want true, true, false, true", p.Signed, p.Verified, p.Own, p.Trusted)
+		}
+	})
+	t.Run("no trusted lookup: unverified, as before the feature", func(t *testing.T) {
+		ev, err := cards.Open(bobRow(t, bob, sign), nil, nil, own, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if p.Verified || p.Own || p.Trusted {
+			t.Errorf("Verified %v Own %v Trusted %v, want all false", p.Verified, p.Own, p.Trusted)
+		}
+	})
+	t.Run("a bad signature does not verify", func(t *testing.T) {
+		raw := bobRow(t, bob, sign)
+		raw = editRaw(t, raw, func(m map[string]any) {
+			setField(m, "SharedEvents", 0, "Data", strings.Replace(bobText, "Family lunch", "Moved lunch", 1))
+		})
+		ev, err := cards.Open(raw, nil, nil, own, trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if !p.Signed || p.Verified || !p.Trusted {
+			t.Errorf("Signed %v Verified %v Trusted %v, want true, false, true", p.Signed, p.Verified, p.Trusted)
+		}
+	})
+	t.Run("an unsigned part of a trusted member is not verified", func(t *testing.T) {
+		ev, err := cards.Open(bobRow(t, bob, nil), nil, nil, own, trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if p.Signed || p.Verified || !p.Trusted {
+			t.Errorf("Signed %v Verified %v Trusted %v, want false, false, true", p.Signed, p.Verified, p.Trusted)
+		}
+	})
+	t.Run("an author nobody knows stays unverified", func(t *testing.T) {
+		ev, err := cards.Open(bobRow(t, "mallory@pcb.test", sign), nil, nil, own, trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if p.Verified || p.Own || p.Trusted {
+			t.Errorf("Verified %v Own %v Trusted %v, want all false", p.Verified, p.Own, p.Trusted)
+		}
+	})
+	t.Run("own wins over trusted for one of our addresses", func(t *testing.T) {
+		// A trusted entry naming one of our own addresses must not relabel
+		// the part: own is consulted first and Trusted stays false.
+		mine := func(email string) *crypto.KeyRing {
+			if email == bob {
+				return private
+			}
+			return nil
+		}
+		ev, err := cards.Open(bobRow(t, bob, sign), nil, nil, mine, trusted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if !p.Own || p.Trusted || !p.Verified {
+			t.Errorf("Own %v Trusted %v Verified %v, want true, false, true", p.Own, p.Trusted, p.Verified)
+		}
+	})
 }
 
 func TestOpenAddressKeyPacket(t *testing.T) {
@@ -319,7 +467,7 @@ func TestOpenAddressKeyPacket(t *testing.T) {
 		t.Fatalf("the fake must serve an AddressKeyPacket and no SharedKeyPacket, got %+v", keysOf)
 	}
 
-	ev, err := cards.Open(raw, r.calKR, map[string]*crypto.KeyRing{"addr1": r.addr}, r.own)
+	ev, err := cards.Open(raw, r.calKR, map[string]*crypto.KeyRing{"addr1": r.addr}, r.own, nil)
 	if err != nil {
 		t.Fatalf("Open with the address keys: %v", err)
 	}
@@ -330,7 +478,7 @@ func TestOpenAddressKeyPacket(t *testing.T) {
 		t.Error("the calendar part still opens with the calendar key")
 	}
 
-	_, err = cards.Open(raw, r.calKR, nil, r.own)
+	_, err = cards.Open(raw, r.calKR, nil, r.own, nil)
 	if !errors.Is(err, cards.ErrUndecryptable) || !strings.Contains(err.Error(), "shared encrypted part") {
 		t.Errorf("without address keys: %v, want ErrUndecryptable naming the shared encrypted part", err)
 	}
@@ -339,7 +487,7 @@ func TestOpenAddressKeyPacket(t *testing.T) {
 	// to the shared packet and the calendar key.
 	plain := r.add(t, protontest.Event{UID: "p@pcb.test", Start: 1, End: 2, Card: fullCard, PersonalAlarms: true}).Raw
 	both := editRaw(t, plain, func(m map[string]any) { m["AddressKeyPacket"] = "bm90IGEga2V5IHBhY2tldA==" })
-	if _, err := cards.Open(both, r.calKR, map[string]*crypto.KeyRing{"addr1": r.addr}, r.own); err != nil {
+	if _, err := cards.Open(both, r.calKR, map[string]*crypto.KeyRing{"addr1": r.addr}, r.own, nil); err != nil {
 		t.Errorf("an address packet that does not open must fall back to the shared packet: %v", err)
 	}
 }
@@ -360,7 +508,7 @@ func TestOpenBrokenPartNamesThePart(t *testing.T) {
 	for _, c := range cases {
 		row := r.add(t, protontest.Event{UID: "b@pcb.test", Start: 1, End: 2, Card: fullCard, PersonalAlarms: true, BrokenPart: c.broken})
 		t.Run(c.kind.String(), func(t *testing.T) {
-			_, err := cards.Open(row.Raw, r.calKR, nil, r.own)
+			_, err := cards.Open(row.Raw, r.calKR, nil, r.own, nil)
 			if !errors.Is(err, cards.ErrUndecryptable) {
 				t.Fatalf("err = %v, want ErrUndecryptable", err)
 			}
@@ -381,13 +529,13 @@ func TestOpenBrokenPartNamesThePart(t *testing.T) {
 
 	raw := r.add(t, protontest.Event{UID: "k@pcb.test", Start: 1, End: 2, Card: fullCard, PersonalAlarms: true}).Raw
 	for name, open := range map[string]func() error{
-		"no calendar key": func() error { _, err := cards.Open(raw, nil, nil, r.own); return err },
+		"no calendar key": func() error { _, err := cards.Open(raw, nil, nil, r.own, nil); return err },
 		"another calendar key": func() error {
-			_, err := cards.Open(raw, r.f.CalendarKeyRing(r.f.AddCalendar(r.f.Username, protontest.Calendar{})), nil, r.own)
+			_, err := cards.Open(raw, r.f.CalendarKeyRing(r.f.AddCalendar(r.f.Username, protontest.Calendar{})), nil, r.own, nil)
 			return err
 		},
 		"garbage key packet": func() error {
-			_, err := cards.Open(editRaw(t, raw, func(m map[string]any) { m["SharedKeyPacket"] = "not base64!" }), r.calKR, nil, r.own)
+			_, err := cards.Open(editRaw(t, raw, func(m map[string]any) { m["SharedKeyPacket"] = "not base64!" }), r.calKR, nil, r.own, nil)
 			return err
 		},
 	} {
@@ -402,7 +550,7 @@ func TestOpenBrokenPartNamesThePart(t *testing.T) {
 func TestOpenSkipsUndecryptablePersonalPart(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	ev, err := cards.Open(r.add(t, protontest.Event{UID: "p@pcb.test", Start: 1, End: 2, Card: fullCard, PersonalAlarms: true, BrokenPart: protontest.PersonalPart}).Raw, r.calKR, nil, r.own)
+	ev, err := cards.Open(r.add(t, protontest.Event{UID: "p@pcb.test", Start: 1, End: 2, Card: fullCard, PersonalAlarms: true, BrokenPart: protontest.PersonalPart}).Raw, r.calKR, nil, r.own, nil)
 	if err != nil {
 		t.Fatalf("Open: %v, want the event without its personal part", err)
 	}
@@ -484,7 +632,7 @@ func TestOpenRowFields(t *testing.T) {
 func TestOpenRefusesWhatIsNotARow(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{`{"ID":`, `null`, `{}`, `[1]`} {
-		if _, err := cards.Open(json.RawMessage(raw), nil, nil, nil); err == nil {
+		if _, err := cards.Open(json.RawMessage(raw), nil, nil, nil, nil); err == nil {
 			t.Errorf("Open(%s) succeeded", raw)
 		}
 	}
@@ -545,7 +693,7 @@ func TestOpenWithLoggedInKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ev, err := cards.Open(row.Raw, a.KR, u.AddrKRs, own)
+		ev, err := cards.Open(row.Raw, a.KR, u.AddrKRs, own, nil)
 		if err != nil {
 			t.Fatalf("event %d: %v", i, err)
 		}
@@ -574,7 +722,7 @@ func BenchmarkOpen(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for i := 0; b.Loop(); i++ {
-		if _, err := cards.Open(rows[i%n].Raw, r.calKR, nil, r.own); err != nil {
+		if _, err := cards.Open(rows[i%n].Raw, r.calKR, nil, r.own, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -600,7 +748,7 @@ func TestOpenTellsOwnAuthoredParts(t *testing.T) {
 		{"a stranger's", stranger, r.own, false},
 		{"no own function", raw, nil, false},
 	} {
-		ev, err := cards.Open(c.raw, r.calKR, addrs, c.own)
+		ev, err := cards.Open(c.raw, r.calKR, addrs, c.own, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -610,7 +758,7 @@ func TestOpenTellsOwnAuthoredParts(t *testing.T) {
 			}
 		}
 	}
-	ev, err := cards.Open(unsigned, r.calKR, addrs, r.own)
+	ev, err := cards.Open(unsigned, r.calKR, addrs, r.own, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +798,7 @@ func TestOpenAndroidSignatureIsEditable(t *testing.T) {
 		ev, err := cards.Open(editRaw(t, raw, func(m map[string]any) {
 			setField(m, "SharedEvents", 0, "Data", c.stored)
 			setField(m, "SharedEvents", 0, "Signature", armored)
-		}), r.calKR, addrs, r.own)
+		}), r.calKR, addrs, r.own, nil)
 		if err != nil {
 			t.Fatalf("%s: %v (a bad signature is not an error)", c.name, err)
 		}
@@ -692,7 +840,7 @@ func TestOpenBinarySignatureIsNeverLegacy(t *testing.T) {
 		ev, err := cards.Open(editRaw(t, raw, func(m map[string]any) {
 			setField(m, "SharedEvents", 0, "Data", stored)
 			setField(m, "SharedEvents", 0, "Signature", armored)
-		}), r.calKR, addrs, r.own)
+		}), r.calKR, addrs, r.own, nil)
 		if err != nil {
 			t.Fatalf("Open: %v (a bad signature is not an error)", err)
 		}

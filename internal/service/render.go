@@ -27,7 +27,10 @@ import (
 
 // renderVersion is folded into every object ETag: bump it whenever the
 // same rows render differently, so that clients fetch every object again.
-// Version 2: X-PCB-INTEGRITY (ruling M3-R33).
+// Version 2: X-PCB-INTEGRITY (ruling M3-R33). The trusted members' mark
+// (issue #188) is not a version bump: it changes the render only when the
+// list is not empty, and newCalKeys folds the list into the settings, so
+// those ETags change then and only then.
 const renderVersion = 2
 
 // placeholderSummary is the SUMMARY of an event pcb cannot decrypt (ruling
@@ -78,7 +81,11 @@ type keyState struct {
 	account  string
 	u        *keys.Unlocked
 	own      map[string]*crypto.KeyRing // address keyring by lower-case email
+	trusted  map[string]*crypto.KeyRing // trusted members' public keyrings by lower-case email (issue #188)
 	addrTags []string                   // addressKeyTags of u
+	// trustedTags tags the loaded trusted keys for the render's settings
+	// (newCalKeys): the integrity mark depends on them.
+	trustedTags []string
 	// cals is written under both load and kmu, so a holder of load may read
 	// it without kmu.
 	cals map[string]*calKeys
@@ -203,7 +210,7 @@ const notToldStatus = "5.1"
 
 // newCalKeys builds calendar calID's keys from its unlocked access and the
 // address-key tags of the account (addressKeyTags).
-func newCalKeys(calID string, a *calendar.Access, addrTags []string) *calKeys {
+func newCalKeys(calID string, a *calendar.Access, addrTags, trustedTags []string) *calKeys {
 	partDay, _ := json.Marshal(a.Settings.DefaultPartDayNotifications)
 	fullDay, _ := json.Marshal(a.Settings.DefaultFullDayNotifications)
 	calTags := make([]string, 0, len(a.Keys))
@@ -214,12 +221,16 @@ func newCalKeys(calID string, a *calendar.Access, addrTags []string) *calKeys {
 	// Writable is an input too (ruling M4-R1): a change of the member's
 	// permissions, of the type or of the passphrase verification must change
 	// the ETags and the token generation, so clients re-read the calendar's
-	// privileges.
+	// privileges. TrustedMembers likewise (issue #188): the integrity mark
+	// depends on the list, so a change of it must change the ETags. omitempty
+	// keeps the settings byte-identical while the list is empty, so an
+	// upgrade makes no client read its calendars again.
 	settings, _ := json.Marshal(struct {
 		PartDay, FullDay          json.RawMessage
 		CalendarKeys, AddressKeys []string
+		TrustedMembers            []string `json:",omitempty"`
 		Writable                  bool
-	}{partDay, fullDay, calTags, addrTags, a.Writable()})
+	}{partDay, fullDay, calTags, addrTags, trustedTags, a.Writable()})
 	return withViews(calID, &calKeys{access: a, gate: a.Gate(a.Type), settings: settings, hash: settingsHash(settings), gen: tokenGen(calID, settings),
 		partDay: partDay, fullDay: fullDay})
 }
@@ -231,6 +242,21 @@ func keyTag(id string, unlocked bool) string {
 		return id + ":unlocked"
 	}
 	return id + ":locked"
+}
+
+// trustedKeyTags tags every loaded trusted key by its member's lower-case
+// email and fingerprint, sorted (issue #188): the integrity mark depends on
+// the list, so a change of it must change the ETags and the token generation,
+// as addressKeyTags does for the address keys.
+func trustedKeyTags(trusted map[string]*crypto.KeyRing) []string {
+	var tags []string
+	for email, kr := range trusted {
+		for _, k := range kr.GetKeys() {
+			tags = append(tags, email+":"+k.GetFingerprint())
+		}
+	}
+	slices.Sort(tags)
+	return tags
 }
 
 // addressKeyTags tags every address key ID with whether that key is in its
@@ -278,8 +304,9 @@ func settingsHash(settings []byte) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-func newKeyState(account string, u *keys.Unlocked, addrTags []string) *keyState {
-	ks := &keyState{account: account, u: u, addrTags: addrTags, own: map[string]*crypto.KeyRing{}, cals: map[string]*calKeys{}}
+func newKeyState(account string, u *keys.Unlocked, addrTags []string, trusted map[string]*crypto.KeyRing) *keyState {
+	ks := &keyState{account: account, u: u, addrTags: addrTags, own: map[string]*crypto.KeyRing{}, trusted: trusted,
+		trustedTags: trustedKeyTags(trusted), cals: map[string]*calKeys{}}
 	for _, a := range u.Addresses {
 		if kr, ok := u.AddrKRs[a.ID]; ok {
 			ks.own[strings.ToLower(a.Email)] = kr
@@ -291,6 +318,9 @@ func newKeyState(account string, u *keys.Unlocked, addrTags []string) *keyState 
 func (ks *keyState) close() {
 	for _, ck := range ks.cals {
 		ck.access.Close()
+	}
+	for _, kr := range ks.trusted {
+		kr.ClearPrivateParams() // public rings hold nothing to clear; defense in depth (issue #188)
 	}
 	ks.u.Close()
 }
@@ -666,6 +696,8 @@ func (l *Local) decryptRow(row *cache.StoredRow, ks *keyState, ck *calKeys) (ev 
 	l.r.decrypts.Add(1)
 	opened, err := cards.Open(row.Raw, ck.access.KR, ks.u.AddrKRs, func(email string) *crypto.KeyRing {
 		return ks.own[strings.ToLower(email)]
+	}, func(email string) *crypto.KeyRing {
+		return ks.trusted[strings.ToLower(email)]
 	})
 	if err != nil {
 		return ical.Component{}, false, 0, false
@@ -717,18 +749,19 @@ func (l *Local) decryptRow(row *cache.StoredRow, ks *keyState, ck *calKeys) (ev 
 	return ev, unverified, dropped, true
 }
 
-// unverifiedParts reports whether an event has a part of ours with a bad or
-// missing signature (SPEC §5.3, rulings M3-R33 and M3-R36): one authored by
-// one of our addresses that is signed and does not verify, or a shared or
-// calendar part of ours sent unsigned (so stripping our signature does not
-// pass an edit unnoticed). An attendees or personal part marks only when
-// signed and failing. A part authored by an address not ours never marks:
-// v1 has no key to check it with. This is no defence against a server that
+// unverifiedParts reports whether an event has a part of ours or of a
+// declared trusted member (issue #188) with a bad or missing signature
+// (SPEC §5.3, rulings M3-R33 and M3-R36): one authored by an address we hold
+// a key for that is signed and does not verify, or a shared or calendar part
+// of theirs sent unsigned (so stripping the signature does not pass an edit
+// unnoticed). An attendees or personal part marks only when signed and
+// failing. A part authored by an address we hold no key for never marks:
+// pcb has no key to check it with. This is no defence against a server that
 // rewrites Author or adds unsigned cleartext parts (SPEC §5.3, OPEN.md).
 func unverifiedParts(parts []cards.Part) bool {
 	for _, p := range parts {
 		switch {
-		case !p.Own:
+		case !p.Own && !p.Trusted:
 		case p.Signed && !p.Authentic():
 			return true
 		case !p.Signed && p.Kind <= cards.CalendarEncrypted:

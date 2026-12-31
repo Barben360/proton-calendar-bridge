@@ -296,7 +296,7 @@ func readInvitation(raw json.RawMessage, acc *calendar.Access, u *keys.Unlocked)
 	if inv.addressKeyPacket != "" && u.AddrKRs[inv.addressID] == nil {
 		return invitation{}, errors.New("the row's key is wrapped to an address whose key did not unlock")
 	}
-	opened, err := cards.Open(raw, acc.KR, u.AddrKRs, ownKeys(u))
+	opened, err := cards.Open(raw, acc.KR, u.AddrKRs, ownKeys(u), nil)
 	if err != nil {
 		return invitation{}, err
 	}

@@ -54,7 +54,7 @@ func (m *matrix) readBack(ctx context.Context, uid string) ([]readRow, error) {
 			id: r.ID, keyPacket: w.SharedKeyPacket, start: r.Start, end: r.End, startTZ: w.StartTimezone,
 			rrule: w.RRule, recurrence: w.RecurrenceID != nil, notifications: compact(w.Notifications), personal: len(w.PersonalEvents),
 		}
-		ev, err := cards.Open(r.Raw, m.calKR, m.addrs, m.own)
+		ev, err := cards.Open(r.Raw, m.calKR, m.addrs, m.own, nil)
 		if err != nil {
 			rr.openErr = err
 		} else {
