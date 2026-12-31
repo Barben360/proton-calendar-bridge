@@ -26,6 +26,12 @@ import (
 // this; a nonexistent @proton.me address answers 200 with a generated key.
 var ErrNotFound = errors.New("no key found for this address")
 
+// HTTPError is a non-200 answer that is neither a 404 nor a 429 still
+// being retried: the status class is what the caller maps to its own error.
+type HTTPError struct{ Status int }
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("pks: HTTP %d", e.Status) }
+
 // maxBody caps the answer: a key is a few KB, so 1 MiB is already generous.
 const maxBody = 1 << 20
 
@@ -98,7 +104,7 @@ func (c *Client) Lookup(ctx context.Context, email string) (string, error) {
 			return armored, nil
 		}
 		if attempt > 0 {
-			return "", errors.New("pks: rate limited again after the retry")
+			return "", &HTTPError{Status: http.StatusTooManyRequests}
 		}
 		if err := c.o.Sleep(ctx, *retryAfter); err != nil {
 			return "", fmt.Errorf("pks: waiting out the rate limit: %w", err)
@@ -136,6 +142,6 @@ func (c *Client) get(ctx context.Context, u string) (string, *time.Duration, err
 		wait := api.ParseRetryAfter(res.Header, c.o.Now())
 		return "", &wait, nil
 	default:
-		return "", nil, fmt.Errorf("pks: HTTP %d", res.StatusCode)
+		return "", nil, &HTTPError{Status: res.StatusCode}
 	}
 }

@@ -82,6 +82,10 @@ func TestLookupHTTPError(t *testing.T) {
 	if !strings.Contains(err.Error(), "500") {
 		t.Errorf("err = %q, want it to name the status", err)
 	}
+	var he *pks.HTTPError
+	if !errors.As(err, &he) || he.Status != 500 {
+		t.Errorf("err = %v, want *HTTPError{500}", err)
+	}
 }
 
 func TestLookupRateLimitedRetriesOnce(t *testing.T) {
