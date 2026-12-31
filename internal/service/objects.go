@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/api"
 	"github.com/Barben360/proton-calendar-bridge/internal/proton/calendar"
@@ -222,11 +224,19 @@ func (l *Local) loadKeys(ctx context.Context, c *api.Client, acc store.Account, 
 			return err
 		}
 	}
-	var addrTags []string
+	var addrTags, trustedTags []string
 	if cur != nil {
 		addrTags = cur.addrTags
+		trustedTags = cur.trustedTags
 	} else {
 		addrTags = addressKeyTags(u)
+	}
+	// The trusted members' public keys load with a fresh key state, as the
+	// address keys do: a change to the list takes effect at the next sign-in.
+	var trusted map[string]*crypto.KeyRing
+	if cur == nil {
+		trusted = l.trustedKeys()
+		trustedTags = trustedKeyTags(trusted)
 	}
 	fresh := map[string]*calKeys{}
 	discard := func() {
@@ -244,7 +254,7 @@ func (l *Local) loadKeys(ctx context.Context, c *api.Client, acc store.Account, 
 		a, err := calendar.Unlock(ctx, c, u, calendar.Calendar{ID: id, Type: cals[id]})
 		switch {
 		case err == nil:
-			fresh[id] = newCalKeys(id, a, addrTags)
+			fresh[id] = newCalKeys(id, a, addrTags, trustedTags)
 		case api.SessionWide(ctx, err):
 			discard()
 			return err
@@ -266,7 +276,7 @@ func (l *Local) loadKeys(ctx context.Context, c *api.Client, acc store.Account, 
 	}
 	if cur == nil {
 		l.r.retire()
-		l.r.ks = newKeyState(acc.ID, u, addrTags)
+		l.r.ks = newKeyState(acc.ID, u, addrTags, trusted)
 		l.r.refreshedAt = l.o.Now()
 	}
 	maps.Copy(l.r.ks.cals, fresh)

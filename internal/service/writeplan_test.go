@@ -127,7 +127,10 @@ type seed struct {
 	parts     map[ical.PartKind]string
 	// Faults: parts served unsigned, signed by the stranger's key and
 	// authored by the stranger, or with our signature over other bytes.
-	unsigned, foreign, badSig []ical.PartKind
+	// foreignUnsigned and foreignBadSig are the stranger's parts unsigned or
+	// with the stranger's signature over other bytes (issue #188).
+	unsigned, foreign, badSig      []ical.PartKind
+	foreignUnsigned, foreignBadSig []ical.PartKind
 	// clear replaces a signed part's text after sealing (Seal refuses to
 	// sign a misrouted line), signed by us.
 	clear map[ical.PartKind]string
@@ -240,8 +243,12 @@ func (s seed) row(t *testing.T) cache.StoredRow {
 			switch {
 			case has(s.unsigned, k):
 				e["Type"], e["Signature"] = p.Type&^2, ""
+			case has(s.foreignUnsigned, k):
+				e["Type"], e["Signature"], e["Author"] = p.Type&^2, "", strangerEmail
 			case has(s.foreign, k):
 				e["Signature"], e["Author"] = sign(t, stranger, text), strangerEmail
+			case has(s.foreignBadSig, k):
+				e["Signature"], e["Author"] = sign(t, stranger, append(append([]byte(nil), text...), 'x')), strangerEmail
 			case has(s.badSig, k):
 				e["Signature"] = sign(t, me, append(append([]byte(nil), text...), 'x'))
 			}
@@ -314,6 +321,35 @@ func group(t *testing.T, seeds ...seed) Group {
 	return OpenGroup(g, groupKeys(t))
 }
 
+// groupKeysTrusted is groupKeys with the stranger a declared trusted member
+// (issue #188): their public key only, as the service loads it.
+func groupKeysTrusted(t *testing.T) GroupKeys {
+	t.Helper()
+	k := groupKeys(t)
+	pub, err := keySet(t).stranger.ToPublic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr := ring(t, pub)
+	k.Trusted = func(email string) *crypto.KeyRing {
+		if strings.EqualFold(email, strangerEmail) {
+			return kr
+		}
+		return nil
+	}
+	return k
+}
+
+// groupTrusted is group with the stranger a declared trusted member.
+func groupTrusted(t *testing.T, seeds ...seed) Group {
+	t.Helper()
+	g := cache.Group{UID: planUID}
+	for _, s := range seeds {
+		g.Rows = append(g.Rows, s.row(t))
+	}
+	return OpenGroup(g, groupKeysTrusted(t))
+}
+
 // opened is a planned body as Proton would store it: its parts, opened
 // with the test keys (every signature verified), and its JSON fields.
 type opened struct {
@@ -361,7 +397,7 @@ func open(t *testing.T, op events.Op, stored *cache.StoredRow) opened {
 		t.Fatal(err)
 	}
 	k := groupKeys(t)
-	ev, err := cards.Open(raw, k.Calendar, k.Addresses, k.Own)
+	ev, err := cards.Open(raw, k.Calendar, k.Addresses, k.Own, k.Trusted)
 	if err != nil {
 		t.Fatalf("the planned parts do not open: %v", err)
 	}
@@ -2247,5 +2283,82 @@ func TestInvitationComparedByMeaning(t *testing.T) {
 		}
 		_, err = Plan(Group{UID: "new@pcb.test"}, in, planDefaults(t))
 		refusedWith(t, err, "pcb:"+string(ical.UnsupportedRecurrence))
+	})
+}
+
+// Issue #188: with the stranger a declared trusted member, an event they
+// authored in a shared calendar can be edited: their parts verify with their
+// public key before pcb re-signs them with ours. Without a trusted member
+// the same event is refused, and a trusted member's unsigned or badly signed
+// parts still are.
+func TestPlanEditsATrustedMembersEvent(t *testing.T) {
+	body := cal(with(t, masterBody(), map[string]string{"SUMMARY:Standup": "SUMMARY:Standup moved"}))
+	foreign := func() seed {
+		s := seed{id: "row-m", parts: masterParts()}
+		s.foreign = []ical.PartKind{ical.SharedSigned, ical.SharedEncrypted, ical.CalendarSigned}
+		return s
+	}
+	t.Run("no trusted member: refused as before", func(t *testing.T) {
+		_, err := Plan(group(t, foreign()), parse(t, body), planDefaults(t))
+		refusedWith(t, err, RefuseNotOurs)
+	})
+	t.Run("trusted member: the edit is planned, re-sealed with our key", func(t *testing.T) {
+		g := groupTrusted(t, foreign())
+		if g.Rows[0].Placeholder {
+			t.Fatal("precondition: the row renders as a placeholder")
+		}
+		for _, p := range g.Rows[0].Event.Parts {
+			if p.Own || !p.Trusted || !p.Verified {
+				t.Fatalf("precondition: part %s = Own %v Trusted %v Verified %v, want false, true, true",
+					p.Kind, p.Own, p.Trusted, p.Verified)
+			}
+		}
+		p := plan(t, g, body)
+		op := onlyUpdate(t, p, "row-m")
+		// The read-back opens with our key on every part: after the edit the
+		// parts carry the editor's signature, the accepted trade-off.
+		o := open(t, op, &g.Rows[0].StoredRow)
+		if !strings.Contains(o.parts[ical.SharedEncrypted], "SUMMARY:Standup moved") {
+			t.Errorf("the planned parts lack the edit: %q", o.parts[ical.SharedEncrypted])
+		}
+	})
+	t.Run("a trusted member's unsigned part is still refused", func(t *testing.T) {
+		s := foreign()
+		s.foreign = nil
+		s.foreignUnsigned = []ical.PartKind{ical.SharedSigned}
+		_, err := Plan(groupTrusted(t, s), parse(t, body), planDefaults(t))
+		refusedWith(t, err, RefuseUnverified)
+	})
+	t.Run("a trusted member's bad signature is still refused", func(t *testing.T) {
+		s := foreign()
+		s.foreign = nil
+		s.foreignBadSig = []ical.PartKind{ical.SharedEncrypted}
+		_, err := Plan(groupTrusted(t, s), parse(t, body), planDefaults(t))
+		refusedWith(t, err, RefuseUnverified)
+	})
+	t.Run("an author nobody knows is still refused", func(t *testing.T) {
+		row := foreign().row(t)
+		var m map[string]any
+		if err := json.Unmarshal(row.Raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["Author"] = "mallory@pcb.test"
+		for _, list := range []string{"SharedEvents", "CalendarEvents", "AttendeesEvents"} {
+			for _, p := range m[list].([]any) {
+				p.(map[string]any)["Author"] = "mallory@pcb.test"
+			}
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Raw = raw
+		g := OpenGroup(cache.Group{UID: planUID, Rows: []cache.StoredRow{row}}, groupKeysTrusted(t))
+		_, err = Plan(g, parse(t, body), planDefaults(t))
+		refusedWith(t, err, RefuseNotOurs)
+	})
+	t.Run("our own event plans as before with trusted members configured", func(t *testing.T) {
+		p := plan(t, groupTrusted(t, seed{id: "row-m", parts: masterParts()}), body)
+		onlyUpdate(t, p, "row-m")
 	})
 }

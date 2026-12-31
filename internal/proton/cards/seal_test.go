@@ -274,7 +274,7 @@ func TestOpenSealRoundTrip(t *testing.T) {
 		sharedKP := rowPacket(k.Shared, we.SharedKeyPacket, usesShared)
 		calKP := rowPacket(k.Calendar, we.CalendarKeyPacket, usesCal)
 
-		ev, err := cards.Open(rowJSON(t, uid, we, me, sharedKP, calKP), r.calKR, nil, r.own)
+		ev, err := cards.Open(rowJSON(t, uid, we, me, sharedKP, calKP), r.calKR, nil, r.own, nil)
 		if err != nil {
 			t.Fatalf("set %d: Open: %v", i, err)
 		}
@@ -490,7 +490,7 @@ func TestSealKeyPacketOpensWithThePrimaryOnly(t *testing.T) {
 	if bytes.Equal(opened[0].Key, opened[1].Key) {
 		t.Error("the shared and calendar session keys are the same key")
 	}
-	if _, err := cards.Open(rowJSON(t, "kp@pcb.test", we, me, we.SharedKeyPacket, we.CalendarKeyPacket), r.retired, nil, r.own); !errors.Is(err, cards.ErrUndecryptable) {
+	if _, err := cards.Open(rowJSON(t, "kp@pcb.test", we, me, we.SharedKeyPacket, we.CalendarKeyPacket), r.retired, nil, r.own, nil); !errors.Is(err, cards.ErrUndecryptable) {
 		t.Errorf("Open with the retired calendar key: %v, want ErrUndecryptable", err)
 	}
 	// A second create mints other keys.
@@ -762,7 +762,7 @@ func TestUntrustedSessionKeyIsRefused(t *testing.T) {
 		{"no calendar key at all", rowJSON(t, uid, noCalPart, me, sharedKP, ""), true, false, false, true},
 	}
 	for _, c := range cases {
-		ev, err := cards.Open(c.raw, r.calKR, nil, r.own)
+		ev, err := cards.Open(c.raw, r.calKR, nil, r.own, nil)
 		if err != nil {
 			t.Fatalf("%s: Open: %v", c.name, err)
 		}
@@ -791,7 +791,7 @@ func TestUntrustedSessionKeyIsRefused(t *testing.T) {
 	raw := editRaw(t, rowJSON(t, uid, we, me, "", calKP), func(m map[string]any) {
 		m["AddressKeyPacket"], m["AddressID"] = wrap(t, r.addr, shared), "addr1"
 	})
-	ev, err := cards.Open(raw, r.calKR, map[string]*crypto.KeyRing{"addr1": r.addr}, r.own)
+	ev, err := cards.Open(raw, r.calKR, map[string]*crypto.KeyRing{"addr1": r.addr}, r.own, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,7 +890,7 @@ func TestFakeSyncAcceptsSealedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := authorOf(t, row.Raw, signer)
-	ev, err := cards.Open(row.Raw, calKR, nil, own)
+	ev, err := cards.Open(row.Raw, calKR, nil, own, nil)
 	if err != nil {
 		t.Fatalf("Open the created row: %v", err)
 	}
@@ -924,7 +924,7 @@ func TestFakeSyncAcceptsSealedEvents(t *testing.T) {
 	if after != before {
 		t.Error("the update changed the row's key packets")
 	}
-	ev, err = cards.Open(row.Raw, calKR, nil, own)
+	ev, err = cards.Open(row.Raw, calKR, nil, own, nil)
 	if err != nil {
 		t.Fatalf("Open the updated row: %v", err)
 	}
@@ -1009,6 +1009,128 @@ func TestPatchSealReplayChain(t *testing.T) {
 		var refusal *ical.Refusal
 		if !errors.As(err, &refusal) || refusal.Code != ical.MisroutedStoredLine || out != nil {
 			t.Errorf("%s: Patch gave %d parts, error %v; want the %s refusal", bait, len(out), err, ical.MisroutedStoredLine)
+		}
+	}
+}
+
+// Issue #188: SessionKeys' proof widens to a declared trusted member's
+// signature — inherent to editing a shared calendar's events (Proton refuses
+// new key packets on an update) — and refuses the same row without the
+// trusted key or with a key that does not verify.
+func TestSessionKeysWithTrustedMembers(t *testing.T) {
+	gen := func(name, email string) *crypto.Key {
+		k, err := crypto.GenerateKey(name, email, "x25519", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	ringOf := func(k *crypto.Key) *crypto.KeyRing {
+		kr, err := crypto.NewKeyRing(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kr
+	}
+	me, stranger, cal := gen("Me", "me@pcb.test"), gen("Stranger", "stranger@pcb.test"), gen("Cal", "cal@pcb.test")
+	meKR, calKR, strangerKR := ringOf(me), ringOf(cal), ringOf(stranger)
+	strangerPub, err := stranger.ToPublic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	strangerPubKR := ringOf(strangerPub)
+	wrongPub, err := gen("Wrong", "wrong@pcb.test").ToPublic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPubKR := ringOf(wrongPub)
+	sign := func(kr *crypto.KeyRing, text []byte) string {
+		sig, err := kr.SignDetached(crypto.NewPlainMessage(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		armored, err := sig.GetArmored()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return armored
+	}
+	const uid = "u@pcb.test"
+	frag := func(lines ...string) []byte {
+		return []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VEVENT\r\nEND:VCALENDAR")
+	}
+	clear := frag("UID:"+uid, "DTSTAMP:20261130T090000Z", "DTSTART:20261115T100000Z", "SEQUENCE:2")
+	// The encrypted part in Proton's fragment form, with the UID and an
+	// encrypted-only property: what ical.ProvesKey asks for.
+	encrypted := frag("UID:"+uid, "DTSTAMP:20261130T090000Z", "SUMMARY:Standup", "DESCRIPTION:Daily sync")
+	we, err := cards.Seal(map[ical.PartKind][]byte{ical.SharedSigned: clear, ical.SharedEncrypted: encrypted},
+		cards.SealKeys{Signer: meKR, CalendarPrimary: calKR})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encData string
+	for _, p := range we.SharedEventContent {
+		if p.Type == 3 {
+			encData = p.Data
+		}
+	}
+	if encData == "" || we.SharedKeyPacket == "" {
+		t.Fatal("precondition: the sealed row has an encrypted part and a shared key packet")
+	}
+	// The row as a shared calendar serves it: the parts authored and signed
+	// by the stranger, the key packets as sealed.
+	row := func(author string, signKR *crypto.KeyRing) json.RawMessage {
+		m := map[string]any{
+			"ID": "row1", "UID": uid, "Author": author, "SharedKeyPacket": we.SharedKeyPacket, "CalendarKeyPacket": we.CalendarKeyPacket,
+			"SharedEvents": []any{
+				map[string]any{"Type": 2, "Data": string(clear), "Signature": sign(signKR, clear), "Author": author},
+				map[string]any{"Type": 3, "Data": encData, "Signature": sign(signKR, encrypted), "Author": author},
+			},
+			"CalendarEvents": []any{}, "AttendeesEvents": []any{}, "PersonalEvents": []any{},
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	own := func(email string) *crypto.KeyRing {
+		if email == "me@pcb.test" {
+			return meKR
+		}
+		return nil
+	}
+	trusted := func(kr *crypto.KeyRing) func(string) *crypto.KeyRing {
+		return func(email string) *crypto.KeyRing {
+			if email == "stranger@pcb.test" {
+				return kr
+			}
+			return nil
+		}
+	}
+	strangerRow := row("stranger@pcb.test", strangerKR)
+	ourRow := row("me@pcb.test", meKR)
+	for _, c := range []struct {
+		name    string
+		raw     json.RawMessage
+		trusted func(string) *crypto.KeyRing
+		wantKey bool
+	}{
+		{"the stranger's row, trusted: the key is proven", strangerRow, trusted(strangerPubKR), true},
+		{"the stranger's row, no trusted key: untrusted", strangerRow, nil, false},
+		{"the stranger's row, a wrong trusted key: untrusted", strangerRow, trusted(wrongPubKR), false},
+		{"our row, no trusted key needed: the key is proven", ourRow, nil, true},
+	} {
+		ev, err := cards.Open(c.raw, calKR, nil, own, c.trusted)
+		if err != nil {
+			t.Fatalf("%s: Open: %v", c.name, err)
+		}
+		shared, _, err := ev.SessionKeys()
+		if c.wantKey && (err != nil || shared == nil) {
+			t.Errorf("%s: SessionKeys = %v, %v, want the shared key", c.name, shared != nil, err)
+		}
+		if !c.wantKey && (!errors.Is(err, cards.ErrUntrustedSessionKey) || shared != nil) {
+			t.Errorf("%s: SessionKeys = %v, %v, want ErrUntrustedSessionKey", c.name, shared != nil, err)
 		}
 	}
 }

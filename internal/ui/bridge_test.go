@@ -858,6 +858,58 @@ func TestViewCarriesTheAnswersActivity(t *testing.T) {
 	}
 }
 
+// seedTrusted writes members into the account's sealed trusted list, as the
+// daemon's own sealer (the key file of the lab's config) seals it.
+func (l *lab) seedTrusted(t *testing.T, id string, members ...store.TrustedMember) {
+	t.Helper()
+	info, err := store.ReadLayout(l.dirs.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := service.NewSealer(l.dirs.State, info.Sealer, filepath.Join(l.dirs.Config, "secrets.key"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := store.NewTrusted(store.AccountDir(l.dirs.State, id), s)
+	if err := tr.Update(t.Context(), func(tl *store.TrustedList) error {
+		tl.Members = append(tl.Members, members...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The view of an account carries its trusted members, by email, with the
+// fingerprint the window shows; a list that cannot be read leaves Trusted
+// nil, which the window must not show as an empty list.
+func TestViewCarriesTheTrustedMembers(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	at := time.Date(2026, 12, 30, 9, 12, 0, 0, time.UTC)
+	a := b.View(t.Context(), time.Now()).Accounts[0]
+	if a.Trusted == nil || len(a.Trusted) != 0 {
+		t.Fatalf("Trusted = %+v before any member, want a read empty list", a.Trusted)
+	}
+	l.seedTrusted(t, id,
+		store.TrustedMember{Email: "carol@example.org", Key: "armored", Fingerprint: "1234ABCD5678EF90", Added: at},
+		store.TrustedMember{Email: "bob@partner.org", Key: "armored", Fingerprint: "9F3A1B2C4D5E6F70", Added: at})
+	a = b.View(t.Context(), time.Now()).Accounts[0]
+	if len(a.Trusted) != 2 || a.Trusted[0].Email != "bob@partner.org" || a.Trusted[1].Email != "carol@example.org" {
+		t.Fatalf("Trusted = %+v, want bob then carol, by email", a.Trusted)
+	}
+	if got, want := a.Trusted[0].Fingerprint, "9F3A1B2C4D5E6F70"; got != want {
+		t.Errorf("fingerprint = %q, want %q", got, want)
+	}
+	sealed := filepath.Join(store.AccountDir(l.dirs.State, id), "trusted.sealed")
+	if err := os.WriteFile(sealed, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := b.View(t.Context(), time.Now()).Accounts[0]; a.Trusted != nil {
+		t.Errorf("Trusted = %+v with an unreadable list, want nil (not read), not an empty list", a.Trusted)
+	}
+}
+
 // The activity is read for an account that is not signed in too (its log
 // needs no session), and an account with nothing in its log reads as an
 // empty activity, not as one that was not read.

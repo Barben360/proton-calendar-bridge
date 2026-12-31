@@ -1157,7 +1157,7 @@ func (pl *planner) protonGuests(r *row, added []string) ([]events.AddedAttendee,
 		}
 		shared, _, err := r.Event.SessionKeys()
 		if err != nil {
-			return nil, refused(RefuseUntrustedKey, "the event's session key is not proven ours")
+			return nil, refused(RefuseUntrustedKey, "the event's session key is not proven by a key we hold")
 		}
 		packet, err := cards.SessionKeyPacket(shared, key)
 		if err != nil {

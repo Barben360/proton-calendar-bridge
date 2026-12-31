@@ -416,7 +416,7 @@ func (g *organizer) open(raw json.RawMessage) (*crypto.SessionKey, string, ical.
 		return nil, "", ical.Component{}, errors.New("the row has no SharedEventID")
 	}
 	g.forbid(w.SharedEventID)
-	opened, err := cards.Open(raw, g.acc.KR, g.unl.AddrKRs, ownKeys(g.unl))
+	opened, err := cards.Open(raw, g.acc.KR, g.unl.AddrKRs, ownKeys(g.unl), nil)
 	if err != nil {
 		return nil, "", ical.Component{}, err
 	}

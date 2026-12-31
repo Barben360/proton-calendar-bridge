@@ -752,6 +752,8 @@ func (l *Local) withKeys(w *write, fn func(*calendar.Access, GroupKeys) error) e
 	a := ks.cals[w.calID].access
 	return fn(a, GroupKeys{Calendar: a.KR, Addresses: ks.u.AddrKRs, Own: func(email string) *crypto.KeyRing {
 		return ks.own[strings.ToLower(email)]
+	}, Trusted: func(email string) *crypto.KeyRing {
+		return ks.trusted[strings.ToLower(email)]
 	}})
 }
 
@@ -1777,17 +1779,17 @@ func plaintexts(ev cards.Event) []string {
 
 // partsHold reports whether a listed row holds the parts body sent, by
 // meaning (ruling M4-R32): the row opens with the calendar's keys, every
-// part of it is ours and verifies, and its plaintext per part is the
-// plaintext sent, whatever armour or base64 spelling Proton serves. The sent
-// parts open with packets: the ones a create sent, an updated row's pin
-// (ruling M4-R36).
+// part of it is ours or a declared trusted member's (issue #188) and
+// verifies, and its plaintext per part is the plaintext sent, whatever
+// armour or base64 spelling Proton serves. The sent parts open with packets:
+// the ones a create sent, an updated row's pin (ruling M4-R36).
 func partsHold(row events.Row, body events.Body, packets cache.Pin, k GroupKeys) bool {
-	got, err := cards.Open(row.Raw, k.Calendar, k.Addresses, k.Own)
+	got, err := cards.Open(row.Raw, k.Calendar, k.Addresses, k.Own, k.Trusted)
 	if err != nil {
 		return false
 	}
 	for _, p := range got.Parts {
-		if p.Kind != cards.Personal && (!p.Own || !p.Verified) {
+		if p.Kind != cards.Personal && ((!p.Own && !p.Trusted) || !p.Verified) {
 			return false
 		}
 	}
@@ -1798,7 +1800,7 @@ func partsHold(row events.Row, body events.Body, packets cache.Pin, k GroupKeys)
 	if err != nil {
 		return false
 	}
-	sent, err := cards.Open(sentRaw, k.Calendar, nil, nil)
+	sent, err := cards.Open(sentRaw, k.Calendar, nil, nil, nil)
 	if err != nil {
 		return false
 	}

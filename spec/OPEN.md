@@ -125,8 +125,8 @@ Closed by M4:
 - R17, the member passphrase signature: verified, and it gates writes (live confirmation: E10).
 
 Later (with E10 and a public-key lookup):
-- Verify the parts authored by addresses that are not ours (invitations, other members of a shared calendar): until then they never mark an event `X-PCB-INTEGRITY:unverified`, so tampering with them goes unnoticed (M3-R36), and an edit of such an event is refused (`pcb:not-ours`), on an edit share too. An invitation's alarms are the exception (`spec/mapping.md` §8): they are written through `PUT …/personal`, which re-signs nothing, so the organizer's unverified parts are only compared, never sent.
-- Edit shares (issue #99, Write bit 16): writable from Proton's source and the fake only; no second test account, so no live run of pcb on a share (create, own-event edit, delete of another member's event, the passphrase signature after accepting).
+- ~~Verify the parts authored by addresses that are not ours~~ for the members an account explicitly trusts (issue #188, `spec/designs/2026-12-30-trusted-members-design.md`): done — their parts verify with the public key the account holds for them (`pcb trust add`), mark `X-PCB-INTEGRITY:unverified` like our own when unsigned or bad-signed (M3-R36), and their events can be edited on an edit share. Still parked: the automatic public-key lookup (no list to manage), invitations (an organizer's parts are only compared, never sent; its alarms go through `PUT …/personal`, `spec/mapping.md` §8), and every author neither ours nor trusted, which still never marks an event and is still refused (`pcb:not-ours`).
+- Edit shares (issue #99, Write bit 16): writable from Proton's source and the fake only, where an end-to-end edit of a trusted member's event is now tested (`TestEditATrustedMembersEventEndToEnd`); no second test account, so no live run of pcb on a share (create, own-event edit, delete of another member's event, the passphrase signature after accepting, and the read-back `Author` of an edit of a trusted member's event, design §8).
 
 Closed by M5 (the items that were "For M5" here):
 - `pcb serve` waits for a login (M3-R28): `--wait-for-login`, SPEC §8.1.
@@ -138,7 +138,7 @@ Still open from M3, parked past M5 (each needs more than the daemon):
 - Plain HTTP inside a container behind a reverse proxy, as an explicit opt-in (M3-R28): not built; the image serves self-signed TLS on 1080, which a proxy can use as an https upstream. Revisit when a proxy setup or a UI needs it.
 - Placeholder reason categories for `pcb doctor` (secret-free; M3-R4, Task 4): out of scope in M5; they need E10 or the final audit.
 - Address-key rotation is seen only on restart, login or relogin, since the 10-minute refresh reads calendar bootstraps only (M3-R10, Task 4 fix round 1): out of scope in M5; revisit with E10.
-- Integrity against a malicious server (M3 final re-review): bind each part's `Author` to the key that signed it, and refuse or mark unsigned cleartext attendees/personal parts, once E10 says which parts Proton signs with which key (SPEC §5.3). The write side already refuses any unsigned or unverified part of ours (M4-R18, M4-R19).
+- Integrity against a malicious server (M3 final re-review): bind each part's `Author` to the key that signed it, and refuse or mark unsigned cleartext attendees/personal parts, once E10 says which parts Proton signs with which key (SPEC §5.3). The write side already refuses any unsigned or unverified part of ours or of a trusted member's (M4-R18, M4-R19).
 - Final audit: `TestServeReadsOnItsOwnHandle` does not prove reads use Serve's handle (stays green with that branch disabled); a deleted calendar answers 503 instead of 404 while another calendar is pending or the account has none.
 
 For the final audit (parked minors):

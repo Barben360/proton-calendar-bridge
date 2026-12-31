@@ -406,7 +406,7 @@ func (m *matrix) update(ctx context.Context, what, uid string, r readRow, k card
 	}
 	shared, calKey, err := r.open.SessionKeys()
 	if err != nil || shared == nil {
-		return Step{What: what, Why: "the row's session key is not proven ours"}
+		return Step{What: what, Why: "the row's session key is not proven by a key we hold"}
 	}
 	st, _ := m.send(ctx, what, r.id, uid, k, cards.SealKeys{Signer: m.signer, Shared: shared, Calendar: calKey, Update: true}, n, nil)
 	return st

@@ -6,11 +6,14 @@ import (
 	"image/color"
 	"log/slog"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -28,13 +31,14 @@ import (
 // fakeActions records the calls; block, when set, holds every call until it
 // is closed.
 type fakeActions struct {
-	mu    sync.Mutex
-	calls []string
-	pw    string
-	err   error
-	block chan struct{}
-	done  bool                 // SetAnswers sets the switch although it returns err
-	out   service.LogoutResult // what SignOut returns
+	mu       sync.Mutex
+	calls    []string
+	pw       string
+	err      error
+	block    chan struct{}
+	done     bool                 // SetAnswers sets the switch although it returns err
+	out      service.LogoutResult // what SignOut returns
+	trustKey string               // the armored key the last TrustAdd was called with
 }
 
 func (f *fakeActions) rec(s string) error {
@@ -72,6 +76,16 @@ func (f *fakeActions) SetAliases(_ context.Context, id string, on bool) error {
 }
 func (f *fakeActions) SetMCP(_ context.Context, id string, mode service.MCPMode) error {
 	return f.rec("mcp " + id + " " + string(mode))
+}
+func (f *fakeActions) TrustAdd(_ context.Context, id, email, armoredKey string) (service.TrustedMemberView, error) {
+	f.trustKey = armoredKey
+	if err := f.rec("trustadd " + id + " " + email); err != nil {
+		return service.TrustedMemberView{}, err
+	}
+	return service.TrustedMemberView{Email: email, Fingerprint: "9F3A1B2C4D5E6F7011223344556677888999AABB"}, nil
+}
+func (f *fakeActions) TrustRemove(_ context.Context, id, email string) error {
+	return f.rec("trustremove " + id + " " + email)
 }
 func (f *fakeActions) Password(_ context.Context, id string) (string, error) {
 	return f.pw, f.rec("password " + id)
@@ -192,10 +206,10 @@ func newFixture(t *testing.T) *fixture {
 func twoAccounts() ui.View {
 	return ui.View{Tray: ui.TrayAttention, Accounts: []ui.AccountView{
 		{ID: "a1", Address: "alice@example.org", Short: "synced 1 min ago", Dot: ui.TrayOK, SignedIn: true, CalDAV: true, MCP: true, MCPMode: service.MCPReadWrite,
-			URL: "http://127.0.0.1:8080/", Username: "alice@example.org",
+			URL: "http://127.0.0.1:8080/", Username: "alice@example.org", Trusted: []service.TrustedMemberView{},
 			Calendars: []ui.CalendarView{{Name: "Personal", Color: "#3F51B5"}, {Name: "Shared", ReadOnly: true, Info: "an ambiguous gate"}},
 			Alerts:    []ctl.Alert{{Code: "sync-stalled", Severity: "error", Message: "sync is stalled", Fix: "restart the bridge"}}},
-		{ID: "b2", Address: "bob@example.org", Short: "needs login", Dot: ui.TrayAttention, SignedIn: false, CalDAV: false, MCP: false, MCPMode: service.MCPOff},
+		{ID: "b2", Address: "bob@example.org", Short: "needs login", Dot: ui.TrayAttention, SignedIn: false, CalDAV: false, MCP: false, MCPMode: service.MCPOff, Trusted: []service.TrustedMemberView{}},
 	}}
 }
 
@@ -439,7 +453,7 @@ func TestAccountPaneOrderAndBadge(t *testing.T) {
 		t.Fatalf("%q not visible: %v", sub, f.texts())
 		return -1
 	}
-	order := []string{"alice@example.org", "sync is stalled", "ADAPTERS", "(toggle CalDAV)", "CALDAV CONNECTION", "http://127.0.0.1:8080/", "CALENDARS", "Personal"}
+	order := []string{"alice@example.org", "sync is stalled", "ADAPTERS", "(toggle CalDAV)", "TRUSTED MEMBERS", "CALDAV CONNECTION", "http://127.0.0.1:8080/", "CALENDARS", "Personal"}
 	for i := 1; i < len(order); i++ {
 		if at(order[i-1]) >= at(order[i]) {
 			t.Errorf("%q is not above %q: %v", order[i-1], order[i], f.texts())
@@ -463,7 +477,7 @@ func TestReadOnlyReasonShowsOnHover(t *testing.T) {
 	if f.has("An ambiguous gate") {
 		t.Fatalf("the reason shows before any hover: %v", f.texts())
 	}
-	f.w.win.Resize(fyne.NewSize(880, 1100)) // the calendars below the fold of 620 px
+	f.w.win.Resize(fyne.NewSize(880, 1400)) // the calendars below the fold of 620 px, and of the trusted-members group
 	tips := f.infoTips()
 	if len(tips) != 1 {
 		t.Fatalf("%d info icons, want 1 (the read-only calendar's)", len(tips))
@@ -539,7 +553,7 @@ func TestReadOnlyReasonShowsOnFocus(t *testing.T) {
 	f := newFixture(t)
 	f.w.Update(twoAccounts())
 	f.w.Show("a1")
-	f.w.win.Resize(fyne.NewSize(880, 1100))
+	f.w.win.Resize(fyne.NewSize(880, 1400)) // as the hover test: the calendars below the fold
 	tips := f.infoTips()
 	if len(tips) != 1 {
 		t.Fatalf("%d info icons, want 1", len(tips))
@@ -759,6 +773,268 @@ func TestRemoveAsksThenCalls(t *testing.T) {
 	f.tap("Remove account")
 	if got := f.act.got(); !slices.Equal(got, []string{"remove a1"}) {
 		t.Fatalf("calls = %v, want [remove a1]", got)
+	}
+}
+
+// trustRemoves are the Remove buttons of the trusted-members rows, in row
+// order.
+func (f *fixture) trustRemoves() []*widget.Button {
+	f.t.Helper()
+	var out []*widget.Button
+	walk(f.w.pane.trustRows, func(o fyne.CanvasObject) {
+		if b, ok := o.(*widget.Button); ok && b.Text == "Remove" {
+			out = append(out, b)
+		}
+	})
+	return out
+}
+
+// trustCopies are the fingerprint Copy buttons of the trusted-members rows,
+// in row order.
+func (f *fixture) trustCopies() []*widget.Button {
+	f.t.Helper()
+	var out []*widget.Button
+	walk(f.w.pane.trustRows, func(o fyne.CanvasObject) {
+		if b, ok := o.(*widget.Button); ok && b.Text == "Copy" {
+			out = append(out, b)
+		}
+	})
+	return out
+}
+
+// trustedView is twoAccounts with a's trusted list read: bob and carol.
+func trustedView() ui.View {
+	v := twoAccounts()
+	at := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	v.Accounts[0].Trusted = []service.TrustedMemberView{
+		{Email: "bob@partner.org", Fingerprint: "9F3A1B2C4D5E6F7011223344556677888999AABB", Added: at},
+		{Email: "carol@example.org", Fingerprint: "1234ABCD5678EF90", Added: at},
+	}
+	v.Accounts[1].Trusted = []service.TrustedMemberView{}
+	return v
+}
+
+// The trusted-members group draws the account's list: each member with his
+// fingerprint in full, grouped for reading. An empty read says so, an
+// unreadable list says that instead of showing none, and a redraw that
+// changes nothing keeps the rows and what the person typed in the entries.
+func TestTrustedMembersDrawn(t *testing.T) {
+	f := newFixture(t)
+	v := trustedView()
+	v.Accounts[0].Trusted = []service.TrustedMemberView{} // read, none
+	f.w.Update(v)
+	f.w.Show("a1")
+	if !f.has("No trusted members.") {
+		t.Errorf("an empty list shows no placeholder: %v", f.texts())
+	}
+	if f.has("cannot be read") {
+		t.Errorf("an empty list shows as unreadable: %v", f.texts())
+	}
+	v = trustedView()
+	f.w.Update(v)
+	for _, s := range []string{"bob@partner.org", "9F3A 1B2C 4D5E 6F70 1122 3344 5566 7788 8999 AABB", "carol@example.org", "1234 ABCD 5678 EF90"} {
+		if !f.has(s) {
+			t.Errorf("the list lacks %q: %v", s, f.texts())
+		}
+	}
+	if f.has("No trusted members.") {
+		t.Error("the placeholder stays under a drawn member")
+	}
+	test.Tap(f.trustCopies()[0])
+	if got := f.app.Clipboard().Content(); got != "9F3A1B2C4D5E6F7011223344556677888999AABB" {
+		t.Errorf("fingerprint Copy: clipboard = %q, want the full fingerprint", got)
+	}
+	kept := f.w.pane.trustRows.Objects[0]
+	f.entry("member@example.org").SetText("typo@")
+	f.w.Update(v) // the same list: no rebuild
+	if f.w.pane.trustRows.Objects[0] != kept {
+		t.Error("a redraw with the same list rebuilt the rows")
+	}
+	if got := f.entry("member@example.org").Text; got != "typo@" {
+		t.Errorf("the email entry lost %q across a redraw", got)
+	}
+	v.Accounts[0].Trusted = nil // not read
+	f.w.Update(v)
+	if !f.has("The trusted list cannot be read") || f.has("No trusted members.") {
+		t.Errorf("an unreadable list draws as: %v", f.texts())
+	}
+	f.w.Show("b2") // the other account draws its own list, signed out or not
+	if !f.has("No trusted members.") {
+		t.Errorf("b2's empty list draws as: %v", f.texts())
+	}
+}
+
+// The add form reads the key file it names and calls the bridge with the
+// member's email and the file's content. A success clears the entries, a
+// failure says why and leaves them for a retry, and an empty form or an
+// unreadable file refuses before any call.
+func TestTrustAddCallsTheBridge(t *testing.T) {
+	f := newFixture(t)
+	v := trustedView()
+	v.Accounts[0].Trusted = []service.TrustedMemberView{}
+	f.w.Update(v)
+	f.w.Show("a1")
+	f.tap("Add")
+	if got := f.act.got(); len(got) != 0 {
+		t.Fatalf("an empty form called %v", got)
+	}
+	if !f.has("both needed") {
+		t.Errorf("the refusal says nothing about the missing entries: %v", f.texts())
+	}
+	f.tap("OK")
+	f.entry("member@example.org").SetText("bob@partner.org")
+	f.entry("path to their public key file").SetText(filepath.Join(t.TempDir(), "missing.asc"))
+	f.tap("Add")
+	if got := f.act.got(); len(got) != 0 {
+		t.Fatalf("an unreadable key file called %v", got)
+	}
+	if !f.has("cannot read the key file") {
+		t.Errorf("the refusal says nothing about the file: %v", f.texts())
+	}
+	f.tap("OK")
+	key := filepath.Join(t.TempDir(), "bob.asc")
+	if err := os.WriteFile(key, []byte("armored public key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.entry("path to their public key file").SetText(key)
+	f.tap("Add")
+	if got := f.act.got(); !slices.Equal(got, []string{"trustadd a1 bob@partner.org"}) {
+		t.Fatalf("calls = %v", got)
+	}
+	if got := f.act.trustKey; got != "armored public key" {
+		t.Errorf("the bridge got the key %q, want the file's content", got)
+	}
+	// the confirmation names the fingerprint to check with the member
+	for _, s := range []string{"bob@partner.org", "9F3A 1B2C 4D5E 6F70 1122 3344 5566 7788 8999 AABB", "Check it with the member", "next sign-in"} {
+		if !f.has(s) {
+			t.Errorf("the confirmation lacks %q: %v", s, f.texts())
+		}
+	}
+	f.tap("OK")
+	if got := f.entry("member@example.org").Text; got != "" {
+		t.Errorf("the email entry keeps %q after a success", got)
+	}
+	if got := f.entry("path to their public key file").Text; got != "" {
+		t.Errorf("the key file entry keeps %q after a success", got)
+	}
+	f.act.err = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("bridge busy"), Hint: "try later"}
+	f.entry("member@example.org").SetText("carol@example.org")
+	f.entry("path to their public key file").SetText(key)
+	f.tap("Add")
+	if !f.has("bridge busy") || !f.has("try later") {
+		t.Errorf("error dialog lacks the message and the hint: %v", f.texts())
+	}
+	f.tap("OK")
+	if got := f.entry("member@example.org").Text; got != "carol@example.org" {
+		t.Errorf("the email entry lost %q after a failure", got)
+	}
+}
+
+// A member's Remove button calls the bridge for that member; a failure says
+// why.
+func TestTrustRemoveCallsTheBridge(t *testing.T) {
+	f := newFixture(t)
+	f.w.Update(trustedView())
+	f.w.Show("a1")
+	rms := f.trustRemoves()
+	if len(rms) != 2 {
+		t.Fatalf("%d Remove buttons in the trusted rows, want 2", len(rms))
+	}
+	test.Tap(rms[0]) // bob's row, the first drawn
+	f.wait()
+	if got := f.act.got(); !slices.Equal(got, []string{"trustremove a1 bob@partner.org"}) {
+		t.Fatalf("calls = %v", got)
+	}
+	f.act.err = &exitcode.Error{Code: exitcode.Blocked, Err: errors.New("bridge busy"), Hint: "try later"}
+	test.Tap(rms[1])
+	f.wait()
+	if !f.has("bridge busy") || !f.has("try later") {
+		t.Errorf("the failure says nothing: %v", f.texts())
+	}
+	f.tap("OK")
+	if got := f.act.got(); !slices.Equal(got, []string{"trustremove a1 bob@partner.org", "trustremove a1 carol@example.org"}) {
+		t.Errorf("calls = %v, want each row's own member", got)
+	}
+}
+
+// The add form belongs to the account shown: switching accounts clears what
+// was typed (one pane serves every account), and an add in flight for one
+// account does not clear the form of the account shown when it returns.
+func TestTrustAddFormFollowsTheAccount(t *testing.T) {
+	f := newFixture(t)
+	f.w.Update(trustedView())
+	f.w.Show("a1")
+	f.entry("member@example.org").SetText("bob@partner.org")
+	f.entry("path to their public key file").SetText("/tmp/key.asc")
+	test.Tap(f.w.rows[1].btn) // to b2
+	if got := f.entry("member@example.org").Text; got != "" {
+		t.Errorf("the email entry keeps %q after switching account", got)
+	}
+	if got := f.entry("path to their public key file").Text; got != "" {
+		t.Errorf("the key file entry keeps %q after switching account", got)
+	}
+	// An add in flight for b2, the pane switched to a1 meanwhile: a1's form
+	// keeps what it holds when the call returns, and the confirmation still
+	// tells what was added.
+	key := filepath.Join(t.TempDir(), "bob.asc")
+	if err := os.WriteFile(key, []byte("armored public key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.entry("member@example.org").SetText("bob@partner.org")
+	f.entry("path to their public key file").SetText(key)
+	f.act.block = make(chan struct{})
+	test.Tap(f.button("Add"))
+	test.Tap(f.w.rows[0].btn) // back to a1 while the call runs
+	f.entry("member@example.org").SetText("typo@example.org")
+	close(f.act.block)
+	f.wait()
+	if got := f.act.got(); !slices.Equal(got, []string{"trustadd b2 bob@partner.org"}) {
+		t.Fatalf("calls = %v, want the add for b2", got)
+	}
+	if !f.has("bob@partner.org") || !f.has("Check it with the member") {
+		t.Errorf("no confirmation after the add: %v", f.texts())
+	}
+	f.tap("OK")
+	if got := f.entry("member@example.org").Text; got != "typo@example.org" {
+		t.Errorf("a1's form lost %q when b2's add returned", got)
+	}
+}
+
+// The add form's controls are disabled while a call runs, as the pane's
+// other controls are.
+func TestTrustAddBusyDisablesTheForm(t *testing.T) {
+	f := newFixture(t)
+	f.w.Update(trustedView())
+	f.w.Show("a1")
+	key := filepath.Join(t.TempDir(), "bob.asc")
+	if err := os.WriteFile(key, []byte("armored public key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.entry("member@example.org").SetText("bob@partner.org")
+	f.entry("path to their public key file").SetText(key)
+	f.act.block = make(chan struct{})
+	test.Tap(f.button("Add"))
+	if !f.w.pane.trustEmail.Disabled() || !f.w.pane.trustKeyFile.Disabled() || !f.w.pane.trustAddBtn.Disabled() {
+		t.Error("the add form stays enabled while a call runs")
+	}
+	close(f.act.block)
+	f.wait()
+	f.tap("OK") // the confirmation
+	if f.w.pane.trustEmail.Disabled() || f.w.pane.trustKeyFile.Disabled() || f.w.pane.trustAddBtn.Disabled() {
+		t.Error("the add form stays disabled after the call")
+	}
+}
+
+func TestGroupedFingerprint(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"ABC", "ABC"},
+		{"9F3A1B2C", "9F3A 1B2C"},
+		{"9F3A1B2C4D5E6F7011223344556677888999AABB", "9F3A 1B2C 4D5E 6F70 1122 3344 5566 7788 8999 AABB"},
+	} {
+		if got := groupedFingerprint(tc.in); got != tc.want {
+			t.Errorf("groupedFingerprint(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

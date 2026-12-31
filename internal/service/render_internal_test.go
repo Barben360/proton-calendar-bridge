@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -91,6 +92,32 @@ func TestUnverifiedOnlyForOwnAuthoredParts(t *testing.T) {
 	}
 	if unverifiedParts(nil) {
 		t.Error("no parts: unverified")
+	}
+}
+
+// Issue #188: a declared trusted member's parts mark like ours — pcb holds
+// their key now — while an author nobody knows still never marks.
+func TestUnverifiedForTrustedMembersParts(t *testing.T) {
+	ok := cards.Part{Kind: cards.SharedSigned, Own: true, Signed: true, Verified: true}
+	for _, c := range []struct {
+		name string
+		part cards.Part
+		want bool
+	}{
+		{"trusted, verified", cards.Part{Kind: cards.SharedSigned, Trusted: true, Signed: true, Verified: true}, false},
+		{"trusted, bad signature", cards.Part{Kind: cards.CalendarSigned, Trusted: true, Signed: true}, true},
+		{"trusted shared signed part, no signature", cards.Part{Kind: cards.SharedSigned, Trusted: true}, true},
+		{"trusted shared encrypted part, no signature", cards.Part{Kind: cards.SharedEncrypted, Trusted: true}, true},
+		{"trusted calendar signed part, no signature", cards.Part{Kind: cards.CalendarSigned, Trusted: true}, true},
+		{"trusted attendees part, no signature", cards.Part{Kind: cards.Attendees, Trusted: true}, false},
+		{"trusted personal part, no signature", cards.Part{Kind: cards.Personal, Trusted: true}, false},
+		{"trusted attendees part, bad signature", cards.Part{Kind: cards.Attendees, Trusted: true, Signed: true}, true},
+		{"unknown author, bad signature", cards.Part{Kind: cards.SharedSigned, Signed: true}, false},
+		{"unknown author, no signature", cards.Part{Kind: cards.SharedSigned}, false},
+	} {
+		if got := unverifiedParts([]cards.Part{ok, c.part}); got != c.want {
+			t.Errorf("%s: unverified = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
@@ -190,7 +217,7 @@ func TestInvitesViewLeavesTheOthersUnchanged(t *testing.T) {
 		return newCalKeys("cal", &calendar.Access{Type: calendar.Normal, Permissions: permissions, PassphraseVerified: true, PassphraseChecked: true,
 			Primary: &crypto.KeyRing{}, Signer: &crypto.KeyRing{}, Keys: []calendar.KeyState{{ID: "calkey", Unlocked: true}},
 			Settings: calendar.Settings{DefaultPartDayNotifications: []calendar.Notification{{Type: 1, Trigger: "-PT15M"}}},
-		}, []string{"addrkey:unlocked"})
+		}, []string{"addrkey:unlocked"}, nil)
 	}
 	owned, shared, noKeys := keysWith(127), keysWith(112), failedCalKeys("cal", calendar.Normal, "x")
 	for _, c := range []struct {
@@ -238,5 +265,36 @@ func TestSwitchesUnreadableStateIsOff(t *testing.T) {
 	}
 	if answers, invites := l.switches(ctx); answers || invites {
 		t.Errorf("state.json damaged: switches = %v, %v, want both off", answers, invites)
+	}
+}
+
+// Issue #188: the trusted members list is a render input — the integrity
+// mark depends on it — so a non-empty list changes the settings, the object
+// ETag, the settings hash and the token generation, while an empty one
+// leaves the settings byte-identical (the upgrade-stability contract of
+// TestInvitesViewLeavesTheOthersUnchanged).
+func TestTrustedMembersAreARenderInput(t *testing.T) {
+	access := func() *calendar.Access {
+		return &calendar.Access{Type: calendar.Normal, Permissions: 127, PassphraseVerified: true, PassphraseChecked: true,
+			Primary: &crypto.KeyRing{}, Signer: &crypto.KeyRing{}, Keys: []calendar.KeyState{{ID: "calkey", Unlocked: true}},
+			Settings: calendar.Settings{DefaultPartDayNotifications: []calendar.Notification{{Type: 1, Trigger: "-PT15M"}}}}
+	}
+	base := newCalKeys("cal", access(), []string{"addrkey:unlocked"}, nil)
+	trusted := newCalKeys("cal", access(), []string{"addrkey:unlocked"}, []string{"bob@x.test:FP123"})
+	if bytes.Equal(base.settings, trusted.settings) {
+		t.Error("a trusted member left the settings unchanged")
+	}
+	if base.hash == trusted.hash || base.gen == trusted.gen {
+		t.Errorf("a trusted member left the hash or generation unchanged: %+v vs %+v", base, trusted)
+	}
+	g := cache.Listed{UID: "org@x", Rows: []cache.ListedRow{{ID: "row1", ETag: "e1"}}}
+	if objectETag(g, base) == objectETag(g, trusted) {
+		t.Error("a trusted member left the object ETag unchanged")
+	}
+	for _, tags := range [][]string{nil, {}} {
+		empty := newCalKeys("cal", access(), []string{"addrkey:unlocked"}, tags)
+		if !bytes.Equal(base.settings, empty.settings) {
+			t.Errorf("an empty list changed the settings: %s vs %s", base.settings, empty.settings)
+		}
 	}
 }

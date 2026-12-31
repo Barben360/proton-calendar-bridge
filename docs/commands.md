@@ -62,6 +62,16 @@ Details: [security](security.md#log-in).
 
 Details: [Thunderbird](thunderbird.md#caldav-app-passwords).
 
+### Trusted members of shared calendars
+
+| Command | What it does |
+|---|---|
+| `pcb trust add EMAIL --key-file PATH` | Trusts a member of a calendar shared with you: pcb verifies the parts they authored with their public key before re-signing them, so your calendar apps can edit their events (a meeting they organised with attendees stays an invitation). `EMAIL` is the member's address as the calendar names it; `--key-file` is the path of their armored public key (ask the member to send it: exported from Proton's web app, or with `gpg --export` on their machine). pcb prints the key's fingerprint: check it with the member before relying on it. A part unsigned or not verifying is still refused, and so is any author neither yours nor trusted. Adding the same address again replaces its key. The change takes effect at the next sign-in. Off by default: with no trusted member, pcb refuses those edits as before. `--json` gives the member `{email, fingerprint, added}`. |
+| `pcb trust list` | The trusted members: address, key fingerprint, added date. `--json` gives `{members: [{email, fingerprint, added}]}`. |
+| `pcb trust remove EMAIL` | Stops trusting the member: pcb refuses to edit their events again. The change takes effect at the next sign-in. `--json` gives the remaining `{members: [...]}`. |
+
+Details: [Shared calendars](thunderbird.md#trusted-members-of-shared-calendars).
+
 ### Serve and run as a service
 
 | Command | What it does |
@@ -97,7 +107,7 @@ On Windows there is no service: `pcb install` and every `pcb service` command ex
 
 With several accounts, a command about one account names it: `--account ADDRESS|LOCAL-ID`, or the environment variable `PCB_ACCOUNT`.
 
-This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...` and `account caldav|mcp|answers|aliases|restart|remove`. `pcb login` takes no `--account`: the username chooses.
+This applies to `logout`, `login resume`, `status`, `calendar list`, `event list`, `sync`, `client ...`, `trust add|list|remove` and `account caldav|mcp|answers|aliases|restart|remove`. `pcb login` takes no `--account`: the username chooses.
 
 | Accounts | No account named | A selector that names no account |
 |---|---|---|

@@ -111,6 +111,9 @@ type AccountView struct {
 	// cleaned (service.ActivityView.Text). nil: the log was not read (it
 	// cannot be); empty: it was read and holds nothing.
 	Activity []service.ActivityView
+	// Trusted is the account's trusted members, by email. nil: the list was
+	// not read; empty: it was read and holds none.
+	Trusted []service.TrustedMemberView
 }
 
 // CalendarView is one calendar of an account. ReadOnly is set while its
@@ -370,14 +373,18 @@ func (b *Bridge) View(ctx context.Context, now time.Time) View {
 	}
 	d := ctl.NewDaemon(kind, "", "", now)
 	v := Build(ctl.BuildStatus(ctx, hub, d, b.Info().CTL(), now), now)
-	// The answers' activity is read at each redraw, as the rest of the view
-	// is (the window's own ticks and changes; no timer of its own), for
-	// every account: its log needs no session. A log that cannot be read
-	// leaves Activity nil, which the window shows as nothing: not an error
-	// box, and never "no answers", which only a log read empty says.
+	// The answers' activity and the trusted members are read at each redraw,
+	// as the rest of the view is (the window's own ticks and changes; no
+	// timer of its own), for every account: neither needs a session. A log or
+	// list that cannot be read leaves Activity or Trusted nil, which the
+	// window never shows as an empty one: no activity, and a trusted list
+	// said unreadable rather than none.
 	for i, a := range v.Accounts {
 		if av, err := hub.Answers(ctx, a.ID); err == nil {
 			v.Accounts[i].Activity = av.Activity
+		}
+		if tv, err := hub.TrustList(ctx, a.ID); err == nil {
+			v.Accounts[i].Trusted = tv
 		}
 	}
 	return v
@@ -395,6 +402,14 @@ type Actions interface {
 	// turned off, it may be off although unfinished answers are left.
 	SetAnswers(ctx context.Context, id string, on bool) (bool, error)
 	SetAliases(ctx context.Context, id string, on bool) error
+	// TrustAdd adds or replaces a trusted member: the member's email and
+	// armored public key. It returns the member as stored, with the key's
+	// fingerprint, which the window shows to be checked with the member. The
+	// change takes effect at the next sign-in.
+	TrustAdd(ctx context.Context, id, email, armoredKey string) (service.TrustedMemberView, error)
+	// TrustRemove removes a trusted member. The change takes effect at the
+	// next sign-in.
+	TrustRemove(ctx context.Context, id, email string) error
 	// Password is the account's CalDAV password (the client default,
 	// created when there is none).
 	Password(ctx context.Context, id string) (string, error)
@@ -478,6 +493,23 @@ func (a actions) SetAliases(ctx context.Context, id string, on bool) error {
 		return err
 	}
 	_, err = h.SetAliases(ctx, id, on)
+	return err
+}
+
+func (a actions) TrustAdd(ctx context.Context, id, email, armoredKey string) (service.TrustedMemberView, error) {
+	h, err := a.hub()
+	if err != nil {
+		return service.TrustedMemberView{}, err
+	}
+	return h.TrustAdd(ctx, id, email, armoredKey)
+}
+
+func (a actions) TrustRemove(ctx context.Context, id, email string) error {
+	h, err := a.hub()
+	if err != nil {
+		return err
+	}
+	_, err = h.TrustRemove(ctx, id, email)
 	return err
 }
 

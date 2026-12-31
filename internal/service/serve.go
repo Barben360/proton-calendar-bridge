@@ -486,7 +486,7 @@ func (l *Local) refreshSettings(ctx context.Context, live map[string]calendar.Ty
 			a, err := calendar.Unlock(ctx, c, ks.u, calendar.Calendar{ID: id, Type: typ})
 			switch {
 			case err == nil:
-				ck := newCalKeys(id, a, ks.addrTags)
+				ck := newCalKeys(id, a, ks.addrTags, ks.trustedTags)
 				// The gate too: undecided and closed both render read only
 				// (same settings), yet answer a write differently (ruling
 				// M4-R39). And the invites view: an owned calendar and an

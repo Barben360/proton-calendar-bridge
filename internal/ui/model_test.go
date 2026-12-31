@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
+
 	"github.com/Barben360/proton-calendar-bridge/internal/ctl"
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
@@ -567,6 +569,57 @@ func TestAccountActionsGoThroughTheHub(t *testing.T) {
 	}
 }
 
+// The window's trusted-members actions are the account's: a key that does
+// not parse, or holds private material, is refused with the reason, a good
+// public key lands in the view with its fingerprint, and a remove takes the
+// member back out of it.
+func TestTrustActionsGoThroughTheHub(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	act := ui.NewActions(b)
+	if _, err := act.TrustAdd(t.Context(), id, "bob@partner.org", "not a key"); err == nil {
+		t.Fatal("TrustAdd with a key that does not parse succeeded")
+	}
+	key, err := crypto.GenerateKey("Bob", "bob@partner.org", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := key.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := act.TrustAdd(t.Context(), "no-such-account", "bob@partner.org", pub); err == nil {
+		t.Error("TrustAdd on no account succeeded")
+	}
+	if _, err := act.TrustAdd(t.Context(), id, "bob@partner.org", pub); err != nil {
+		t.Fatalf("TrustAdd: %v", err)
+	}
+	shown := func() []service.TrustedMemberView {
+		t.Helper()
+		return b.View(t.Context(), time.Now()).Accounts[0].Trusted
+	}
+	if got := shown(); len(got) != 1 || got[0].Email != "bob@partner.org" || got[0].Fingerprint != key.GetFingerprint() {
+		t.Fatalf("Trusted = %+v after the add, want bob with his fingerprint", got)
+	}
+	priv, err := key.Armor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := act.TrustAdd(t.Context(), id, "bob@partner.org", priv); err == nil {
+		t.Error("TrustAdd with a private key succeeded")
+	}
+	if err := act.TrustRemove(t.Context(), id, "bob@partner.org"); err != nil {
+		t.Fatalf("TrustRemove: %v", err)
+	}
+	if got := shown(); len(got) != 0 {
+		t.Errorf("Trusted = %+v after the remove, want none", got)
+	}
+	if err := act.TrustRemove(t.Context(), id, "bob@partner.org"); err == nil {
+		t.Error("TrustRemove of a member no longer trusted succeeded")
+	}
+}
+
 // The answers switch is told as it stands: on, off, and off too when the
 // call fails for the unfinished answers it could not end.
 func TestSetAnswersTellsTheSwitchAsItStands(t *testing.T) {
@@ -679,6 +732,8 @@ func refused(t *testing.T, act ui.Actions) {
 		"SetMCP":      act.SetMCP(context.Background(), "a", service.MCPReadWrite),
 		"SetAnswers":  func() error { _, err := act.SetAnswers(context.Background(), "a", true); return err }(),
 		"SetAliases":  act.SetAliases(context.Background(), "a", true),
+		"TrustAdd":    func() error { _, err := act.TrustAdd(context.Background(), "a", "b@x", "key"); return err }(),
+		"TrustRemove": act.TrustRemove(context.Background(), "a", "b@x"),
 		"Password":    func() error { _, err := act.Password(context.Background(), "a"); return err }(),
 		"NewPassword": func() error { _, err := act.NewPassword(context.Background(), "a"); return err }(),
 	} {

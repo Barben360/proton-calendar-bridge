@@ -62,10 +62,14 @@ type Part struct {
 	Kind Kind
 	Text []byte // the VCALENDAR fragment, byte for byte as signed
 	// Signed: the part carries a signature. Verified: it verifies with the
-	// key of Author, one of our addresses. Own: Author is one of our
-	// addresses (own knows it), signed or not (ruling M3-R36).
-	Signed, Verified, Own bool
-	Author                string // the part's, else the row's
+	// key held for Author, one of our addresses (Own) or a trusted member's
+	// (Trusted, issue #188). Own: Author is one of our addresses (own knows
+	// it), signed or not (ruling M3-R36). Trusted: Author is a declared
+	// trusted member we hold a public key for, signed or not — own is
+	// consulted first, so a member that is also one of our addresses reads
+	// Own, not Trusted. Their key is public material only, never a signer's.
+	Signed, Verified, Own, Trusted bool
+	Author                         string // the part's, else the row's
 }
 
 // AttendeeStatus is a row's attendee status, joined to an attendee line by
@@ -101,7 +105,8 @@ type keyUse struct {
 	// packet: the row carries a key packet for it.
 	packet bool
 	// parts counts the encrypted parts opened with it, verified those of
-	// them that are Verified (which implies Own).
+	// them that are Verified (with a key held for their author: ours or a
+	// trusted member's, issue #188).
 	parts, verified int
 	// proofs are the plaintexts of its shared or calendar encrypted parts
 	// (never the attendees part), by kind.
@@ -143,11 +148,14 @@ type wireRow struct {
 // Open decrypts and verifies the parts of raw, a row as Proton serves it. cal
 // is the calendar's keyring, addrs our address keyrings by address ID (needed
 // only for an AddressKeyPacket), own returns our keyring for an email that is
-// one of our addresses and nil otherwise (nil own: nothing is verified). A
-// signature that does not verify is not an error (Verified false); a part
-// that does not decrypt is (ErrUndecryptable, naming the part kind), except a
-// personal part, which is skipped and counted (Event.SkippedParts).
-func Open(raw json.RawMessage, cal *crypto.KeyRing, addrs map[string]*crypto.KeyRing, own func(email string) *crypto.KeyRing) (Event, error) {
+// one of our addresses and nil otherwise (nil own: nothing of ours is
+// verified), trusted returns the public keyring of a declared trusted member
+// for their email and nil otherwise (nil trusted: no trusted members, issue
+// #188; their keys verify only, they never sign). A signature that does not
+// verify is not an error (Verified false); a part that does not decrypt is
+// (ErrUndecryptable, naming the part kind), except a personal part, which is
+// skipped and counted (Event.SkippedParts).
+func Open(raw json.RawMessage, cal *crypto.KeyRing, addrs map[string]*crypto.KeyRing, own, trusted func(email string) *crypto.KeyRing) (Event, error) {
 	var w wireRow
 	if err := json.Unmarshal(raw, &w); err != nil {
 		// The decoder's text may quote the input: dropped.
@@ -211,12 +219,16 @@ func Open(raw json.RawMessage, cal *crypto.KeyRing, addrs map[string]*crypto.Key
 				kr = own(p.Author)
 			}
 			p.Own = kr != nil
-			if p.Signed && p.Own {
+			if kr == nil && trusted != nil {
+				kr = trusted(p.Author)
+				p.Trusted = kr != nil
+			}
+			if p.Signed && kr != nil {
 				p.Verified = verify(p.Text, wp.Signature, kr)
 			}
 			if use != nil {
 				use.parts++
-				if p.Verified { // verified only with an own key: Own too
+				if p.Verified { // with a key held for the author: ours, or a trusted member's (issue #188)
 					use.verified++
 				}
 				if p.Kind == SharedEncrypted || p.Kind == CalendarEncrypted {
