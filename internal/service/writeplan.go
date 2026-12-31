@@ -630,7 +630,7 @@ func resignable(p cards.Part) error {
 	switch {
 	case !p.Own:
 		return refused(RefuseNotOurs, "a part of the event is authored by an address that is not ours")
-	case !p.Signed || !p.Verified:
+	case !p.Signed || !p.Authentic():
 		return refused(RefuseUnverified, "a part of the event is unsigned or its signature does not verify")
 	}
 	return nil

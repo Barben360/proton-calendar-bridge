@@ -34,7 +34,11 @@ type Event struct {
 	// ForeignKey signs the parts with an unrelated key (one per test binary)
 	// instead of the address key: a signature that must not verify.
 	ForeignKey bool
-	Color      string // "" serves null
+	// AndroidSigned signs the parts as Proton's Android app does: in text
+	// mode, over the text without the spaces and tabs at line ends, which
+	// the stored parts keep.
+	AndroidSigned bool
+	Color         string // "" serves null
 	// Notifications: nil serves null (the calendar's defaults), an empty
 	// slice [] (none).
 	Notifications []Notification

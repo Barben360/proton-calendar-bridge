@@ -62,14 +62,19 @@ type Part struct {
 	Kind Kind
 	Text []byte // the VCALENDAR fragment, byte for byte as signed
 	// Signed: the part carries a signature. Verified: it verifies with the
-	// key of Author, one of our addresses, either over its exact bytes or
-	// (LegacyVerified) over the text Proton's Android app signed, with the
-	// trailing white space at line ends removed (see verify). Both count as
-	// verified, so the part can be edited. Own: Author is one of our
-	// addresses (own knows it), signed or not (ruling M3-R36).
+	// key of Author, one of our addresses, over the text as stored.
+	// LegacyVerified: it does so only over the text Proton's Android app
+	// signed, with the spaces and tabs at line ends removed (see verify);
+	// never both. Authentic is either. Own: Author is one of our addresses
+	// (own knows it), signed or not (ruling M3-R36).
 	Signed, Verified, LegacyVerified, Own bool
 	Author                                string // the part's, else the row's
 }
+
+// Authentic reports whether the part is ours as signed: Verified, or
+// LegacyVerified. It is what rendering, editing and session-key reuse ask.
+// The read-back of a write asks for Verified: pcb signs the exact bytes.
+func (p Part) Authentic() bool { return p.Verified || p.LegacyVerified }
 
 // AttendeeStatus is a row's attendee status, joined to an attendee line by
 // Token (its X-PM-TOKEN): 0 needs-action, 1 tentative, 2 declined, 3 accepted.
@@ -103,9 +108,9 @@ type keyUse struct {
 	key *crypto.SessionKey // nil until an encrypted part opens with it
 	// packet: the row carries a key packet for it.
 	packet bool
-	// parts counts the encrypted parts opened with it, verified those of
-	// them that are Verified (which implies Own).
-	parts, verified int
+	// parts counts the encrypted parts opened with it, authentic those of
+	// them that are Authentic (which implies Own).
+	parts, authentic int
 	// proofs are the plaintexts of its shared or calendar encrypted parts
 	// (never the attendees part), by kind.
 	proofs []proof
@@ -215,13 +220,12 @@ func Open(raw json.RawMessage, cal *crypto.KeyRing, addrs map[string]*crypto.Key
 			}
 			p.Own = kr != nil
 			if p.Signed && p.Own {
-				exact, android := verify(p.Text, wp.Signature, kr)
-				p.Verified, p.LegacyVerified = exact || android, android
+				p.Verified, p.LegacyVerified = verify(p.Text, wp.Signature, kr)
 			}
 			if use != nil {
 				use.parts++
-				if p.Verified { // verified only with an own key: Own too
-					use.verified++
+				if p.Authentic() { // only with an own key: Own too
+					use.authentic++
 				}
 				if p.Kind == SharedEncrypted || p.Kind == CalendarEncrypted {
 					use.proofs = append(use.proofs, proof{p.Kind, p.Text})

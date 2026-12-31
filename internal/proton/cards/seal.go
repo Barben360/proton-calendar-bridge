@@ -46,8 +46,8 @@ var ErrMisroutedProperty = errors.New("a signed part holds an encrypted-only pro
 // SessionKeys returns the row's session keys for an update to reuse (see
 // Seal). A key is returned only when (rulings M4-R14, M4-R19):
 //   - every encrypted part under it (shared: the shared encrypted and
-//     attendees parts; calendar: the calendar encrypted part) is Verified,
-//     so ours; and
+//     attendees parts; calendar: the calendar encrypted part) is
+//     Authentic, so ours; and
 //   - one of its shared or calendar encrypted parts (never the attendees
 //     part) proves it: ical.ProvesKey, which asks for Proton's fragment
 //     form, the row's UID and an encrypted-only property routed to that
@@ -79,7 +79,7 @@ func (u keyUse) trustedKey(name, uid string) (*crypto.SessionKey, error) {
 	switch {
 	case !u.packet:
 		return nil, nil
-	case u.verified != u.parts || !proven:
+	case u.authentic != u.parts || !proven:
 		return nil, fmt.Errorf("the %s session key: %w", name, ErrUntrustedSessionKey)
 	}
 	return u.key, nil

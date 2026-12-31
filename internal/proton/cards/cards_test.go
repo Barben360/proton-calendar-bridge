@@ -621,8 +621,8 @@ func TestOpenTellsOwnAuthoredParts(t *testing.T) {
 }
 
 // A part Proton's Android app signed (text mode, trailing white space at line
-// ends removed) is LegacyVerified and Verified, so it stays editable. Any other
-// change to the text fails.
+// ends removed) is LegacyVerified, not Verified, and Authentic, so it stays
+// editable.
 func TestOpenAndroidSignatureIsEditable(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -642,8 +642,9 @@ func TestOpenAndroidSignatureIsEditable(t *testing.T) {
 		name, stored         string
 		verified, legacyOnly bool
 	}{
-		{"a space before each CRLF", strings.ReplaceAll(orig, "\r\n", " \r\n"), true, true},
-		{"a tab before each CRLF", strings.ReplaceAll(orig, "\r\n", "\t\r\n"), true, true},
+		{"a space before each CRLF", strings.ReplaceAll(orig, "\r\n", " \r\n"), false, true},
+		{"a tab before each CRLF", strings.ReplaceAll(orig, "\r\n", "\t\r\n"), false, true},
+		{"a changed word", strings.Replace(orig, "BEGIN:VEVENT", "BEGIN:VEVENX", 1), false, false},
 		{"the text as signed", orig, true, false},
 	} {
 		ev, err := cards.Open(editRaw(t, raw, func(m map[string]any) {
@@ -654,7 +655,7 @@ func TestOpenAndroidSignatureIsEditable(t *testing.T) {
 			t.Fatalf("%s: %v (a bad signature is not an error)", c.name, err)
 		}
 		p := part(t, ev, cards.SharedSigned)
-		if p.Verified != c.verified || p.LegacyVerified != c.legacyOnly || !p.Own {
+		if p.Verified != c.verified || p.LegacyVerified != c.legacyOnly || p.Authentic() != (c.verified || c.legacyOnly) || !p.Own {
 			t.Errorf("%s: Own %v Verified %v LegacyVerified %v; want true, %v, %v", c.name, p.Own, p.Verified, p.LegacyVerified, c.verified, c.legacyOnly)
 		}
 		if string(p.Text) != c.stored {
