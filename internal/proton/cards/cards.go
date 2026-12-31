@@ -62,10 +62,13 @@ type Part struct {
 	Kind Kind
 	Text []byte // the VCALENDAR fragment, byte for byte as signed
 	// Signed: the part carries a signature. Verified: it verifies with the
-	// key of Author, one of our addresses. Own: Author is one of our
+	// key of Author, one of our addresses, either over its exact bytes or
+	// (LegacyVerified) over the text Proton's Android app signed, with the
+	// trailing white space at line ends removed (see verify). Both count as
+	// verified, so the part can be edited. Own: Author is one of our
 	// addresses (own knows it), signed or not (ruling M3-R36).
-	Signed, Verified, Own bool
-	Author                string // the part's, else the row's
+	Signed, Verified, LegacyVerified, Own bool
+	Author                                string // the part's, else the row's
 }
 
 // AttendeeStatus is a row's attendee status, joined to an attendee line by
@@ -212,7 +215,8 @@ func Open(raw json.RawMessage, cal *crypto.KeyRing, addrs map[string]*crypto.Key
 			}
 			p.Own = kr != nil
 			if p.Signed && p.Own {
-				p.Verified = verify(p.Text, wp.Signature, kr)
+				exact, android := verify(p.Text, wp.Signature, kr)
+				p.Verified, p.LegacyVerified = exact || android, android
 			}
 			if use != nil {
 				use.parts++

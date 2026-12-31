@@ -619,3 +619,85 @@ func TestOpenTellsOwnAuthoredParts(t *testing.T) {
 		t.Errorf("the unsigned shared part = Own %v, Signed %v, Verified %v; want ours, unsigned, unverified", ss.Own, ss.Signed, ss.Verified)
 	}
 }
+
+// A part Proton's Android app signed (text mode, trailing white space at line
+// ends removed) is LegacyVerified and Verified, so it stays editable. Any other
+// change to the text fails.
+func TestOpenAndroidSignatureIsEditable(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	raw := r.add(t, protontest.Event{UID: "l@pcb.test", Start: 1, End: 2, Card: fullCard, PersonalAlarms: true}).Raw
+	addrs := map[string]*crypto.KeyRing{"addr1": r.addr}
+	orig := string(part(t, r.open(t, raw), cards.SharedSigned).Text)
+	// Signed in text mode, as the Android app does, over the text without trailing white space.
+	sig, err := r.addr.SignDetached(crypto.NewPlainMessageFromString(orig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	armored, err := sig.GetArmored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, stored         string
+		verified, legacyOnly bool
+	}{
+		{"a space before each CRLF", strings.ReplaceAll(orig, "\r\n", " \r\n"), true, true},
+		{"a tab before each CRLF", strings.ReplaceAll(orig, "\r\n", "\t\r\n"), true, true},
+		{"the text as signed", orig, true, false},
+	} {
+		ev, err := cards.Open(editRaw(t, raw, func(m map[string]any) {
+			setField(m, "SharedEvents", 0, "Data", c.stored)
+			setField(m, "SharedEvents", 0, "Signature", armored)
+		}), r.calKR, addrs, r.own)
+		if err != nil {
+			t.Fatalf("%s: %v (a bad signature is not an error)", c.name, err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if p.Verified != c.verified || p.LegacyVerified != c.legacyOnly || !p.Own {
+			t.Errorf("%s: Own %v Verified %v LegacyVerified %v; want true, %v, %v", c.name, p.Own, p.Verified, p.LegacyVerified, c.verified, c.legacyOnly)
+		}
+		if string(p.Text) != c.stored {
+			t.Errorf("%s: the text must be served as it came", c.name)
+		}
+	}
+}
+
+// A binary signature covers exact bytes: a part signed in binary mode is
+// neither Verified nor LegacyVerified once its stored text gains a space, a
+// tab, a bare LF or trailing white space. Read-back and session-key reuse
+// depend on that, so the text is served as stored and marked unverified.
+func TestOpenBinarySignatureIsNeverLegacy(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	raw := r.add(t, protontest.Event{UID: "b@pcb.test", Start: 1, End: 2, Card: fullCard, PersonalAlarms: true}).Raw
+	addrs := map[string]*crypto.KeyRing{"addr1": r.addr}
+	orig := string(part(t, r.open(t, raw), cards.SharedSigned).Text)
+	sig, err := r.addr.SignDetached(crypto.NewPlainMessage([]byte(orig)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	armored, err := sig.GetArmored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stored := range []string{
+		strings.ReplaceAll(orig, "\r\n", " \r\n"),
+		strings.ReplaceAll(orig, "\r\n", "\t\r\n"),
+		strings.ReplaceAll(orig, "\r\n", "\n"),
+		orig + " ",
+		orig + "\n",
+	} {
+		ev, err := cards.Open(editRaw(t, raw, func(m map[string]any) {
+			setField(m, "SharedEvents", 0, "Data", stored)
+			setField(m, "SharedEvents", 0, "Signature", armored)
+		}), r.calKR, addrs, r.own)
+		if err != nil {
+			t.Fatalf("Open: %v (a bad signature is not an error)", err)
+		}
+		p := part(t, ev, cards.SharedSigned)
+		if p.Verified || p.LegacyVerified || !p.Own {
+			t.Errorf("tampered text %q: Own %v Verified %v LegacyVerified %v; want true, false, false", stored, p.Own, p.Verified, p.LegacyVerified)
+		}
+	}
+}

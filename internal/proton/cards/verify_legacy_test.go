@@ -6,7 +6,7 @@ import (
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 )
 
-func TestVerifyTakesTheFormOlderProtonClientsSigned(t *testing.T) {
+func TestVerifyTakesTheTextProtonAndroidSigns(t *testing.T) {
 	ring := func() *crypto.KeyRing {
 		k, err := crypto.GenerateKey("a", "a@example.com", "x25519", 0)
 		if err != nil {
@@ -30,26 +30,128 @@ func TestVerifyTakesTheFormOlderProtonClientsSigned(t *testing.T) {
 		}
 		return armored
 	}
-	const stored = "BEGIN:VEVENT\r\nSUMMARY:School \r\nDESCRIPTION:a long \r\n line\t\r\nEND:VEVENT"
 	const signed = "BEGIN:VEVENT\nSUMMARY:School\nDESCRIPTION:a long\n line\nEND:VEVENT"
-	legacy := sign(crypto.NewPlainMessageFromString(signed)) // text mode, stripped
-	exact := sign(crypto.NewPlainMessage([]byte(stored)))    // what clients do now
+	const stored = "BEGIN:VEVENT\r\nSUMMARY:School \r\nDESCRIPTION:a long \r\n line\r\nEND:VEVENT"
+	const storedBareLF = "BEGIN:VEVENT\nSUMMARY:School \nDESCRIPTION:a long \n line\nEND:VEVENT"
+	android := sign(crypto.NewPlainMessageFromString(signed)) // text mode, as the Android app signs
+	exact := sign(crypto.NewPlainMessage([]byte(stored)))     // the exact bytes
+	type want struct{ exact, android bool }
 	for name, c := range map[string]struct {
 		text, sig string
 		kr        *crypto.KeyRing
-		want      bool
+		want      want
 	}{
-		"legacy signature, stored with spaces":  {stored, legacy, kr, true},
-		"legacy signature, stored with LF":      {signed, legacy, kr, true},
-		"exact signature":                       {stored, exact, kr, true},
-		"another key":                           {stored, legacy, other, false},
-		"a changed word":                        {"BEGIN:VEVENT\r\nSUMMARY:Schoon \r\nDESCRIPTION:a long \r\n line\t\r\nEND:VEVENT", legacy, kr, false},
-		"a space inside a line":                 {"BEGIN:VEVENT\r\nSUMMARY:Sch ool \r\nDESCRIPTION:a long \r\n line\t\r\nEND:VEVENT", legacy, kr, false},
-		"a leading space (joins two lines)":     {"BEGIN:VEVENT\r\n SUMMARY:School \r\nDESCRIPTION:a long \r\n line\t\r\nEND:VEVENT", legacy, kr, false},
-		"spaces stripped from an exact signing": {signed, exact, kr, false},
+		"exact signature":                           {stored, exact, kr, want{exact: true}},
+		"android signature, space before CRLF":      {stored, android, kr, want{android: true}},
+		"android signature, space before bare LF":   {storedBareLF, android, kr, want{android: true}},
+		"android signature, tab before CRLF":        {"BEGIN:VEVENT\r\nSUMMARY:School\t\r\nDESCRIPTION:a long \r\n line\r\nEND:VEVENT", android, kr, want{android: true}},
+		"android signature, two spaces before CRLF": {"BEGIN:VEVENT\r\nSUMMARY:School  \r\nDESCRIPTION:a long \r\n line\r\nEND:VEVENT", android, kr, want{android: true}},
+		"android signature, CR before CRLF":         {"BEGIN:VEVENT\r\nSUMMARY:School\r\r\nDESCRIPTION:a long \r\n line\r\nEND:VEVENT", android, kr, want{android: true}},
+		"another key":                               {stored, android, other, want{}},
+		"a changed word":                            {"BEGIN:VEVENT\r\nSUMMARY:Schoon \r\nDESCRIPTION:a long \r\n line\r\nEND:VEVENT", android, kr, want{}},
+		"a space inside a line":                     {"BEGIN:VEVENT\r\nSUMMARY:Sch ool \r\nDESCRIPTION:a long \r\n line\r\nEND:VEVENT", android, kr, want{}},
+		"a leading space (joins two lines)":         {"BEGIN:VEVENT\r\n SUMMARY:School \r\nDESCRIPTION:a long \r\n line\r\nEND:VEVENT", android, kr, want{}},
+		"white space at the end of the text":        {"BEGIN:VEVENT\nSUMMARY:School\nDESCRIPTION:a long\n line\nEND:VEVENT ", android, kr, want{}},
+		"spaces stripped from an exact signing":     {signed, exact, kr, want{}},
 	} {
-		if got := verify([]byte(c.text), c.sig, c.kr); got != c.want {
-			t.Errorf("%s: %v, want %v", name, got, c.want)
+		gotExact, gotAndroid := verify([]byte(c.text), c.sig, c.kr)
+		if gotExact != c.want.exact || gotAndroid != c.want.android {
+			t.Errorf("%s: exact %v android %v, want exact %v android %v", name, gotExact, gotAndroid, c.want.exact, c.want.android)
 		}
+	}
+}
+
+func TestVerifyAndroidOnlyAfterAMismatch(t *testing.T) {
+	k, err := crypto.GenerateKey("a", "a@example.com", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := crypto.NewKeyRing(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Signed as it is stored, trailing space included: the exact form
+	// verifies, and the trimmed form must not count too.
+	const stored = "A:x \r\nB:y\r\n"
+	sig, err := kr.SignDetached(crypto.NewPlainMessage([]byte(stored)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	armored, err := sig.GetArmored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact, android := verify([]byte(stored), armored, kr); !exact || android {
+		t.Errorf("exact signature: exact %v android %v, want exact true, android false", exact, android)
+	}
+	if exact, android := verify([]byte(stored), armored, nil); exact || android {
+		t.Errorf("no key: exact %v android %v, want both false", exact, android)
+	}
+	if exact, android := verify([]byte(stored), "", kr); exact || android {
+		t.Errorf("no signature: exact %v android %v, want both false", exact, android)
+	}
+}
+
+// A binary signature covers exact bytes, so no added space, tab, LF or
+// trailing white space gets it accepted: none of them ever reaches the
+// trimmed retry.
+func TestVerifyBinarySignatureIsNeverRetried(t *testing.T) {
+	k, err := crypto.GenerateKey("a", "a@example.com", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := crypto.NewKeyRing(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const clean = "A:x\r\nB:y\r\n"
+	sig, err := kr.SignDetached(crypto.NewPlainMessage([]byte(clean)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	armored, err := sig.GetArmored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"a space before CRLF":       "A:x \r\nB:y\r\n",
+		"a tab before CRLF":         "A:x\t\r\nB:y\r\n",
+		"a bare LF for CRLF":        "A:x\nB:y\n",
+		"a space before a bare LF":  "A:x \nB:y\r\n",
+		"trailing space at the end": "A:x\r\nB:y\r\n ",
+		"trailing tab at the end":   "A:x\r\nB:y\r\n\t",
+		"a trailing LF added":       "A:x\r\nB:y\r\n\n",
+	} {
+		if exact, android := verify([]byte(text), armored, kr); exact || android {
+			t.Errorf("%s: exact %v android %v, want both false", name, exact, android)
+		}
+	}
+	if exact, android := verify([]byte(clean), armored, kr); !exact || android {
+		t.Errorf("the clean text: exact %v android %v, want exact true", exact, android)
+	}
+}
+
+// The trimmed retry needs valid UTF-8: the same text-mode signature over
+// bytes that are not UTF-8 is not retried, even though the spacing matches.
+func TestVerifyAndroidNeedsUTF8(t *testing.T) {
+	k, err := crypto.GenerateKey("a", "a@example.com", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, err := crypto.NewKeyRing(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const signed = "SUMMARY:\xff\nEND:VEVENT"
+	sig, err := kr.SignDetached(crypto.NewPlainMessageFromString(signed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	armored, err := sig.GetArmored()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exact, android := verify([]byte("SUMMARY:\xff \nEND:VEVENT"), armored, kr); exact || android {
+		t.Errorf("non-UTF-8 text: exact %v android %v, want both false", exact, android)
 	}
 }
