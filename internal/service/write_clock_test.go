@@ -17,10 +17,10 @@ import (
 func TestWriteToACalendarMadeWhileServing(t *testing.T) {
 	r := newRig(t, protontest.Options{}, nil)
 	r.start(t)
-	time.Sleep(2100 * time.Millisecond) // the Date header counts whole seconds
+	time.Sleep(2100 * time.Millisecond)                    // the Date header counts whole seconds
+	t.Cleanup(func() { crypto.SetKeyGenerationOffset(0) }) // runs even when the test fails midway
 	crypto.SetKeyGenerationOffset(time.Now().Unix() - crypto.GetUnixTime())
 	r.cal = r.f.AddCalendar(r.f.Username, protontest.Calendar{Name: "Late"})
-	crypto.SetKeyGenerationOffset(0)
 	r.s.next(t, false)
 	if _, err := r.put(t, "late@x.ics", newEvent("late@x", "Late"), service.Precondition{IfNoneMatchAny: true}); err != nil {
 		t.Fatalf("PutObject: %v", err)
