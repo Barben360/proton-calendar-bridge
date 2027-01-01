@@ -3,7 +3,6 @@ package cli_test
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/Barben360/proton-calendar-bridge/internal/exitcode"
 	"github.com/Barben360/proton-calendar-bridge/internal/service"
+	"github.com/Barben360/proton-calendar-bridge/internal/shellquote"
 )
 
 // keyFile writes the armored key of a fresh key to a temp file and returns
@@ -348,14 +348,18 @@ func TestTrustLookupQuotesTheAddressInTheSuggestedCommand(t *testing.T) {
 	armored, fp := armoredKey(t, "o'brien@example.org")
 	r.f.SetPKSKey("o'brien@example.org", armored)
 	r.want(exitcode.OK, "trust", "lookup", "o'brien@example.org")
-	// The suggested command quotes the address for the platform's shell:
-	// POSIX single quotes (embedded quotes escaped), Windows double quotes.
-	quoted := `'o'\''brien@example.org'`
-	if runtime.GOOS == "windows" {
-		quoted = `"o'brien@example.org"`
-	}
-	want := "pcb trust add " + quoted + " --confirm " + fp
+	// The suggested command quotes the address for the OS shell
+	// (internal/shellquote: POSIX single quotes, PowerShell on Windows), so
+	// an address with metacharacters survives being pasted.
+	want := "pcb trust add " + shellquote.Quote("o'brien@example.org") + " --confirm " + fp
 	if !strings.Contains(r.out.String(), want) {
 		t.Errorf("lookup text misses the shell-quoted command %q:\n%s", want, r.out.String())
+	}
+	// A plain address needs no quotes (the package leaves safe words be).
+	armored2, fp2 := armoredKey(t, "bob@example.org")
+	r.f.SetPKSKey("bob@example.org", armored2)
+	r.want(exitcode.OK, "trust", "lookup", "bob@example.org")
+	if want := "pcb trust add bob@example.org --confirm " + fp2; !strings.Contains(r.out.String(), want) {
+		t.Errorf("lookup text misses the plain command %q:\n%s", want, r.out.String())
 	}
 }
