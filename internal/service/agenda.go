@@ -1257,7 +1257,7 @@ func (l *Local) respondPlan(ctx context.Context, ref EventRef, answer Invitation
 			return answerRefused(r)
 		}
 		if err != nil {
-			return planError(err)
+			return w.planError(err)
 		}
 		return nil
 	})

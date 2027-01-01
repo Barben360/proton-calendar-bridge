@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -259,6 +260,25 @@ func planError(err error) error {
 		return refusal(r)
 	}
 	return planFault()
+}
+
+// quoted is a double-quoted part of an error message, closed or not.
+var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*(?:"|\\?$)`)
+
+// loggedCause is err's message as the log may hold it: a parser quotes what
+// it could not read, which may be an event's content.
+func loggedCause(err error) string {
+	return quoted.ReplaceAllLiteralString(err.Error(), `"…"`)
+}
+
+// planError is planError, logging the cause of a fault: the client is told
+// the same whatever it was.
+func (w *write) planError(err error) error {
+	var r *WriteRefusal
+	if !errors.As(err, &r) {
+		w.log.Warn("a write could not be prepared", "calendar", w.calID, "cause", loggedCause(err))
+	}
+	return planError(err)
 }
 
 // ProtonRetryAfter is how long Proton asked to wait before the next
@@ -767,7 +787,7 @@ func (l *Local) plan(w *write, g cache.Group, fn func(Group, *calendar.Access) (
 		}
 		p, err := fn(OpenGroup(g, k), a)
 		if err != nil {
-			return planError(err)
+			return w.planError(err)
 		}
 		out = planned{WritePlan: p, memberID: a.MemberID}
 		return nil
