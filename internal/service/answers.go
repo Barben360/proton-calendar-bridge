@@ -104,7 +104,7 @@ func replyOf(noReply bool) string {
 func (l *Local) executeAnswer(ctx context.Context, w *write, uid string, p planned) error {
 	a := *p.Answer
 	if err := l.routeAnswer(uid, &a); err != nil {
-		return planError(err)
+		return w.planError(err)
 	}
 	alarms := l.holdAlarms(w.calID, uid, p.Personal)
 	defer l.releaseAlarms(alarms)
@@ -442,7 +442,7 @@ func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWri
 	err = l.withKeys(w, func(_ *calendar.Access, k GroupKeys) error {
 		var err error
 		if now, err = answerWriteFor(OpenGroup(g, k), a.Answer, a.From, own); err != nil {
-			return planError(err)
+			return w.planError(err)
 		}
 		return nil
 	})
@@ -453,7 +453,7 @@ func (l *Local) answerNow(ctx context.Context, w *write, uid string, a AnswerWri
 		return AnswerWrite{}, cache.Group{}, preconditionFailed()
 	}
 	if err := l.routeAnswer(uid, &now); err != nil {
-		return AnswerWrite{}, cache.Group{}, planError(err)
+		return AnswerWrite{}, cache.Group{}, w.planError(err)
 	}
 	now.NoReply, now.AlarmsOnChange = a.NoReply, a.AlarmsOnChange
 	return now, g, nil
@@ -1186,7 +1186,7 @@ func (l *Local) standing(ctx context.Context, w *write, in *store.AnswerIntent) 
 			s.drop = dropUninvited
 			return nil
 		}
-		return planError(err)
+		return w.planError(err)
 	})
 	if err != nil || s.drop != "" {
 		return s, err

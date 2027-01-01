@@ -209,4 +209,16 @@ func TestWriteThatCannotBePlannedIsAFault(t *testing.T) {
 	if n := r.sendCalls(); n != 0 {
 		t.Errorf("%d requests reached the sync endpoint", n)
 	}
+	// The answer is the same for every cause: the log is where it is told.
+	logs := r.logs.String()
+	for _, want := range []string{"a write could not be prepared", "a row's IsOrganizer cannot be re-sent", r.cal} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("the log lacks %q:\n%s", want, logs)
+		}
+	}
+	for _, content := range []string{"Lunch", "Dinner"} {
+		if strings.Contains(logs, content) {
+			t.Errorf("the log holds %q:\n%s", content, logs)
+		}
+	}
 }
