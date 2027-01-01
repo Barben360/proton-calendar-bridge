@@ -444,6 +444,21 @@ ours or of a trusted member's marks it only when it is signed and the
 signature fails. In CalDAV each affected VEVENT (the master or
 an exception) carries `X-PCB-INTEGRITY:unverified`, and `pcb serve` logs the
 count (`unverified`, §15); the event is never silently accepted or dropped.
+One exception, for Proton's Android app (up to at least 2.34.2): it signs a
+part in text mode without the spaces and tabs at line ends, but stores the
+part with them (issue #185). A part that does not verify over its stored text
+is checked once more with the spaces and tabs directly before each line end
+(CRLF or a bare LF) removed, only when its signature is a single text-mode
+signature packet and the text is valid UTF-8. A part that passes is
+`LegacyVerified`, never `Verified`, and does not mark the event: spaces or
+tabs added or removed before a line end of such a part are therefore no
+longer marked `X-PCB-INTEGRITY:unverified`. Any other change still is: a
+word, white space elsewhere (after the last line end included), or any
+change to a part with a binary signature, as pcb's own are. (CRLF against a
+bare LF was never covered by a text-mode signature.) [verified:
+`TestEditAnEventProtonAndroidSigned`, `TestVerifyTakesTheTextProtonAndroidSigns`,
+`TestVerifyBinarySignatureIsNeverRetried`, `TestVerifyAndroidNeedsUTF8`,
+`TestVerifyRetriesALoneSignatureOnly`].
 Scope of the marker [call, M3 final re-review]: it catches corrupted parts
 and edits that break or strip our signatures, not a server that rewrites a
 part's `Author` to an address neither ours nor trusted or adds an unsigned
@@ -534,7 +549,8 @@ calendar key, and reads our update. Defences:
   `TestUpgradePinsTheStoredRows`].
 - **Secondary, a signature proof (`cards.Event.SessionKeys`):** a key is
   reused only when every part encrypted under it verifies with a key held
-  for its author — ours, or a trusted member's (below) — and one of
+  for its author — ours, or a trusted member's (below) —, `Verified` or
+  `LegacyVerified` (the signature policy above), and one of
   its shared or calendar encrypted parts (never the attendees part) proves
   it (`ical.ProvesKey`): Proton's fragment form (one VCALENDAR holding one
   VEVENT, and no VCALENDAR-level property but VERSION, PRODID or CALSCALE,
@@ -562,8 +578,9 @@ calendar key, and reads our update. Defences:
   a sealed per-account list of members of calendars shared with it — their
   address and armored public key, managed with `pcb trust add|list|remove`
   and the control API — and `cards.Open` then verifies a part authored by
-  one of them with that key, as it does our own parts: `Verified` means
-  verifies with a key held for the author, ours or a trusted member's. The
+  one of them with that key, as it does our own parts: `Verified` and
+  `LegacyVerified` mean verifies with a key held for the author, ours or a
+  trusted member's. The
   session-key proof, the group checks and the read-back read "ours" that
   way; an author neither ours nor trusted is still refused (403
   `pcb:not-ours`), and a part unsigned or not verifying is still refused
@@ -571,16 +588,19 @@ calendar key, and reads our update. Defences:
   address-key rotation does, and the primary defence, key-packet pinning,
   is unchanged.
 - **Group checks:** a write to a group with any part of ours or of a trusted
-  member's that is not `Verified`, unsigned parts of every kind included, or
+  member's that is neither `Verified` nor `LegacyVerified`, unsigned parts of
+  every kind included, or
   any part authored by an address neither ours nor trusted, is refused
   before planning (M4-R18, M4-R19; not the render's `unverifiedParts`, which
   spares unsigned attendees and personal parts), so an injected line or an
   unsigned cleartext attendees part never reaches `Patch`.
 - **Confirmation by plaintext (M4-R32):** a write is answered success only
   when the rows read back open with the pinned packets (an update) or the
-  packets sent (a create), every part verifies with a key held for its
+  packets sent (a create), every part is `Verified` with a key held for its
   author (ours or a trusted member's), and each part's plaintext is the one
-  sent [verified: `TestReadBackComparesPlaintext`].
+  sent. `LegacyVerified` is not enough here: pcb signs the exact bytes it
+  sends [verified: `TestReadBackComparesPlaintext`,
+  `TestPartsHoldRefusesAnAndroidSignature`].
 
 Residual risks, accepted (M4-R17, M4-R19, M4-R35 to M4-R37). Proton's own
 clients reuse keys under the same trust model:
