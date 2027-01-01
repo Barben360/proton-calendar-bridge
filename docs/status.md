@@ -55,8 +55,8 @@ What is built, how each part was tested, and which checks against a real Proton 
 
 | | |
 |---|---|
-| Built | `pcb trust add\|list\|remove`, the control API routes, the pcb-ui section ([Thunderbird](thunderbird.md#trusted-members-of-shared-calendars)) |
-| Tested | against the fake Proton: an end-to-end edit of a trusted member's event on an edit share, refused with no trusted member and landing with one |
+| Built | `pcb trust add\|list\|remove` and `pcb trust lookup` — a member's key can also be fetched from Proton's key server and pinned with `pcb trust add --confirm` once its fingerprint is checked with the member — the control API routes, the pcb-ui section ([Thunderbird](thunderbird.md#trusted-members-of-shared-calendars)) |
+| Tested | against the fake Proton: an end-to-end edit of a trusted member's event on an edit share, refused with no trusted member and landing with one; the key lookup and the confirmed fetch against the fake's key server, a mismatch and a rotated key pinning nothing |
 | Live | not run: an edit share needs a second test account, which does not exist; the person who asked for the feature tests from the branch |
 
 ### The daemon and running it

@@ -1532,6 +1532,48 @@ func (h *Hub) trustRemove(ctx context.Context, selector, email string) (*hubAcco
 	return a, true, nil
 }
 
+// TrustLookup fetches the member's public key from Proton's key server and
+// returns its fingerprint, pinning nothing (issue #190): the sealed list is
+// not touched. Like TrustList it runs under the account's gate, whose write
+// side only removal takes.
+func (h *Hub) TrustLookup(ctx context.Context, selector, email string) (TrustedKeyView, error) {
+	a, err := h.pick(selector)
+	if err != nil {
+		return TrustedKeyView{}, err
+	}
+	leave, err := a.enter()
+	if err != nil {
+		return TrustedKeyView{}, err
+	}
+	defer leave()
+	return a.local.TrustLookup(ctx, email)
+}
+
+// TrustFetch fetches the member's public key from Proton's key server and
+// pins it only when its fingerprint matches confirm (issue #190). The
+// change takes effect at the next sign-in; the caller notifies after the
+// work returns, as OnChange promises (outside the Hub's locks).
+func (h *Hub) TrustFetch(ctx context.Context, selector, email, confirm string) (TrustedMemberView, error) {
+	view, err := h.trustFetch(ctx, selector, email, confirm)
+	h.notify(err == nil)
+	return view, err
+}
+
+// trustFetch is TrustFetch's work under the account's gate, as trustAdd is
+// TrustAdd's.
+func (h *Hub) trustFetch(ctx context.Context, selector, email, confirm string) (TrustedMemberView, error) {
+	a, err := h.pick(selector)
+	if err != nil {
+		return TrustedMemberView{}, err
+	}
+	leave, err := a.enter()
+	if err != nil {
+		return TrustedMemberView{}, err
+	}
+	defer leave()
+	return a.local.TrustAddFetched(ctx, email, confirm)
+}
+
 // Answers is the account's answers switch and its activity, newest first
 // (Local.AnswersView); a sealed log that cannot be read is an error.
 func (h *Hub) Answers(ctx context.Context, selector string) (AnswersView, error) {

@@ -239,6 +239,23 @@ func (c *Client) TrustRemove(ctx context.Context, accountID, email string) ([]se
 	return res, err
 }
 
+// TrustLookup fetches the member's public key from Proton's key server and
+// returns its fingerprint, pinning nothing (Hub.TrustLookup, issue #190).
+func (c *Client) TrustLookup(ctx context.Context, accountID, email string) (service.TrustedKeyView, error) {
+	var res service.TrustedKeyView
+	err := c.post(ctx, accountRoute(accountID, "trust/lookup"), TrustLookupRequest{Email: email}, &res)
+	return res, err
+}
+
+// TrustFetch fetches the member's public key from Proton's key server and
+// pins it only when its fingerprint matches confirm (Hub.TrustFetch, issue
+// #190).
+func (c *Client) TrustFetch(ctx context.Context, accountID, email, confirm string) (service.TrustedMemberView, error) {
+	var res service.TrustedMemberView
+	err := c.post(ctx, accountRoute(accountID, "trust/fetch"), TrustFetchRequest{Email: email, Confirm: confirm}, &res)
+	return res, err
+}
+
 // SetMCP sets the account's MCP mode (Hub.SetMCP).
 func (c *Client) SetMCP(ctx context.Context, accountID string, mode service.MCPMode) (service.AccountInfo, error) {
 	var res service.AccountInfo

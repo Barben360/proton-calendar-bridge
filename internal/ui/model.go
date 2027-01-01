@@ -407,6 +407,15 @@ type Actions interface {
 	// fingerprint, which the window shows to be checked with the member. The
 	// change takes effect at the next sign-in.
 	TrustAdd(ctx context.Context, id, email, armoredKey string) (service.TrustedMemberView, error)
+	// TrustLookup fetches the member's public key from Proton's key server
+	// and returns its fingerprint, which the window shows to be checked with
+	// the member before anything is pinned. It pins nothing.
+	TrustLookup(ctx context.Context, id, email string) (service.TrustedKeyView, error)
+	// TrustFetch fetches the key again and pins it only when its fingerprint
+	// matches confirm (case-insensitive, whitespace ignored); a mismatch
+	// pins nothing. It returns the member as stored. The change takes effect
+	// at the next sign-in.
+	TrustFetch(ctx context.Context, id, email, confirm string) (service.TrustedMemberView, error)
 	// TrustRemove removes a trusted member. The change takes effect at the
 	// next sign-in.
 	TrustRemove(ctx context.Context, id, email string) error
@@ -502,6 +511,22 @@ func (a actions) TrustAdd(ctx context.Context, id, email, armoredKey string) (se
 		return service.TrustedMemberView{}, err
 	}
 	return h.TrustAdd(ctx, id, email, armoredKey)
+}
+
+func (a actions) TrustLookup(ctx context.Context, id, email string) (service.TrustedKeyView, error) {
+	h, err := a.hub()
+	if err != nil {
+		return service.TrustedKeyView{}, err
+	}
+	return h.TrustLookup(ctx, id, email)
+}
+
+func (a actions) TrustFetch(ctx context.Context, id, email, confirm string) (service.TrustedMemberView, error) {
+	h, err := a.hub()
+	if err != nil {
+		return service.TrustedMemberView{}, err
+	}
+	return h.TrustFetch(ctx, id, email, confirm)
 }
 
 func (a actions) TrustRemove(ctx context.Context, id, email string) error {

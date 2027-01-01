@@ -1,9 +1,15 @@
 package service
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -372,5 +378,226 @@ func TestTrustedKeysReachTheKeyStateAndGroupKeys(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("withKeys: %v", err)
+	}
+}
+
+// pksFixture builds a Local whose Proton base URL is the httptest server
+// serving handler, and the store to inspect trusted.sealed with.
+func pksFixture(t *testing.T, handler http.HandlerFunc) (*Local, *store.Trusted) {
+	t.Helper()
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+	root := t.TempDir()
+	dirs := paths.Dirs{Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")}
+	cfg := config.Defaults(dirs)
+	cfg.Proton.BaseURL = ts.URL
+	sealer := &seal.KeyFile{Path: filepath.Join(root, "secrets.key")}
+	l, err := NewLocal(Options{Dirs: dirs, Config: cfg, Sealer: sealer, Now: func() time.Time {
+		return time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	return l, store.NewTrusted(dirs.State, sealer)
+}
+
+// serveArmor answers every lookup with armor.
+func serveArmor(armor string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pgp-keys")
+		fmt.Fprint(w, armor)
+	}
+}
+
+// fingerprintOf is the fingerprint publicKeyRing reads from armor.
+func fingerprintOf(t *testing.T, armor string) string {
+	t.Helper()
+	kr, err := publicKeyRing(armor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kr.GetKeys()[0].GetFingerprint()
+}
+
+func TestTrustLookupFetchesTheFingerprintAndPinsNothing(t *testing.T) {
+	t.Parallel()
+	_, pub := armoredPair(t, "Bob", "bob@example.test")
+	l, trusted := pksFixture(t, serveArmor(pub))
+	view, err := l.TrustLookup(context.Background(), " Bob@Example.TEST ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Email != "bob@example.test" {
+		t.Errorf("email = %q, want the canonical address", view.Email)
+	}
+	if want := fingerprintOf(t, pub); view.Fingerprint != want {
+		t.Errorf("fingerprint = %q, want %q", view.Fingerprint, want)
+	}
+	list, err := trusted.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Members) != 0 {
+		t.Errorf("lookup pinned %d members, want none", len(list.Members))
+	}
+	if _, err := os.Stat(trusted.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("trusted.sealed exists after a lookup: %v", err)
+	}
+}
+
+func TestTrustLookupRefusals(t *testing.T) {
+	t.Parallel()
+	priv, pub := armoredPair(t, "Bob", "bob@example.test")
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		want    exitcode.Code
+	}{
+		{"no key found", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }, exitcode.Usage},
+		{"a private key", serveArmor(priv), exitcode.Usage},
+		{"several keys", serveArmor(pub + pub), exitcode.Usage},
+		{"garbage", serveArmor("not a key"), exitcode.Usage},
+		{"server error", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }, exitcode.Blocked},
+		{"oversized answer", serveArmor(strings.Repeat("x", 2<<20)), exitcode.Blocked},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, _ := pksFixture(t, tc.handler)
+			_, err := l.TrustLookup(context.Background(), "bob@example.test")
+			var ee *exitcode.Error
+			if !errors.As(err, &ee) {
+				t.Fatalf("err = %v, want an *exitcode.Error", err)
+			}
+			if ee.Code != tc.want {
+				t.Errorf("code = %d, want %d (err %v)", ee.Code, tc.want, err)
+			}
+		})
+	}
+	// A network failure is the environment preventing the lookup.
+	t.Run("network", func(t *testing.T) {
+		t.Parallel()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		url := ts.URL
+		ts.Close() // the dial now fails
+		root := t.TempDir()
+		dirs := paths.Dirs{Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")}
+		cfg := config.Defaults(dirs)
+		cfg.Proton.BaseURL = url
+		sealer := &seal.KeyFile{Path: filepath.Join(root, "secrets.key")}
+		l, err := NewLocal(Options{Dirs: dirs, Config: cfg, Sealer: sealer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		_, err = l.TrustLookup(context.Background(), "bob@example.test")
+		var ee *exitcode.Error
+		if !errors.As(err, &ee) || ee.Code != exitcode.Blocked {
+			t.Errorf("err = %v, want a blocked (network) refusal", err)
+		}
+	})
+}
+
+func TestTrustAddFetchedPinsOnMatch(t *testing.T) {
+	t.Parallel()
+	_, pub := armoredPair(t, "Bob", "bob@example.test")
+	fp := fingerprintOf(t, pub)
+	l, trusted := pksFixture(t, serveArmor(pub))
+	// The confirmed fingerprint may be grouped and lower case, as a person
+	// reads it out.
+	grouped := strings.ToLower(fp[:8] + " " + fp[8:])
+	view, err := l.TrustAddFetched(context.Background(), "bob@example.test", grouped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Fingerprint != fp || view.Email != "bob@example.test" {
+		t.Errorf("view = %+v, want the member and %q", view, fp)
+	}
+	list, err := trusted.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Members) != 1 || list.Members[0].Email != "bob@example.test" || list.Members[0].Key != pub {
+		t.Errorf("stored = %+v, want the one member with the fetched key", list.Members)
+	}
+	// A colon-grouped, upper-case reading matches too (gpg style).
+	colon := strings.ToUpper(fp[:4] + ":" + fp[4:8] + ":" + fp[8:])
+	if _, err := l.TrustAddFetched(context.Background(), "bob@example.test", colon); err != nil {
+		t.Errorf("colon-grouped confirm refused: %v", err)
+	}
+}
+
+func TestTrustAddFetchedRefusesAMismatchAndPinsNothing(t *testing.T) {
+	t.Parallel()
+	_, pub := armoredPair(t, "Bob", "bob@example.test")
+	_, other := armoredPair(t, "Mallory", "mallory@example.test")
+	l, trusted := pksFixture(t, serveArmor(pub))
+	wrong := fingerprintOf(t, other)
+	_, err := l.TrustAddFetched(context.Background(), "bob@example.test", wrong)
+	var ee *exitcode.Error
+	if !errors.As(err, &ee) || ee.Code != exitcode.Usage {
+		t.Fatalf("err = %v, want a usage refusal", err)
+	}
+	if !strings.Contains(err.Error(), wrong) || !strings.Contains(err.Error(), fingerprintOf(t, pub)) {
+		t.Errorf("err = %q, want it to name both fingerprints", err)
+	}
+	list, _ := trusted.Load()
+	if len(list.Members) != 0 {
+		t.Errorf("a mismatch pinned %d members, want none", len(list.Members))
+	}
+}
+
+func TestTrustAddFetchedDetectsARotationBetweenLookupAndConfirm(t *testing.T) {
+	t.Parallel()
+	_, pub1 := armoredPair(t, "Bob", "bob@example.test")
+	_, pub2 := armoredPair(t, "Bob", "bob@example.test")
+	var calls atomic.Int32
+	l, trusted := pksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			fmt.Fprint(w, pub1)
+			return
+		}
+		fmt.Fprint(w, pub2) // the server now holds another key
+	})
+	view, err := l.TrustLookup(context.Background(), "bob@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = l.TrustAddFetched(context.Background(), "bob@example.test", view.Fingerprint)
+	var ee *exitcode.Error
+	if !errors.As(err, &ee) || ee.Code != exitcode.Usage {
+		t.Fatalf("err = %v, want a usage refusal on the rotated key", err)
+	}
+	list, _ := trusted.Load()
+	if len(list.Members) != 0 {
+		t.Errorf("a rotated key pinned %d members, want none", len(list.Members))
+	}
+}
+
+func TestTrustAddFetchedRefusesAnEmptyConfirm(t *testing.T) {
+	t.Parallel()
+	_, pub := armoredPair(t, "Bob", "bob@example.test")
+	l, _ := pksFixture(t, serveArmor(pub))
+	_, err := l.TrustAddFetched(context.Background(), "bob@example.test", "  ")
+	var ee *exitcode.Error
+	if !errors.As(err, &ee) || ee.Code != exitcode.Usage {
+		t.Errorf("err = %v, want a usage refusal", err)
+	}
+}
+
+func TestTrustLookupRateLimitedNamesTheWait(t *testing.T) {
+	t.Parallel()
+	l, _ := pksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(429)
+	})
+	_, err := l.TrustLookup(context.Background(), "bob@example.test")
+	var ee *exitcode.Error
+	if !errors.As(err, &ee) || ee.Code != exitcode.Blocked {
+		t.Fatalf("err = %v, want blocked", err)
+	}
+	if !strings.Contains(ee.Hint, "retry in 1h0m0s") {
+		t.Errorf("hint = %q, want it to name the server's wait", ee.Hint)
 	}
 }

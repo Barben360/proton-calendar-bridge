@@ -620,6 +620,64 @@ func TestTrustActionsGoThroughTheHub(t *testing.T) {
 	}
 }
 
+// The window's trusted-members fetch is the account's too: the lookup shows
+// the fingerprint Proton's key server returns and pins nothing, and the
+// fetch pins only on the confirmed fingerprint, so a key rotated between
+// the two is caught.
+func TestTrustLookupAndFetchGoThroughTheHub(t *testing.T) {
+	l := newLab(t)
+	b := l.start(t)
+	id := l.login(t, b)
+	act := ui.NewActions(b)
+	key, err := crypto.GenerateKey("Bob", "bob@partner.org", "x25519", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := key.GetArmoredPublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.f.SetPKSKey("bob@partner.org", pub)
+	shown := func() []service.TrustedMemberView {
+		t.Helper()
+		return b.View(t.Context(), time.Now()).Accounts[0].Trusted
+	}
+	// The lookup returns the fingerprint and pins nothing.
+	kv, err := act.TrustLookup(t.Context(), id, " Bob@Partner.org ")
+	if err != nil {
+		t.Fatalf("TrustLookup: %v", err)
+	}
+	if kv.Email != "bob@partner.org" || kv.Fingerprint != key.GetFingerprint() {
+		t.Errorf("TrustLookup = %+v, want bob@partner.org with %q", kv, key.GetFingerprint())
+	}
+	if got := shown(); len(got) != 0 {
+		t.Fatalf("the lookup pinned %+v, want none", got)
+	}
+	if _, err := act.TrustLookup(t.Context(), "no-such-account", "bob@partner.org"); err == nil {
+		t.Error("TrustLookup on no account succeeded")
+	}
+	if _, err := act.TrustLookup(t.Context(), id, "nobody@partner.org"); err == nil {
+		t.Error("TrustLookup of an address without a key succeeded")
+	}
+	// The fetch pins only on the confirmed fingerprint.
+	if _, err := act.TrustFetch(t.Context(), id, "bob@partner.org", "0000"); err == nil {
+		t.Error("TrustFetch with a wrong fingerprint succeeded")
+	}
+	if got := shown(); len(got) != 0 {
+		t.Errorf("a mismatch pinned %+v, want none", got)
+	}
+	view, err := act.TrustFetch(t.Context(), id, "bob@partner.org", key.GetFingerprint())
+	if err != nil {
+		t.Fatalf("TrustFetch: %v", err)
+	}
+	if view.Email != "bob@partner.org" || view.Fingerprint != key.GetFingerprint() {
+		t.Errorf("TrustFetch = %+v, want bob with his fingerprint", view)
+	}
+	if got := shown(); len(got) != 1 || got[0].Email != "bob@partner.org" || got[0].Fingerprint != key.GetFingerprint() {
+		t.Errorf("Trusted = %+v after the fetch, want bob with his fingerprint", got)
+	}
+}
+
 // The answers switch is told as it stands: on, off, and off too when the
 // call fails for the unfinished answers it could not end.
 func TestSetAnswersTellsTheSwitchAsItStands(t *testing.T) {
@@ -734,6 +792,8 @@ func refused(t *testing.T, act ui.Actions) {
 		"SetAliases":  act.SetAliases(context.Background(), "a", true),
 		"TrustAdd":    func() error { _, err := act.TrustAdd(context.Background(), "a", "b@x", "key"); return err }(),
 		"TrustRemove": act.TrustRemove(context.Background(), "a", "b@x"),
+		"TrustLookup": func() error { _, err := act.TrustLookup(context.Background(), "a", "b@x"); return err }(),
+		"TrustFetch":  func() error { _, err := act.TrustFetch(context.Background(), "a", "b@x", "fp"); return err }(),
 		"Password":    func() error { _, err := act.Password(context.Background(), "a"); return err }(),
 		"NewPassword": func() error { _, err := act.NewPassword(context.Background(), "a"); return err }(),
 	} {

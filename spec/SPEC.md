@@ -468,8 +468,9 @@ signing key and refusing unsigned parts wait for E10 (`OPEN.md`,
 `spec/experiments/E10-signatures.md`).
 A part authored by an address neither ours nor trusted (an invitation, a
 member of a shared calendar the account has not trusted) is still not
-verified and never marks the event: there is no public-key lookup, only the
-members the account explicitly trusted are verified (below). An `X-PCB-INTEGRITY` a part carries itself is
+verified and never marks the event: only the members the account explicitly
+trusted are verified (below) — a key fetched from Proton's key server pins
+nothing until its fingerprint is confirmed (below). An `X-PCB-INTEGRITY` a part carries itself is
 dropped [verified: `TestObjectReads/UnverifiedSignatureIsMarked`,
 `TestUnverifiedOnlyForOwnAuthoredParts`, `TestOpenTellsOwnAuthoredParts`,
 `TestMarkIntegrity`]. Which parts are signed by which key [assumed → E10]:
@@ -574,19 +575,47 @@ calendar key, and reads our update. Defences:
     requires, RFC 5546; a proof may not carry it);
   - another event's parts (the UID must be the row's).
 - **Trusted members of shared calendars** (issue #188,
-  `spec/designs/2026-12-30-trusted-members-design.md`): an account may hold
-  a sealed per-account list of members of calendars shared with it — their
-  address and armored public key, managed with `pcb trust add|list|remove`
-  and the control API — and `cards.Open` then verifies a part authored by
-  one of them with that key, as it does our own parts: `Verified` and
-  `LegacyVerified` mean verifies with a key held for the author, ours or a
-  trusted member's. The
+  `spec/designs/2026-12-30-trusted-members-design.md`; the key fetch:
+  issue #190, `spec/designs/2026-12-31-trusted-key-lookup-design.md`): an
+  account may hold a sealed per-account list of members of calendars shared
+  with it — their address and armored public key, managed with
+  `pcb trust lookup|add|list|remove` and the control API — and `cards.Open`
+  then verifies a part authored by one of them with that key, as it does our
+  own parts: `Verified` and `LegacyVerified` mean verifies with a key held
+  for the author, ours or a trusted member's. The
   session-key proof, the group checks and the read-back read "ours" that
   way; an author neither ours nor trusted is still refused (403
   `pcb:not-ours`), and a part unsigned or not verifying is still refused
   (403 `pcb:unverified`). The list takes effect at the next sign-in, as an
   address-key rotation does, and the primary defence, key-packet pinning,
   is unchanged.
+- **Fetching a trusted member's key from Proton** (issue #190,
+  `spec/designs/2026-12-31-trusted-key-lookup-design.md`): the key reaches
+  the list one of two ways — `pcb trust add EMAIL --key-file PATH` (the
+  member's armored public key, as before), or fetched from Proton's key
+  server, `GET {base}/pks/lookup?op=get&search=<address>` unauthenticated
+  (the account's configured base URL, `internal/proton/pks`). `pcb trust
+  lookup EMAIL` fetches, validates and shows the fingerprint, pinning
+  nothing (`--json` data `{email, fingerprint}`); `pcb trust add EMAIL
+  --confirm FINGERPRINT` fetches again and pins only when the fetched
+  key's fingerprint matches `FINGERPRINT` (compared case-insensitively,
+  whitespace ignored) — one atomic fetch+verify+pin call, so nothing can
+  change between the shown fingerprint and the pinned key. A mismatch pins
+  nothing and names both fingerprints; a key rotated between lookup and
+  confirm pins nothing too. Fetched keys go through the same
+  `publicKeyRing` refusals as a key file (one armor block, public material
+  only, exactly one key), in the service layer (`Local.TrustLookup` /
+  `Local.TrustAddFetched`), so the CLI, the control API and pcb-ui share
+  one implementation and one validation path. Flag misuse (neither
+  `--key-file` nor `--confirm`, or both) and the fingerprint mismatch are
+  usage-class (exit 2), as is no key held for the address; an HTTP or
+  network failure of the fetch is the environment preventing the operation
+  (exit 20). Measured against the real endpoint 2026-12-31: the server
+  answers even for a well-formed but nonexistent address, with a stable
+  generated key — a fetched key proves nothing about the address existing
+  or being controlled by the member, so the out-of-band fingerprint
+  confirmation is the whole gate; verification stays offline after
+  pinning, and the sealed `trusted.sealed` store is unchanged.
 - **Group checks:** a write to a group with any part of ours or of a trusted
   member's that is neither `Verified` nor `LegacyVerified`, unsigned parts of
   every kind included, or
@@ -2185,7 +2214,7 @@ pcb version
 ```
 Several accounts per process since M6 (decision 0014, §4.1); the "one account per daemon in v1" rule is gone.
 The account selector (`--account A`, else `PCB_ACCOUNT`) is taken by `logout`, `login resume`, `status`, `calendar list`,
-`event list`, `sync`, `client add|list|show|rotate|remove`, `trust add|list|remove` and `account caldav|mcp|answers|aliases|restart|remove`; every other command
+`event list`, `sync`, `client add|list|show|rotate|remove`, `trust lookup|add|list|remove` and `account caldav|mcp|answers|aliases|restart|remove`; every other command
 refuses `--account` (exit 2, `pcb login takes no --account: the username decides ...`).
 Secrets are entered only at a terminal, a file descriptor or the
 environment, never argv; tokens are printed once.
@@ -2586,7 +2615,7 @@ Render counters and the read path (initial-version audit; `internal/service/rend
 Control socket (M5, `internal/ctl`; M5-Rpre1, R2, P2 to P5):
 - `pcb serve` listens on `<state>/pcb.sock` (§7.1). The API is HTTP/1.1 under `/v2/` since M6 (`/v1/` is gone and answers 404, as does any unclean path), internal and versioned:
   `GET /v2/accounts`, `GET /v2/status` (every account; one account that cannot be read still gets its entry, with an `account-unreadable` alert, instead of failing the others),
-  `POST /v2/login` (the username decides, §4.1), and per account, `{id}` being its local ID: `POST /v2/accounts/{id}/login/totp`, `/logout` (an optional body `{"discard": true}` is the confirmed discard of a store pcb cannot read, §7.3; an empty body is the zero request), `/remove`, `/caldav` and `/mcp` (M8; body `{"on": bool}`, required), `/answers` (phase 2: `POST` with the body `{"on": bool}`, required, is `Hub.SetAnswers`; `GET /v2/accounts/{id}/answers` is `Hub.Answers`, the switch and the activity), `/aliases` (`POST` with the same body, `Hub.SetAliases`), `/trust` (`GET` is `Hub.TrustList`; `POST` with the body `{"email": ..., "key": ...}`, the member's armored public key, is `Hub.TrustAdd`), `/trust/remove` (`POST` with the body `{"email": ...}`, `Hub.TrustRemove`) and `/restart`. Each of them goes through the Hub (ruling R14), so its rules apply. `Daemon` carries `kind`, `serve` or `ui` (M7), and a `pcb-ui` daemon adds `POST /v2/ui/show` (below). Each answer is one `output.Envelope`:
+  `POST /v2/login` (the username decides, §4.1), and per account, `{id}` being its local ID: `POST /v2/accounts/{id}/login/totp`, `/logout` (an optional body `{"discard": true}` is the confirmed discard of a store pcb cannot read, §7.3; an empty body is the zero request), `/remove`, `/caldav` and `/mcp` (M8; body `{"on": bool}`, required), `/answers` (phase 2: `POST` with the body `{"on": bool}`, required, is `Hub.SetAnswers`; `GET /v2/accounts/{id}/answers` is `Hub.Answers`, the switch and the activity), `/aliases` (`POST` with the same body, `Hub.SetAliases`), `/trust` (`GET` is `Hub.TrustList`; `POST` with the body `{"email": ..., "key": ...}`, the member's armored public key, is `Hub.TrustAdd`), `/trust/remove` (`POST` with the body `{"email": ...}`, `Hub.TrustRemove`), `/trust/lookup` (`POST` with the body `{"email": ...}`, `Hub.TrustLookup`: fetches the member's key from Proton's key server and answers `{email, fingerprint}`, pinning nothing), `/trust/fetch` (`POST` with the body `{"email": ..., "confirm": ...}`, `Hub.TrustFetch`: fetches again and pins only when the fetched key's fingerprint matches `confirm`, answering the pinned member view) and `/restart`. Each of them goes through the Hub (ruling R14), so its rules apply. `Daemon` carries `kind`, `serve` or `ui` (M7), and a `pcb-ui` daemon adds `POST /v2/ui/show` (below). Each answer is one `output.Envelope`:
   200 ok, 422 a command error (its exit code, message and hint), 400, 403, 404, 405 or 413 a transport error. Request bodies
   are at most 64 KiB and never logged (the log line holds method, path, status and exit). Client timeouts: 2 s to
   dial, 10 s for status, 180 s for login. Secrets travel only in request bodies.

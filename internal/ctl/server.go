@@ -49,6 +49,8 @@ type Hub interface {
 	TrustList(ctx context.Context, selector string) ([]service.TrustedMemberView, error)
 	TrustAdd(ctx context.Context, selector, email, armoredKey string) (service.TrustedMemberView, error)
 	TrustRemove(ctx context.Context, selector, email string) ([]service.TrustedMemberView, error)
+	TrustLookup(ctx context.Context, selector, email string) (service.TrustedKeyView, error)
+	TrustFetch(ctx context.Context, selector, email, confirm string) (service.TrustedMemberView, error)
 	Restart(ctx context.Context, selector string) (service.AccountInfo, error)
 	Health(ctx context.Context, selector string) (service.Health, error)
 }
@@ -117,6 +119,8 @@ var routes = []route{
 	{"/v2/accounts/{id}/trust", http.MethodGet, "account trust", (*Server).trustList},
 	{"/v2/accounts/{id}/trust", http.MethodPost, "account trust", (*Server).trustAdd},
 	{"/v2/accounts/{id}/trust/remove", http.MethodPost, "account trust", (*Server).trustRemove},
+	{"/v2/accounts/{id}/trust/lookup", http.MethodPost, "account trust", (*Server).trustLookup},
+	{"/v2/accounts/{id}/trust/fetch", http.MethodPost, "account trust", (*Server).trustFetch},
 	{"/v2/accounts/{id}/restart", http.MethodPost, "account restart", (*Server).restart},
 }
 
@@ -556,6 +560,26 @@ func (s *Server) trustRemove(ctx context.Context, id string, body []byte) (any, 
 		return nil, errBadBody
 	}
 	return s.Hub.TrustRemove(ctx, id, req.Email)
+}
+
+// trustLookup is POST /v2/accounts/{id}/trust/lookup: Hub.TrustLookup on the
+// body's email, which must be given; it pins nothing.
+func (s *Server) trustLookup(ctx context.Context, id string, body []byte) (any, error) {
+	var req TrustLookupRequest
+	if err := json.Unmarshal(body, &req); err != nil || req.Email == "" {
+		return nil, errBadBody
+	}
+	return s.Hub.TrustLookup(ctx, id, req.Email)
+}
+
+// trustFetch is POST /v2/accounts/{id}/trust/fetch: Hub.TrustFetch on the
+// body's email and confirmed fingerprint, both of which must be given.
+func (s *Server) trustFetch(ctx context.Context, id string, body []byte) (any, error) {
+	var req TrustFetchRequest
+	if err := json.Unmarshal(body, &req); err != nil || req.Email == "" || req.Confirm == "" {
+		return nil, errBadBody
+	}
+	return s.Hub.TrustFetch(ctx, id, req.Email, req.Confirm)
 }
 
 // setMCP is POST /v2/accounts/{id}/mcp: Hub.SetMCP on the body's "mode"
