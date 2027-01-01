@@ -315,6 +315,35 @@ func (h *stubHub) TrustRemove(_ context.Context, sel, email string) ([]service.T
 	return nil, fmt.Errorf("not a trusted member: %s", email)
 }
 
+// TrustLookup is the stub's key-server lookup: it records the call and
+// answers the fingerprint TrustFetch expects, pinning nothing.
+func (h *stubHub) TrustLookup(_ context.Context, sel, email string) (service.TrustedKeyView, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return service.TrustedKeyView{}, err
+	}
+	h.record("trust-lookup " + a.id + " " + email)
+	return service.TrustedKeyView{Email: email, Fingerprint: "fp-of-" + email}, nil
+}
+
+// TrustFetch is the stub's fetch-and-pin: it pins only when confirm is the
+// fingerprint TrustLookup answers.
+func (h *stubHub) TrustFetch(_ context.Context, sel, email, confirm string) (service.TrustedMemberView, error) {
+	a, err := h.pick(sel)
+	if err != nil {
+		return service.TrustedMemberView{}, err
+	}
+	h.record("trust-fetch " + a.id + " " + email + " " + confirm)
+	if confirm != "fp-of-"+email {
+		return service.TrustedMemberView{}, &exitcode.Error{Code: exitcode.Usage, Err: errors.New("fingerprint mismatch")}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	view := service.TrustedMemberView{Email: email, Fingerprint: confirm, Added: time.Unix(1, 0).UTC()}
+	a.trusted = append(a.trusted, view)
+	return view, nil
+}
+
 func (h *stubHub) SetMCP(_ context.Context, sel string, mode service.MCPMode) (service.AccountInfo, error) {
 	a, err := h.pick(sel)
 	if err != nil {

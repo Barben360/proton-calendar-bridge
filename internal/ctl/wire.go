@@ -85,6 +85,21 @@ type TrustRemoveRequest struct {
 	Email string `json:"email"`
 }
 
+// TrustLookupRequest is the body of POST /v2/accounts/{id}/trust/lookup:
+// the member's email, whose key Proton's key server is asked for (issue
+// #190). The lookup pins nothing.
+type TrustLookupRequest struct {
+	Email string `json:"email"`
+}
+
+// TrustFetchRequest is the body of POST /v2/accounts/{id}/trust/fetch: the
+// member's email and the fingerprint the user confirmed with the member.
+// The fetched key is pinned only when its fingerprint matches Confirm.
+type TrustFetchRequest struct {
+	Email   string `json:"email"`
+	Confirm string `json:"confirm"`
+}
+
 // MCPRequest is the body of POST /v2/accounts/{id}/mcp: the account's MCP
 // mode. On is the body before the read-only mode, still taken: false is
 // off, true read-write; a body gives one of them.

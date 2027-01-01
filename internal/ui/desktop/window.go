@@ -292,7 +292,13 @@ func wrapped(text string) *widget.Label {
 
 // confirm asks, and calls yes when the person agrees.
 func (w *Window) confirm(title, text, yes string, do func()) {
-	dialog.NewCustomConfirm(title, yes, "Cancel", wrapped(text), func(ok bool) {
+	w.confirmContent(title, wrapped(text), yes, do)
+}
+
+// confirmContent is confirm with the content given, not just text: a dialog
+// that asks for a value holds an entry next to its explanation.
+func (w *Window) confirmContent(title string, content fyne.CanvasObject, yes string, do func()) {
+	dialog.NewCustomConfirm(title, yes, "Cancel", content, func(ok bool) {
 		if ok {
 			do()
 		}

@@ -133,6 +133,7 @@ type accountPane struct {
 	trustEmail         *widget.Entry // the add form: the member's address
 	trustKeyFile       *widget.Entry // and the path of their armored public key
 	trustAddBtn        *widget.Button
+	trustFetchBtn      *widget.Button // fetch the key from Proton's key server instead of a file
 	trustHint          *widget.Label
 	mcp                *widget.Select  // off, read-only, read-write (mcpChoices)
 	mcpSilent          bool            // setAccount is selecting: no call
@@ -224,6 +225,7 @@ func newAccountPane(w *Window) *accountPane {
 	p.trustKeyFile = widget.NewEntry()
 	p.trustKeyFile.PlaceHolder = "path to their public key file"
 	p.trustAddBtn = widget.NewButton("Add", p.trustAdd)
+	p.trustFetchBtn = widget.NewButton("Fetch", p.trustFetch)
 	p.trustHint = wrapped("Events these members wrote can be edited like your own, unless they organised the meeting " +
 		"with attendees: those stay invitations. Check the fingerprint with the member; changes take effect at the next sign-in.")
 	p.trustHint.Importance = widget.LowImportance
@@ -231,11 +233,11 @@ func newAccountPane(w *Window) *accountPane {
 	p.trustGroup = group("TRUSTED MEMBERS",
 		p.trustRows,
 		divided(groupRow(key("Email"), keyWidth, p.trustEmail)),
-		divided(groupRow(key("Key file"), keyWidth, p.trustKeyFile, vcenter(p.trustAddBtn))),
+		divided(groupRow(key("Key file"), keyWidth, p.trustKeyFile, vcenter(p.trustFetchBtn), vcenter(p.trustAddBtn))),
 		pad(0, 6, 4, 8, p.trustHint),
 	)
 	p.b = newBusy(p.signBtn, p.removeBtn, p.caldav, p.mcp, p.aliasesLock, p.answersLock, p.newPw, p.pw.showBtn, p.pw.copyBtn,
-		p.trustEmail, p.trustKeyFile, p.trustAddBtn)
+		p.trustEmail, p.trustKeyFile, p.trustAddBtn, p.trustFetchBtn)
 	p.pw.b = p.b
 	p.calendars, p.alertBox = vbox(0), vbox(8)
 	p.progBar, p.progWait = widget.NewProgressBar(), widget.NewProgressBarInfinite()
@@ -482,6 +484,77 @@ func (p *accountPane) trustAdd() {
 func trustAddedText(v service.TrustedMemberView) string {
 	return v.Email + "\nKey fingerprint: " + groupedFingerprint(v.Fingerprint) +
 		"\nCheck it with the member before relying on it.\nTakes effect at the next sign-in."
+}
+
+// trustFetch fetches the member's public key from Proton's key server
+// instead of reading a key file: the email entry is all it needs. The lookup
+// pins nothing — Proton's server answers a nonexistent address with a
+// generated key too — so it shows the fingerprint for the person to check
+// with the member, and only the confirmed add pins (confirmFetched).
+func (p *accountPane) trustFetch() {
+	id := p.av.ID
+	email := strings.TrimSpace(p.trustEmail.Text)
+	if email == "" {
+		p.w.showErr(&exitcode.Error{Code: exitcode.Usage,
+			Err:  errors.New("the member's email is needed"),
+			Hint: "pass the member's address as it appears in the shared calendar, or give their key file"})
+		return
+	}
+	var key service.TrustedKeyView
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		key, err = p.w.act.TrustLookup(ctx, id, email)
+		return err
+	}, func(err error) {
+		if err != nil {
+			p.w.showErr(err)
+			return
+		}
+		p.confirmFetched(id, email, key)
+	})
+}
+
+// confirmFetched shows the fetched fingerprint and asks for the one the
+// person checked with the member out-of-band: the add sends what the person
+// entered, never the looked-up fingerprint, so one click cannot pin whatever
+// the server says. The service pins only when the entered fingerprint
+// matches the key it re-fetches.
+func (p *accountPane) confirmFetched(id, email string, key service.TrustedKeyView) {
+	entry := widget.NewEntry()
+	entry.PlaceHolder = "fingerprint you checked with the member"
+	entry.TextStyle = fyne.TextStyle{Monospace: true}
+	p.w.confirmContent("Trust "+email+"?",
+		vbox(4, wrapped("Key fingerprint: "+groupedFingerprint(key.Fingerprint)+
+			"\nCheck it with the member before relying on it; nothing is pinned until you add."), entry),
+		"Add", func() { p.trustFetchAdd(id, email, strings.TrimSpace(entry.Text)) })
+}
+
+// trustFetchAdd pins the fetched key the person confirmed: the service
+// re-fetches and pins only when the entered fingerprint matches the key it
+// gets, so a wrong entry, or a key rotated between the lookup and the add,
+// pins nothing. An empty entry refuses before any call. A success clears the
+// form and tells the member's fingerprint, as trustAdd does.
+func (p *accountPane) trustFetchAdd(id, email, confirm string) {
+	if confirm == "" {
+		p.w.showErr(&exitcode.Error{Code: exitcode.Usage,
+			Err:  errors.New("the confirmed fingerprint is needed"),
+			Hint: "check the fingerprint with the member, then enter the one they give"})
+		return
+	}
+	var view service.TrustedMemberView
+	p.w.run(p.b, "Working…", func(ctx context.Context) (err error) {
+		view, err = p.w.act.TrustFetch(ctx, id, email, confirm)
+		return err
+	}, func(err error) {
+		if err != nil {
+			p.w.showErr(err)
+			return
+		}
+		if p.av.ID == id { // the pane may show another account by now
+			p.trustEmail.SetText("")
+			p.trustKeyFile.SetText("")
+		}
+		p.w.inform("Trusted member", trustAddedText(view))
+	})
 }
 
 // trustRemove removes the member whose row's button calls it. The list
