@@ -3,6 +3,7 @@ package cli_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -355,11 +356,19 @@ func TestTrustLookupQuotesTheAddressInTheSuggestedCommand(t *testing.T) {
 	if !strings.Contains(r.out.String(), want) {
 		t.Errorf("lookup text misses the shell-quoted command %q:\n%s", want, r.out.String())
 	}
-	// A plain address needs no quotes (the package leaves safe words be).
+	// A plain address needs no quotes on POSIX (the package leaves safe
+	// words be); PowerShell's safe set does not include '@', so on Windows
+	// the form is the package's own quoting.
 	armored2, fp2 := armoredKey(t, "bob@example.org")
 	r.f.SetPKSKey("bob@example.org", armored2)
 	r.want(exitcode.OK, "trust", "lookup", "bob@example.org")
-	if want := "pcb trust add bob@example.org --confirm " + fp2; !strings.Contains(r.out.String(), want) {
-		t.Errorf("lookup text misses the plain command %q:\n%s", want, r.out.String())
+	plain := "pcb trust add " + shellquote.Quote("bob@example.org") + " --confirm " + fp2
+	if !strings.Contains(r.out.String(), plain) {
+		t.Errorf("lookup text misses the command %q:\n%s", plain, r.out.String())
+	}
+	if runtime.GOOS != "windows" {
+		if want := "pcb trust add bob@example.org --confirm " + fp2; !strings.Contains(r.out.String(), want) {
+			t.Errorf("POSIX: a plain address should stay unquoted, misses %q:\n%s", want, r.out.String())
+		}
 	}
 }
