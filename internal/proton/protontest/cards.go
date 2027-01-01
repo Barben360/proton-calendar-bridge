@@ -519,7 +519,15 @@ func (f *Fake) buildParts(cal *calendarRec, r *eventRec) (map[string]any, error)
 	}
 	var errs []error
 	sign := func(text string) string {
-		sig, err := signKR.SignDetached(crypto.NewPlainMessage([]byte(text)))
+		msg := crypto.NewPlainMessage([]byte(text))
+		if r.ev.AndroidSigned {
+			lines := strings.Split(text, "\n")
+			for i, l := range lines {
+				lines[i] = strings.TrimRight(l, " \t\r")
+			}
+			msg = crypto.NewPlainMessageFromString(strings.Join(lines, "\n"))
+		}
+		sig, err := signKR.SignDetached(msg)
 		if err != nil {
 			errs = append(errs, err)
 			return ""

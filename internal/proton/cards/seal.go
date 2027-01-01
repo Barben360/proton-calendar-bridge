@@ -49,7 +49,7 @@ var ErrMisroutedProperty = errors.New("a signed part holds an encrypted-only pro
 // SessionKeys returns the row's session keys for an update to reuse (see
 // Seal). A key is returned only when (rulings M4-R14, M4-R19):
 //   - every encrypted part under it (shared: the shared encrypted and
-//     attendees parts; calendar: the calendar encrypted part) is Verified,
+//     attendees parts; calendar: the calendar encrypted part) is Authentic,
 //     so signed by a key held for its author — one of our addresses, or a
 //     declared trusted member's since issue #188; and
 //   - one of its shared or calendar encrypted parts (never the attendees
@@ -86,7 +86,7 @@ func (u keyUse) trustedKey(name, uid string) (*crypto.SessionKey, error) {
 	switch {
 	case !u.packet:
 		return nil, nil
-	case u.verified != u.parts || !proven:
+	case u.authentic != u.parts || !proven:
 		return nil, fmt.Errorf("the %s session key: %w", name, ErrUntrustedSessionKey)
 	}
 	return u.key, nil

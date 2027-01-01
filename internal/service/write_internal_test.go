@@ -189,3 +189,82 @@ func TestPartsHoldWithTrustedMembers(t *testing.T) {
 		}
 	}
 }
+
+// partsHold needs the exact text signed: a row that verifies only the way
+// Proton's Android app signs (LegacyVerified: in text mode, without the space
+// at a line end) does not confirm a write, even when it holds the very text
+// sent. pcb signs the exact bytes, so such a signature is not its own.
+func TestPartsHoldRefusesAnAndroidSignature(t *testing.T) {
+	const me, uid = "me@pcb.test", "u@pcb.test"
+	ring := func(name, email string) *crypto.KeyRing {
+		k, err := crypto.GenerateKey(name, email, "x25519", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kr, err := crypto.NewKeyRing(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kr
+	}
+	meKR, calKR := ring("Me", me), ring("Cal", "cal@pcb.test")
+	frag := func(summary string) string {
+		return "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20261130T090000Z\r\nSUMMARY:" + summary + "\r\nEND:VEVENT\r\nEND:VCALENDAR"
+	}
+	text, trimmed := frag("School "), frag("School")
+	we, err := cards.Seal(map[ical.PartKind][]byte{ical.SharedEncrypted: []byte(text)}, cards.SealKeys{Signer: meKR, CalendarPrimary: calKR})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := events.Body{WireEvent: we}
+	k := GroupKeys{Calendar: calKR, Own: func(email string) *crypto.KeyRing {
+		if email == me {
+			return meKR
+		}
+		return nil
+	}}
+	// The row is what was sent, ciphertext included; only the signature differs.
+	for _, c := range []struct {
+		name             string
+		signed           *crypto.PlainMessage
+		verified, legacy bool
+		want             bool
+	}{
+		{"binary, over the text sent", crypto.NewPlainMessage([]byte(text)), true, false, true},
+		{"text mode, over the trimmed text", crypto.NewPlainMessageFromString(trimmed), false, true, false},
+	} {
+		sig, err := meKR.SignDetached(c.signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		armored, err := sig.GetArmored()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := json.Marshal(body.SharedEventContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parts []map[string]any
+		if err := json.Unmarshal(content, &parts); err != nil || len(parts) != 1 {
+			t.Fatalf("%d sealed parts, %v; want 1", len(parts), err)
+		}
+		parts[0]["Signature"], parts[0]["Author"] = armored, me
+		raw, err := json.Marshal(map[string]any{"ID": "row1", "UID": uid, "Author": me, "SharedKeyPacket": we.SharedKeyPacket, "SharedEvents": parts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The row opens as the case means it to, so the verdict below is
+		// about the signature and nothing else.
+		ev, err := cards.Open(raw, k.Calendar, k.Addresses, k.Own, k.Trusted)
+		if err != nil || len(ev.Parts) != 1 {
+			t.Fatalf("%s: %d parts, %v; want 1", c.name, len(ev.Parts), err)
+		}
+		if p := ev.Parts[0]; string(p.Text) != text || p.Verified != c.verified || p.LegacyVerified != c.legacy {
+			t.Fatalf("%s: text %q, Verified %v, LegacyVerified %v; want %q, %v, %v", c.name, p.Text, p.Verified, p.LegacyVerified, text, c.verified, c.legacy)
+		}
+		if got := partsHold(events.Row{ID: "row1", UID: uid, Raw: raw}, body, cache.PinOf(raw), k); got != c.want {
+			t.Errorf("%s: partsHold = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

@@ -74,6 +74,7 @@ func TestUnverifiedOnlyForOwnAuthoredParts(t *testing.T) {
 		want bool
 	}{
 		{"own, verified", ok, false},
+		{"own, signed by Proton's Android app", cards.Part{Kind: cards.SharedEncrypted, Own: true, Signed: true, LegacyVerified: true}, false},
 		{"own, bad signature", cards.Part{Kind: cards.CalendarSigned, Own: true, Signed: true}, true},
 		{"own shared signed part, no signature", cards.Part{Kind: cards.SharedSigned, Own: true}, true},
 		{"own shared encrypted part, no signature", cards.Part{Kind: cards.SharedEncrypted, Own: true}, true},

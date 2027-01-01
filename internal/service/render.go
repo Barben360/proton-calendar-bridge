@@ -762,7 +762,7 @@ func unverifiedParts(parts []cards.Part) bool {
 	for _, p := range parts {
 		switch {
 		case !p.Own && !p.Trusted:
-		case p.Signed && !p.Verified:
+		case p.Signed && !p.Authentic():
 			return true
 		case !p.Signed && p.Kind <= cards.CalendarEncrypted:
 			return true
