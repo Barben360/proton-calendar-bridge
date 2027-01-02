@@ -12,7 +12,7 @@ require (
 	github.com/ProtonMail/go-srp v0.0.7
 	github.com/ProtonMail/gopenpgp/v2 v2.11.1-proton
 	github.com/emersion/go-ical v0.0.0-20250609112844-439c63cef608
-	github.com/emersion/go-webdav v0.8.1
+	github.com/emersion/go-webdav v0.8.2
 	github.com/fyne-io/oksvg v0.2.1-0.20260918172519-a9af55fa95d9
 	github.com/go-gl/glfw/v3.4/glfw v0.1.0-pre.2
 	github.com/go-resty/resty/v2 v2.17.2
